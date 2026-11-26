@@ -991,26 +991,56 @@ object FurAffinityScraper {
         doc: org.jsoup.nodes.Document,
         submissionId: String
     ): Submission {
-        // 2026-11-26 实测:标题/作者选择器加新版式 #pageid-submission 变体(旧 #page-submission 已消失)
-        val title =
-            doc.selectFirst(".submission-title h2, #pageid-submission .submission-title h2, #page-submission .submission-title h2, #pageid-submission h2, #page-submission h2")
-                ?.text()?.trim() ?: "Untitled"
+        // ── 2026-11-26 实测重写（装机反馈：作者显示成登录用户名、头像/标题错取）──
+        // 新版式详情页把登录用户的导航链接（Userpage 等）与站点公告 h2 都放进
+        // 了 #pageid-submission 区域，旧的宽匹配 a[href*="/user/"] 与
+        // h2 选择器全部被导航/登录态污染。现按实测锚点收敛：
+        //
+        // 标题：og:title（"作品名 by 作者"，服务器原始 HTML 恒有、无渲染依赖）
+        // 作者：.c-usernameBlockSimple__displayName（作品区唯一的显示名 span，
+        //       父链 a[href] 就是作者用户页；实测唯一命中 "Galvin"）
+        // 头像：作者用户名推导 a.furaffinity.net/{user}.gif（iOS 同款，最稳）；
+        //       旧 sidebar img.avatar 会命中登录用户的侧栏头像（loggedin_user_avatar）
+        val ogTitle = doc.selectFirst("meta[property=\"og:title\"]")?.attr("content")?.trim().orEmpty()
 
-        val authorNodes = doc.select(".submission-id-sub-container a[href*=\"/user/\"], .submission-title a[href*=\"/user/\"], .submission-description a[href*=\"/user/\"], .c-usernameBlockSimple a[href*=\"/user/\"], #pageid-submission a[href*=\"/user/\"], #page-submission a[href*=\"/user/\"]")
-        val authorEl = authorNodes.firstOrNull { it.text().trim().isNotEmpty() && it.parents().none { p -> p.id() == "header" } }
-        val author = authorEl?.text()?.trim() ?: ""
+        // 实测显示名 span 全页唯一且指向作者；仍排除 header 祖先防 FA 未来在
+        // 顶栏加同名元素（jsoup 无 :has+closest 组合取反，用列表过滤）
+        val authorEl = doc.select("a:has(span.c-usernameBlockSimple__displayName), .c-usernameBlockSimple a[href*=\"/user/\"]")
+            .firstOrNull { el ->
+                el.selectFirst("span.c-usernameBlockSimple__displayName") != null &&
+                    el.parents().none { p -> p.id() == "header" }
+            }
+        val author = authorEl?.selectFirst("span.c-usernameBlockSimple__displayName")?.text()?.trim()
+            ?: authorEl?.text()?.trim().orEmpty()
 
         val authorUrl = authorEl?.attr("href") ?: ""
         val authorUsername = if (authorUrl.contains("/user/")) {
             authorUrl.substringAfter("/user/").substringBefore("/")
         } else ""
 
+        // og:title 兜底链：作品页 meta → 旧 .submission-title → Untitled
+        // （不再用页面 h2 兜底——新版式首个 h2 是导航/公告标题，会错取用户名）
+        // og:title 形如 "作品名 by 作者"，剥离 " by {author}" 尾巴再入模型
+        val rawTitle = ogTitle.ifEmpty {
+            doc.selectFirst(".submission-title h2")?.text()?.trim()
+        } ?: "Untitled"
+        val title = if (author.isNotEmpty()) {
+            rawTitle.removeSuffix(" by $author").ifEmpty { rawTitle }.trim()
+        } else rawTitle
+
+        // 头像：实测作品区作者图标 img.submission-user-icon（logged-in 侧栏头像的
+        // class 是 loggedin_user_avatar，不在本选择器内）；下方仍有作者名比对兜底
         var authorAvatar =
-            doc.selectFirst("div.artist-profile-avatar img, .submission-content-header img, .sidebar-section img.avatar")
+            doc.selectFirst("img.submission-user-icon, div.artist-profile-avatar img")
                 ?.attr("src") ?: ""
         if (authorAvatar.isNotEmpty() && !authorAvatar.startsWith("http")) {
             authorAvatar = "https:$authorAvatar"
         }
+        // 防登录态污染：命中的若不是作者用户名对应的头像（如侧栏 loggedin_user_avatar），
+        // 一律回落作者名推导地址——a.furaffinity.net/{username}.gif 恒有效（iOS 同款）
+        val avatarBelongsToAuthor = authorAvatar.contains("/$authorUsername.", ignoreCase = true) ||
+            authorAvatar.isEmpty()
+        if (!avatarBelongsToAuthor) authorAvatar = ""
         // iOS approach: avatar is always at a.furaffinity.net/{username}.gif
         if (authorAvatar.isEmpty() && authorUsername.isNotEmpty()) {
             authorAvatar = "https://a.furaffinity.net/$authorUsername.gif"
