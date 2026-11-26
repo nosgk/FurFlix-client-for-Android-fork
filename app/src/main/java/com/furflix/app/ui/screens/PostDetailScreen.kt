@@ -641,22 +641,9 @@ fun PostDetailScreen(
             // 详情页右上角此处原有一个悬浮的标题翻译开关，已按要求移除：标题旁的
             // 内联翻译按钮与标签区同款开关已覆盖该用途，悬浮件属冗余入口。
 
-            // Bottom fade
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(140.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color(0xFF0A0A0C).copy(alpha = 0.7f),
-                                Color(0xFF0A0A0C).copy(alpha = 0.95f)
-                            )
-                        )
-                    )
-            )
+            // 底部黑色渐变遮罩已按用户要求移除（装机反馈"底部的黑色半透明遮栏"）：
+            // 玻璃操作条自带半透明底与模糊,可读性不依赖遮罩;遮罩在双栏模式下
+            // 会横贯左栏图片底部,反而形成一条突兀的暗带。
 
             // Glass action bar
             val shareViaText = stringResource(R.string.share_via)
