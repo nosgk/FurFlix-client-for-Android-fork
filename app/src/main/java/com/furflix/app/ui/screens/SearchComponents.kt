@@ -89,8 +89,6 @@ import com.furflix.app.ui.theme.SubtleGray
  * 改动时务必两侧联检（下拉刷新、多选、滚动源各自独立）。
  */
 
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
 /**
  * 搜索框草稿（框内文本 + 标签 chips）的持有者：由调用方在本页组合层
  * `remember { SearchBarDraftState() }` 后传入，SearchBar 从组合树移除
@@ -107,6 +105,8 @@ class SearchBarDraftState {
     }
 }
 
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun SearchBar(
     query: String = "",
     onSearch: (String) -> Unit,
