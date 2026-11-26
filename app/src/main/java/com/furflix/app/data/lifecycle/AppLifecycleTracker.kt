@@ -1,6 +1,9 @@
 package com.furflix.app.data.lifecycle
 
+import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.os.Bundle
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -26,7 +29,30 @@ object AppLifecycleTracker {
 
     private val foregroundLock = Object()
 
+    /** 最近进入 RESUMED 的 Activity（CF 静默验证 WebView 需要真实窗口挂载点） */
+    @Volatile
+    private var resumedActivity: Activity? = null
+
+    /** 最近 resumed 的前台 Activity；无（后台/极端时序）返回 null */
+    fun currentActivity(@Suppress("UNUSED_PARAMETER") context: Context): Activity? =
+        resumedActivity?.takeIf { !it.isFinishing }
+
     fun install(app: Application) {
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                resumedActivity = activity
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                if (resumedActivity === activity) resumedActivity = null
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        })
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {

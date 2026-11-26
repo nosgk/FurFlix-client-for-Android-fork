@@ -579,11 +579,12 @@ fun PostDetailScreen(
                                 audioQueue = audioQueue,
                                 modifier = Modifier
                                     .weight(detailSplit.toFloat())
-                                    // 修复"原画上下黑边":旧版 fillMaxHeight 让左栏固定满高,
-                                    // Fit 缩放后图片两侧/上下留出大块 DarkBackground。
-                                    // 改为按内容高度包裹,图片宽度撑满、比例自适应,
-                                    // 原图多高就占多高,不再出现 letterbox 黑边。
-                                    .wrapContentHeight(),
+                                    // 左栏必须 fillMaxHeight：wrapContentHeight 会让
+                                    // BoxWithConstraints 拿到无限高约束，fixedSized 的
+                                    // matchParentSize 循环解析为 0 高——左栏整栏塌黑、
+                                    // 主图只能靠放大镜全屏层看到（装机实测回归）。
+                                    // 上下黑边观感本不存在：Fit + 深底即全屏查看器同款。
+                                    .fillMaxHeight(),
                                 onImageClick = { showZoom = true },
                                 onOpenDocumentViewer = { showDocumentViewer = true },
                                 onOpenPdfViewer = { showPdfViewer = true },
@@ -892,10 +893,11 @@ private fun TwoPaneHeroImage(
             ProgressiveImageContent(
                 fullUrl = sub.fullImageUrl,
                 listThumbnailUrl = placeholderUrl,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentDescription = sub.title,
-                // 宽度撑满、比例自适应(Fit 在 wrapContentHeight 容器里不再 letterbox)
-                contentScale = ContentScale.FillWidth,
+                // fillMaxHeight 容器 + Fit：完整显示原图不裁剪,余量是深底
+                // (与全屏查看器同款观感),修 wrapContentHeight 塌栏回归
+                contentScale = ContentScale.Fit,
                 ratio = sub.thumbnailWidthOnHeightRatio,
                 fixedSized = true,
                 heroKey = sub.id,

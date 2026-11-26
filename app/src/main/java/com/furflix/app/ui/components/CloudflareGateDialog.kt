@@ -7,6 +7,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,53 +58,62 @@ fun CloudflareGateDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = false,
+            // 修"人工验证一片白屏"：Dialog 窗口默认继承主题 windowBackground
+            // （浅色），WebView 加载/重定向间隙露出窗口白底。securePolicy 不影响
+            // 背景；根治是把整个内容树垫在深色 Box 下并让 WebView 自身底色深色。
         )
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = DarkBackground
+        // 深色垫底 Box：覆盖 Dialog 窗口全部 surface，WebView 未就位时无白底可露
+        Box(modifier = Modifier
+            .fillMaxSize()
+            .background(com.furflix.app.ui.theme.DarkBackground)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Default.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            stringResource(R.string.cf_gate_title),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            stringResource(R.string.cf_gate_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SubtleGray
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = DarkBackground
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
-                            Icons.Default.Close,
-                            contentDescription = stringResource(R.string.cd_close),
-                            tint = SubtleGray
+                            Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.cf_gate_title),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                stringResource(R.string.cf_gate_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SubtleGray
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_close),
+                                tint = SubtleGray
+                            )
+                        }
                     }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .navigationBarsPadding()
-                ) {
-                    CloudflareGateWebView(url = url)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .navigationBarsPadding()
+                    ) {
+                        CloudflareGateWebView(url = url)
+                    }
                 }
             }
         }
@@ -122,6 +132,9 @@ private fun CloudflareGateWebView(url: String) {
             WebView(ctx).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                // WebView 自身底色设深色：加载中/重定向间隙露出的是 WebView 底色
+                // 而非默认白——"人工验证一片白屏"的另一半根因
+                setBackgroundColor(android.graphics.Color.parseColor("#121212"))
                 // 验证 WebView 不设 UA：Android 原生 UA 与平台/TLS 指纹一致，
                 // CF 按合法客户端放行（桌面 UA 伪装 Windows 平台会被拒绝）。
                 // 同时把运行时 UA 回写单一来源——验证即将签发的 cf_clearance
@@ -163,8 +176,17 @@ private fun CloudflareGateWebView(url: String) {
                     }
                 }
                 webChromeClient = WebChromeClient()
-                loadUrl(url)
+                // loadUrl 延迟到首帧后（update 块）：Dialog surface 完成首次布局前
+                // 发起挑战加载，重定向链会被挂起——白屏转圈的另一半时序根因
             }
+        },
+        update = { webView ->
+            // attach 完成（首帧）后再发起挑战加载，且只发一次
+            if (webView.tag == LOADED_TAG) return@AndroidView
+            webView.tag = LOADED_TAG
+            webView.post { webView.loadUrl(url) }
         }
     )
 }
+
+private const val LOADED_TAG = "cf_gate_loaded"
