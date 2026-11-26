@@ -10,11 +10,9 @@ name: Quality
 #      Gradle 插件并翻 ignoreFailures=false 转硬门禁。
 #   3) 阻断项:Markdown 相对链接校验(内链断裂会直接误导阅读者)。
 
+# 触发策略:仅手动 dispatch(与 Build 工作流一致)。推送不再自动触发,
+# 质量门禁在维护者批准构建时一并运行,节省私有仓库 Actions 分钟数。
 on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:

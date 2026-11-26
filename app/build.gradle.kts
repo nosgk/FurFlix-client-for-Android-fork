@@ -32,8 +32,10 @@ android {
         applicationId = "com.furflix.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // 独立版本线:与上游(FurrychX)的 versionCode/versionName 完全脱钩,
+        // 只在本线内单调递增;上游的 7/1.7beta 不再是合并时需要采纳的对齐项。
+        versionCode = 2
+        versionName = "1.1"
 
         // CI release builds pass -Pabi=arm64-v8a; builds without the property stay universal
         (project.findProperty("abi") as? String)

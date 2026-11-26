@@ -1,8 +1,8 @@
 name: Build
 
+# 触发策略:仅手动 dispatch。私有仓库 Actions 分钟数有限(2000 min/月),
+# 推送不再自动触发构建;构建时机由维护者显式批准后 dispatch。
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
     inputs:
       build_type:
