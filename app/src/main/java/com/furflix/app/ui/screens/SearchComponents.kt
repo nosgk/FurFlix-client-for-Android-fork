@@ -91,6 +91,22 @@ import com.furflix.app.ui.theme.SubtleGray
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
+/**
+ * 搜索框草稿（框内文本 + 标签 chips）的持有者：由调用方在本页组合层
+ * `remember { SearchBarDraftState() }` 后传入，SearchBar 从组合树移除
+ * （头部滚动收起/切 tab/进详情返回）期间草稿存活——
+ * 此前草稿是组件本地 remember，任何移除组合的路径都会把用户刚输的查询清空。
+ */
+class SearchBarDraftState {
+    var text: String by mutableStateOf("")
+    var tags: List<String> by mutableStateOf(emptyList())
+
+    fun clear() {
+        text = ""
+        tags = emptyList()
+    }
+}
+
 fun SearchBar(
     query: String = "",
     onSearch: (String) -> Unit,
@@ -98,13 +114,20 @@ fun SearchBar(
     activeFilterCount: Int = 0,
     isFilterOpen: Boolean = false,
     tagSuggestions: List<String> = emptyList(),
-    onTypingWordChanged: (String) -> Unit = {}
+    onTypingWordChanged: (String) -> Unit = {},
+    /** 外置草稿：传入后框内文本/标签存到调用方，组合移除不再清空输入 */
+    draft: SearchBarDraftState? = null
 ) {
     // 输入框是本地草稿：query 只在“提交搜索”时向外回写，绝不反向灌回输入框
     // （此前 remember(query) 会在搜索触发时把框内容重置成上次查询词——“带入之前
     // 的搜索词”的根因）。标签 chips 同样只由本轮输入产生，不再从旧查询解析继承。
-    var tags by remember { mutableStateOf(emptyList<String>()) }
-    var text by remember { mutableStateOf("") }
+    // 传了 [draft] 则草稿外置存活（见 SearchBarDraftState KDoc）。
+    var localTags by remember { mutableStateOf(emptyList<String>()) }
+    var localText by remember { mutableStateOf("") }
+    val tags get() = draft?.tags ?: localTags
+    val text get() = draft?.text ?: localText
+    fun setTags(v: List<String>) { if (draft != null) draft.tags = v else localTags = v }
+    fun setText(v: String) { if (draft != null) draft.text = v else localText = v }
     val keyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -159,7 +182,7 @@ fun SearchBar(
                             // Tap flips the polarity in place (chip stays put);
                             // the trailing × removes it entirely.
                             modifier = Modifier
-                                .clickable { tags = toggleTagExclusion(tags, tag) }
+                                .clickable { setTags(toggleTagExclusion(tags, tag)) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -176,7 +199,7 @@ fun SearchBar(
                                 contentDescription = stringResource(R.string.cd_remove),
                                 modifier = Modifier
                                     .size(14.dp)
-                                    .clickable { tags = tags - tag },
+                                    .clickable { setTags(tags - tag) },
                                 tint = DarkSurface
                             )
                         }
@@ -198,12 +221,12 @@ fun SearchBar(
                         if (commitWord) {
                             val words = newText.trimEnd().split(" ")
                             val lastWord = words.last()
-                            tags = addTagToken(tags, lastWord.removePrefix("#"))
-                            text = words.dropLast(1).joinToString(" ").let { if (it.isNotEmpty()) "$it " else "" }
+                            setTags(addTagToken(tags, lastWord.removePrefix("#")))
+                            setText(words.dropLast(1).joinToString(" ").let { if (it.isNotEmpty()) "$it " else "" })
                             onTypingWordChanged("")
                             return@TextField
                         }
-                        text = newText
+                        setText(newText)
 
                         val currentWord = newText.split(" ").lastOrNull() ?: ""
                         if (currentWord.startsWith("#")) {
@@ -221,7 +244,7 @@ fun SearchBar(
                                 event.key == Key.Backspace &&
                                 text.isEmpty() && tags.isNotEmpty()
                             ) {
-                                tags = tags.dropLast(1)
+                                setTags(tags.dropLast(1))
                                 true
                             } else {
                                 false
@@ -235,7 +258,7 @@ fun SearchBar(
                             var finalText = text.trim()
                             val lastWord = finalText.split(" ").lastOrNull()
                             if (lastWord != null && lastWord.startsWith("#") && lastWord.length > 1) {
-                                tags = addTagToken(tags, lastWord.removePrefix("#"))
+                                setTags(addTagToken(tags, lastWord.removePrefix("#")))
                                 finalText = finalText.substringBeforeLast(lastWord).trim()
                             }
 
@@ -256,7 +279,7 @@ fun SearchBar(
                                 // 想改一个词就得整条重打）。
                                 // 文本回写为已去标签前缀的剩余词，chips 即已提交的
                                 // 关键词——两者合起来正是刚才那条查询。
-                                text = finalText
+                                setText(finalText)
                                 onTypingWordChanged("")
                                 keyboardController?.hide()
                             }
@@ -298,12 +321,12 @@ fun SearchBar(
                                 }
                             },
                             onClick = {
-                                tags = addTagToken(tags, suggestion)
+                                setTags(addTagToken(tags, suggestion))
                                 val words = text.split(" ").toMutableList()
                                 if (words.isNotEmpty()) {
                                     words.removeAt(words.lastIndex)
                                 }
-                                text = words.joinToString(" ") + if (words.isNotEmpty()) " " else ""
+                                setText(words.joinToString(" ") + if (words.isNotEmpty()) " " else "")
                                 onTypingWordChanged("")
                             }
                         )

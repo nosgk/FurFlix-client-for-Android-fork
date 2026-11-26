@@ -115,6 +115,11 @@ fun TagSearchScreen(
             var draftFilters by remember(searchFilters) { mutableStateOf(searchFilters) }
             val searchQuery by viewModel.searchQuery.collectAsState()
             val tagSuggestions by viewModel.tagSuggestions.collectAsState()
+            // 搜索框草稿外置（与首页搜索 tab 同款）：多选模式切换/筛选面板开合
+            // 期间草稿不丢
+            val searchBarDraft = remember {
+                com.furflix.app.ui.screens.SearchBarDraftState()
+            }
 
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -125,6 +130,7 @@ fun TagSearchScreen(
                         SearchBar(
                             query = searchQuery,
                             tagSuggestions = tagSuggestions,
+                            draft = searchBarDraft,
                             onTypingWordChanged = { viewModel.fetchTagSuggestions(it) },
                             onSearch = { query ->
                                 // 粘贴 FA 链接直达：作品/用户/搜索页，搜索链不进普通搜索

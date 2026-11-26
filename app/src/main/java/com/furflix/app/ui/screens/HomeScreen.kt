@@ -892,6 +892,12 @@ fun HomeScreen(
                         val searchFilters by viewModel.searchFilters.collectAsState()
                         var draftFilters by remember(searchFilters) { mutableStateOf(searchFilters) }
                         val searchQuery = viewModel.searchQuery.collectAsState().value
+                        // 搜索框草稿外置：挂在本页组合层，头部滚动收起/切 tab/进详情
+                        // 返回时 SearchBar 虽被移出组合，草稿仍存活——不再"搜索后
+                        // 框被清空"（结果还在而输入没了）
+                        val searchBarDraft = remember {
+                            com.furflix.app.ui.screens.SearchBarDraftState()
+                        }
 
                         // Scroll to top whenever a new search query is fired
                         LaunchedEffect(searchQuery) {
@@ -904,6 +910,9 @@ fun HomeScreen(
                             if (showFilters) {
                                 showFilters = false
                             } else {
+                                // 返回键 = 主动放弃本轮搜索：连草稿一起清（用户显式重置
+                                // 语义不变；被动丢草稿的场景已由外置 draft 修复）
+                                searchBarDraft.clear()
                                 viewModel.resetSearch()
                             }
                         }
@@ -925,6 +934,7 @@ fun HomeScreen(
                                     query = searchQuery,
                                     tagSuggestions = tagSuggestions,
                                     onTypingWordChanged = { viewModel.fetchTagSuggestions(it) },
+                                    draft = searchBarDraft,
                                     onSearch = { query ->
                                         // 粘贴 FA 链接直达：作品/用户/搜索页，搜索链不进普通搜索
                                         when (val link = com.furflix.app.data.remote.parseFaLink(query)) {
