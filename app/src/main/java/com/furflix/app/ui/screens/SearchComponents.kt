@@ -122,17 +122,20 @@ fun SearchBar(
     // （此前 remember(query) 会在搜索触发时把框内容重置成上次查询词——“带入之前
     // 的搜索词”的根因）。标签 chips 同样只由本轮输入产生，不再从旧查询解析继承。
     // 传了 [draft] 则草稿外置存活（见 SearchBarDraftState KDoc）。
+    // 草稿路由:传了 draft 则文本/标签读写走外置状态(组合移除仍存活),
+    // 否则走组件本地 remember。Kotlin 局部变量不能声明 get() 访问器(CI 实证),
+    // 故用显式读写函数;下文 curTags()/curText() 即"当前生效的草稿值"。
     var localTags by remember { mutableStateOf(emptyList<String>()) }
     var localText by remember { mutableStateOf("") }
-    val tags get() = draft?.tags ?: localTags
-    val text get() = draft?.text ?: localText
+    fun curTags(): List<String> = draft?.tags ?: localTags
+    fun curText(): String = draft?.text ?: localText
     fun setTags(v: List<String>) { if (draft != null) draft.tags = v else localTags = v }
     fun setText(v: String) { if (draft != null) draft.text = v else localText = v }
     val keyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
-    androidx.compose.runtime.LaunchedEffect(text, tags.size) {
+    androidx.compose.runtime.LaunchedEffect(curText(), curTags().size) {
         scrollState.animateScrollTo(scrollState.maxValue)
     }
 
@@ -172,7 +175,7 @@ fun SearchBar(
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                tags.forEach { tag ->
+                curTags().forEach { tag ->
                     val excluded = tag.startsWith("!")
                     Surface(
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
@@ -182,7 +185,7 @@ fun SearchBar(
                             // Tap flips the polarity in place (chip stays put);
                             // the trailing × removes it entirely.
                             modifier = Modifier
-                                .clickable { setTags(toggleTagExclusion(tags, tag)) }
+                                .clickable { setTags(toggleTagExclusion(curTags(), tag)) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -199,7 +202,7 @@ fun SearchBar(
                                 contentDescription = stringResource(R.string.cd_remove),
                                 modifier = Modifier
                                     .size(14.dp)
-                                    .clickable { setTags(tags - tag) },
+                                    .clickable { setTags(curTags() - tag) },
                                 tint = DarkSurface
                             )
                         }
@@ -211,7 +214,7 @@ fun SearchBar(
                 // 误删一个标签 chip（“必须切英文输入法才能输”的根因）。原生字段不需要
                 // 哨兵：空框退格删最后一个标签由 onPreviewKeyEvent 处理。
                 TextField(
-                    value = text,
+                    value = curText(),
                     onValueChange = { newText ->
                         val commitWord = if (newText.endsWith(" ")) {
                             val words = newText.trimEnd().split(" ")
@@ -221,7 +224,7 @@ fun SearchBar(
                         if (commitWord) {
                             val words = newText.trimEnd().split(" ")
                             val lastWord = words.last()
-                            setTags(addTagToken(tags, lastWord.removePrefix("#")))
+                            setTags(addTagToken(curTags(), lastWord.removePrefix("#")))
                             setText(words.dropLast(1).joinToString(" ").let { if (it.isNotEmpty()) "$it " else "" })
                             onTypingWordChanged("")
                             return@TextField
@@ -242,9 +245,9 @@ fun SearchBar(
                             // 输入框为空时按退格：删除最后一个标签 chip
                             if (event.type == KeyEventType.KeyDown &&
                                 event.key == Key.Backspace &&
-                                text.isEmpty() && tags.isNotEmpty()
+                                curText().isEmpty() && curTags().isNotEmpty()
                             ) {
-                                setTags(tags.dropLast(1))
+                                setTags(curTags().dropLast(1))
                                 true
                             } else {
                                 false
@@ -255,21 +258,21 @@ fun SearchBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
                         onSearch = {
-                            var finalText = text.trim()
+                            var finalText = curText().trim()
                             val lastWord = finalText.split(" ").lastOrNull()
                             if (lastWord != null && lastWord.startsWith("#") && lastWord.length > 1) {
-                                setTags(addTagToken(tags, lastWord.removePrefix("#")))
+                                setTags(addTagToken(curTags(), lastWord.removePrefix("#")))
                                 finalText = finalText.substringBeforeLast(lastWord).trim()
                             }
 
                             val finalQuery = buildString {
                                 append(finalText)
-                                if (tags.isNotEmpty()) {
+                                if (curTags().isNotEmpty()) {
                                     if (isNotEmpty()) append(" ")
                                     // Single @keywords group so "!tag" exclusions
                                     // apply within the same set as the includes.
                                     append("@keywords ")
-                                    append(tags.joinToString(" "))
+                                    append(curTags().joinToString(" "))
                                 }
                             }
                             if (finalQuery.isNotBlank()) {
@@ -321,8 +324,8 @@ fun SearchBar(
                                 }
                             },
                             onClick = {
-                                setTags(addTagToken(tags, suggestion))
-                                val words = text.split(" ").toMutableList()
+                                setTags(addTagToken(curTags(), suggestion))
+                                val words = curText().split(" ").toMutableList()
                                 if (words.isNotEmpty()) {
                                     words.removeAt(words.lastIndex)
                                 }
