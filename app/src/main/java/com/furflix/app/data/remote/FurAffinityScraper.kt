@@ -991,11 +991,12 @@ object FurAffinityScraper {
         doc: org.jsoup.nodes.Document,
         submissionId: String
     ): Submission {
+        // 2026-11-26 实测:标题/作者选择器加新版式 #pageid-submission 变体(旧 #page-submission 已消失)
         val title =
-            doc.selectFirst(".submission-title h2, #page-submission .submission-title h2, #page-submission h2")
+            doc.selectFirst(".submission-title h2, #pageid-submission .submission-title h2, #page-submission .submission-title h2, #pageid-submission h2, #page-submission h2")
                 ?.text()?.trim() ?: "Untitled"
 
-        val authorNodes = doc.select(".submission-id-sub-container a[href*=\"/user/\"], .submission-title a[href*=\"/user/\"], .submission-description a[href*=\"/user/\"], .c-usernameBlockSimple a[href*=\"/user/\"], #page-submission a[href*=\"/user/\"]")
+        val authorNodes = doc.select(".submission-id-sub-container a[href*=\"/user/\"], .submission-title a[href*=\"/user/\"], .submission-description a[href*=\"/user/\"], .c-usernameBlockSimple a[href*=\"/user/\"], #pageid-submission a[href*=\"/user/\"], #page-submission a[href*=\"/user/\"]")
         val authorEl = authorNodes.firstOrNull { it.text().trim().isNotEmpty() && it.parents().none { p -> p.id() == "header" } }
         val author = authorEl?.text()?.trim() ?: ""
 
@@ -1025,18 +1026,28 @@ object FurAffinityScraper {
         } else favUrlAttr
 
         var fullImageUrl = ""
-        // .submission-writing img：文档类（story/poetry/pdf 等）详情页无 #page-submission，
-        // FA 把文档封面缩略图（*.thumbnail.*.gif）放在 writing 区块，直链打开时封面不再落空
+        // 2026-11-26 现网实测（浏览器抓服务器原始 HTML）：FA 详情页已从 #page-submission
+        // 改版为 #pageid-submission，主图是 img#submissionImg，原图直链同时出现在
+        // data-fullview-src（官方全图属性，最稳）与 src；.submission-image 容器 class 仍在。
+        // 选择顺序：官方 data 属性 > id 直取 > 容器类名（覆盖旧版式）> writing 区（文档类）。
         val mainImg =
-            doc.selectFirst("#page-submission img, .submission-image img, .submission-body img, .submission-writing img")
+            doc.selectFirst("img#submissionImg, img[data-fullview-src], .submission-image img, .submission-body img, .submission-writing img")
         if (mainImg != null) {
-            fullImageUrl = mainImg.attr("src").ifEmpty { mainImg.attr("data-src") }
+            // blocked-content 类是新版式的 JS 前占位标记,不影响属性读取
+            fullImageUrl = mainImg.attr("data-fullview-src").ifEmpty { mainImg.attr("src") }
+                .ifEmpty { mainImg.attr("data-src") }
             if (fullImageUrl.isNotEmpty() && !fullImageUrl.startsWith("http")) {
                 fullImageUrl = "https:$fullImageUrl"
             }
         }
         if (fullImageUrl.isEmpty() || fullImageUrl.startsWith("data:")) {
+            // 新版式 Download 按钮不再走 /download/ 路径,而是 .submission-options 里
+            // 文本为 "Download" 的 <a> 直链 d.furaffinity.net;旧路径选择器保留兜底
             val dl = doc.selectFirst("a[href*=\"/download/\"], a.download, a.button[href*=\"d.furaffinity.net\"]")
+                ?: doc.select("a").firstOrNull {
+                    it.text().trim().equals("Download", ignoreCase = true) &&
+                        it.attr("href").contains("d.furaffinity.net")
+                }
             if (dl != null) {
                 fullImageUrl = absoluteFaUrl(dl.attr("href"))
             }
@@ -1093,10 +1104,17 @@ object FurAffinityScraper {
             .filter { it.isNotEmpty() && it.length < 50 }
 
         var fileUrl = ""
+        // 新版式 Download 是 .submission-options 里文本链接直指 d.furaffinity.net;
+        // 优先主图 data-fullview-src(与 fullImageUrl 同源),再旧路径选择器,再文本匹配
         val dlLink = doc.selectFirst("a[href*=\"/download/\"], a.download, a.button[href*=\"d.furaffinity.net\"]")
-        if (dlLink != null) {
-            // 匿名态页面的 Download 按钮直接指向 d.furaffinity.net 的协议相对链接
-            fileUrl = absoluteFaUrl(dlLink.attr("href"))
+            ?: doc.select("a").firstOrNull {
+                it.text().trim().equals("Download", ignoreCase = true) &&
+                    it.attr("href").contains("d.furaffinity.net")
+            }
+        fileUrl = when {
+            dlLink != null -> absoluteFaUrl(dlLink.attr("href"))
+            fullImageUrl.isNotEmpty() -> fullImageUrl
+            else -> ""
         }
 
         // 文件类型徽标数据：扩展名从下载链接/原图 URL 截取（仅接受 1-5 位小写字母数字，

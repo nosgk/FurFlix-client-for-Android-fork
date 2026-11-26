@@ -9,6 +9,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -140,8 +141,8 @@ fun FurFlixNavGraph(
         LocalImageFidelityThumbnails provides imageFidelityThumbnails
     ) {
         // CF 验证处理：抓取链路命中拦截时全局处理。相位机分两段——挑战先走
-        // 无 UI 的静默验证（CloudflareSilentVerifier，用户无感），失败才升级
-        // 交互式对话框（人工通过后抓取协程自动重试）
+        // 无 UI 的静默验证（CloudflareSilentVerifier，用户只看到顶部小横幅），
+        // 失败或点横幅"人工过验证"才升级交互式对话框
         val cfPhase by com.furflix.app.data.remote.CloudflareGate.phase.collectAsState()
         (cfPhase as? com.furflix.app.data.remote.CloudflareGatePhase.Interactive)?.let { interactive ->
             com.furflix.app.ui.components.CloudflareGateDialog(
@@ -151,6 +152,13 @@ fun FurFlixNavGraph(
         }
         // Box 让全局迷你播放器能悬浮在 NavHost 之上、跨所有路由存活
         Box(modifier = Modifier.fillMaxSize()) {
+        // CF 静默验证横幅悬浮在所有页面顶部(与迷你播放器同层),不拦截触摸
+        com.furflix.app.ui.components.CloudflareSilentBanner(
+            visible = cfPhase is com.furflix.app.data.remote.CloudflareGatePhase.Silent,
+            onManualVerify = { com.furflix.app.data.remote.CloudflareGate.promoteToInteractive() },
+            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                .zIndex(2f)
+        )
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
