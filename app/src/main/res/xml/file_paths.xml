@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-path name="external_files" path="." />
+    <!-- 上游为更新 APK 侧载共享下载目录加的 external-public-path 随更新机制一并拒收 -->
     <files-path name="internal_files" path="." />
     <cache-path name="cache" path="." />
 </paths>

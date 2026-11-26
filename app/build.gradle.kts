@@ -49,6 +49,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // WebP 图标资源无需 PNG 阶段压缩(crunch),跳过可缩短构建时间
+            // (采纳自上游 1.7beta 的构建配置)
+            isCrunchPngs = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

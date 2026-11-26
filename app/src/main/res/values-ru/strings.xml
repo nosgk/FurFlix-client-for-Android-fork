@@ -30,6 +30,7 @@
     <string name="theme_gold">Золотая</string>
     <string name="theme_pride">Прайд</string>
     <string name="theme_neon_galaxy">Неоновая галактика</string>
+    <string name="theme_netflix">Netflix</string>
     <string name="theme_summer_sky">Летнее небо</string>
     <string name="theme_dark">Тёмная</string>
 
@@ -78,7 +79,7 @@
     <string name="post_meta_info">Мета-инфо</string>
     <string name="post_comments">Комментарии</string>
     
-    <string name="user_watching">Отслеживаешь</string>
+    <string name="user_watching">Следит</string>
     <string name="user_watch">Следить</string>
     <string name="user_gallery">Галерея</string>
     <string name="user_watchers">Подписчики</string>
@@ -162,4 +163,6 @@
     <string name="meta_file_size">Размер</string>
     <string name="meta_file_type">Формат</string>
     <string name="meta_date">Дата</string>
+
+    <string name="action_retry">Повторить</string>
 </resources>

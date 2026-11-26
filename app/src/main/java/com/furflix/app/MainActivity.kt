@@ -35,12 +35,9 @@ import com.furflix.app.ui.components.ImageLoaderFactory
 import com.furflix.app.ui.navigation.FurFlixNavGraph
 import com.furflix.app.ui.screens.SplashScreen
 import com.furflix.app.ui.theme.FurFlixTheme
-import com.furflix.app.ui.theme.AppIcon
-import com.furflix.app.utils.IconManager
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : AppCompatActivity() {
-    private var pendingAppIcon: AppIcon? = null
 
     /** 外部 VIEW intent 与剪贴板弹窗共用的链接事件通道（NavGraph 消费后置回 null） */
     private val deepLinkUri = MutableStateFlow<Uri?>(null)
@@ -68,12 +65,9 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val repository = remember { com.furflix.app.data.repository.FurRepository.getInstance(this) }
             val themePref by repository.themeFlow.collectAsState(initial = com.furflix.app.ui.theme.ThemePreference.DEFAULT)
-            val appIcon by repository.appIconFlow.collectAsState(initial = null)
+            // 旧 pendingAppIcon/onStop 图标机制已随上游合并移除:
+            // 图标切换改走 IconManager.applyIconAndRestart(确认弹窗+前台重启+killProcess)
             val textScale by repository.textScaleFlow.collectAsState(initial = 1f)
-
-            if (appIcon != null) {
-                pendingAppIcon = appIcon
-            }
 
             // 文字缩放：用户倍率乘在系统 fontScale 之上（1.0 = 跟随系统）
             val density = LocalDensity.current
@@ -152,13 +146,6 @@ class MainActivity : AppCompatActivity() {
     private fun handleViewIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_VIEW) {
             intent.data?.let { deepLinkUri.value = it }
-        }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        pendingAppIcon?.let { icon ->
-            IconManager.applyPendingIcon(this, icon)
         }
     }
 }
