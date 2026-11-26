@@ -48,6 +48,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -427,6 +432,29 @@ fun HomeScreen(
             var pullProgress by remember { mutableFloatStateOf(0f) }
             // 与 PawPullRefreshBox 同一阻尼参数：0.65 倍率累积 + 下调阈值
             val pullThreshold = 230f
+            // 橡皮筋手感(采纳上游 1.7beta 点子):sqrt 让下拉位移自然减速,
+            // 松手后 spring 回弹;刷新中停在 65% 位等待加载完成。
+            val maxPullTranslation = 140f
+            val contentTranslationY by animateFloatAsState(
+                targetValue = if (isRefreshing) {
+                    maxPullTranslation * 0.65f
+                } else {
+                    (kotlin.math.sqrt(pullProgress.coerceAtLeast(0f)) * 9f)
+                        .coerceIn(0f, maxPullTranslation)
+                },
+                animationSpec = if (isRefreshing) {
+                    spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                } else {
+                    spring(
+                        stiffness = Spring.StiffnessMediumLow,
+                        dampingRatio = Spring.DampingRatioNoBouncy
+                    )
+                },
+                label = "homePullRubberBand"
+            )
             var hasTriggered by remember { mutableStateOf(false) }
 
             LaunchedEffect(isLoading, watchlistIsLoading, isRefreshing) {
@@ -482,7 +510,12 @@ fun HomeScreen(
             ) {
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize().hazeSource(state = hazeState),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hazeSource(state = hazeState)
+                        // 下拉时内容整体下移(橡皮筋),松手 spring 回弹;
+                        // graphicsLayer 只改绘制位置,不影响命中测试与 Pager 滑动
+                        .graphicsLayer { translationY = contentTranslationY },
                     beyondViewportPageCount = 1
             ) { page ->
                 val pageSource = when (page) { 0 -> "browse"; 1 -> "latest"; 2 -> "search"; else -> "profile" }
@@ -547,6 +580,40 @@ fun HomeScreen(
                                     Button(
                                         onClick = {
                                             viewModel.clearError()
+                                            if (page == 0) viewModel.loadBrowse() else viewModel.loadLatest()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Text(stringResource(R.string.action_retry))
+                                    }
+                                }
+                            }
+                        } else if (submissions.isEmpty() && !isLoading) {
+                            // 空数据且非加载中:给显式的空态与重试入口。此前这里直接
+                            // 渲染空网格,抓取层失败被吞成空列表后用户只看到白屏,
+                            // 找不到任何可点的恢复手段(上游 1.7beta 点子,适配我方结构)。
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        Icons.Default.CloudOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(56.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = stringResource(R.string.home_empty_feed),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 32.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Button(
+                                        onClick = {
                                             if (page == 0) viewModel.loadBrowse() else viewModel.loadLatest()
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
