@@ -43,7 +43,7 @@ import com.furflix.app.ui.theme.DarkBackground
 
 /**
  * CF 验证处理模块的 UI 侧：抓取链路命中 Cloudflare 拦截时由
- * CloudflareGate.challengeUrl 驱动弹出，加载被拦页让用户以真实 WebView
+ * CloudflareGate.phase 的 Interactive 相位驱动弹出，加载被拦页让用户以真实 WebView
  * 完成人机验证（cookie 落入系统 CookieManager）；页面离开挑战态后自动
  * resolve() 回执，挂起的抓取协程随即重试。
  */
@@ -139,18 +139,14 @@ private fun CloudflareGateWebView(url: String) {
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         super.onPageFinished(view, finishedUrl)
                         if (passed > 0) return
-                        // 挑战通过判据：页面标题/内容离开挑战态；延迟 800ms
-                        // 躲开挑战骨架的 meta-refresh 中间帧。注意**不把**
-                        // cf-error-details 当"仍在挑战"——那是封禁/限流错误页
-                        // （1015/1020），人工验证永远通不过，若按挑战处理会让
-                        // 对话框一直挂到超时（用户侧表现即"安全检查误拦"）。
+                        // 挑战通过判据与静默验证器共用同一份 JS（CF_PASS_CHECK_JS）：
+                        // 页面标题/内容离开挑战态；延迟 800ms 躲开挑战骨架的
+                        // meta-refresh 中间帧。注意**不把** cf-error-details 当
+                        // "仍在挑战"——封禁/限流错误页在抓取层已被 classifyCloudflare
+                        // 判为 BLOCK、根本不会路由到本对话框。
                         Handler(Looper.getMainLooper()).postDelayed({
                             view?.evaluateJavascript(
-                                "(function(){var t=(document.title||'').toLowerCase();" +
-                                    "var h=(document.body?document.body.innerHTML:'');" +
-                                    "if(t.indexOf('just a moment')>=0||t.indexOf('checking')>=0||" +
-                                    "h.indexOf('_cf_chl_opt')>=0)return'CHALLENGE';" +
-                                    "return'OK';})();"
+                                com.furflix.app.data.remote.CF_PASS_CHECK_JS
                             ) { result ->
                                 val r = result?.removeSurrounding("\"")?.trim() ?: ""
                                 if (r == "OK" && passed == 0) {

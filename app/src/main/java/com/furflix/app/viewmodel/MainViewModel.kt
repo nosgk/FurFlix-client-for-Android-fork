@@ -465,19 +465,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var hasInitialized = false
 
+    /** 会话 cookie 恢复是否已完成（深链导航在它完成前挂起，防首屏访客态误判） */
+    private val _authRestored = MutableStateFlow(false)
+    val authRestored: StateFlow<Boolean> = _authRestored.asStateFlow()
+
     fun tryAutoLogin() {
         if (hasInitialized) return
         hasInitialized = true
         viewModelScope.launch {
-            val success = repository.loadSavedCookies()
-            if (success) {
-                _isLoggedIn.value = true
-                _username.value = repository.getUsername()
-                if (_browseSubmissions.value.isEmpty()) {
+            try {
+                val success = repository.loadSavedCookies()
+                if (success) {
+                    _isLoggedIn.value = true
+                    _username.value = repository.getUsername()
+                    if (_browseSubmissions.value.isEmpty()) {
+                        loadBrowse()
+                    }
+                } else if (_browseSubmissions.value.isEmpty()) {
                     loadBrowse()
                 }
-            } else if (_browseSubmissions.value.isEmpty()) {
-                loadBrowse()
+            } finally {
+                // 无论成功/失败都释放深链导航：冷启动深链的用户页 VM 构造时
+                // cookie 已就位，不再出现"需手动刷新一次才显示"的竞态
+                _authRestored.value = true
             }
         }
     }
@@ -768,6 +778,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
             searchOnce(query, currentFilters, gen)
+        }
+    }
+
+    /**
+     * 错误卡「重试」专用：用当前查询/筛选快照直接重跑一次搜索管线。
+     * 不走 loadSearch 的空查询守卫（重试时查询词可能为空、但上次是带筛选发起的，
+     * 被守卫吞掉就变成"点了没反应、也没有加载动画"），也不重复写最近搜索记录。
+     * searchOnce 自身会置 _isLoading=true 并清 errorMessage，UI 骨架随即出现。
+     */
+    fun retrySearch() {
+        if (_searchQuery.value.isBlank() && !_searchFilters.value.hasKeywords) return
+        _hasSearched.value = true
+        searchPage = 1
+        searchHasMore = true
+        searchJob?.cancel()
+        loadMoreJob?.cancel()
+        val gen = ++searchGeneration
+        searchJob = viewModelScope.launch {
+            searchOnce(_searchQuery.value, _searchFilters.value, gen)
         }
     }
 

@@ -88,6 +88,14 @@ fun FurFlixNavGraph(
     val pendingDeepLink by deepLinkUri.collectAsState()
     LaunchedEffect(pendingDeepLink) {
         val uri = pendingDeepLink ?: return@LaunchedEffect
+        // 冷启动深链:先等会话 cookie 恢复完成(HomeScreen 的 tryAutoLogin 负责置位),
+        // 否则用户页 VM 构造即发请求、发生在 cookie 就位之前 → 访客态被 FA 门页
+        // 挡住 → 空白需手刷。超时兜底,避免 HomeScreen 未组合时导航永久卡住。
+        kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+            while (!mainViewModel.authRestored.value) {
+                kotlinx.coroutines.delay(50)
+            }
+        }
         when (val link = parseFaLink(uri.toString())) {
             is FaLink.Submission -> navController.navigate(Routes.postDetail(link.id, "main"))
             is FaLink.User -> navController.navigate(Routes.userProfile(link.username, tab = link.tab))
@@ -131,11 +139,13 @@ fun FurFlixNavGraph(
         LocalImageFidelity provides imageFidelity,
         LocalImageFidelityThumbnails provides imageFidelityThumbnails
     ) {
-        // CF 验证处理：抓取链路命中拦截时全局弹出（人工通过后抓取协程自动重试）
-        val cfChallengeUrl by com.furflix.app.data.remote.CloudflareGate.challengeUrl.collectAsState()
-        cfChallengeUrl?.let { challengeUrl ->
+        // CF 验证处理：抓取链路命中拦截时全局处理。相位机分两段——挑战先走
+        // 无 UI 的静默验证（CloudflareSilentVerifier，用户无感），失败才升级
+        // 交互式对话框（人工通过后抓取协程自动重试）
+        val cfPhase by com.furflix.app.data.remote.CloudflareGate.phase.collectAsState()
+        (cfPhase as? com.furflix.app.data.remote.CloudflareGatePhase.Interactive)?.let { interactive ->
             com.furflix.app.ui.components.CloudflareGateDialog(
-                url = challengeUrl,
+                url = interactive.url,
                 onDismiss = { com.furflix.app.data.remote.CloudflareGate.cancel() }
             )
         }

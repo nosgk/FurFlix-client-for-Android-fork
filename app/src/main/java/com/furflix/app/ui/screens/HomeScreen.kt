@@ -592,7 +592,9 @@ fun HomeScreen(
                                         contentType = { "submission" }
                                     ) { submission ->
                                         SubmissionCard(
-                                            modifier = Modifier.animateItem(),
+                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
+                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
+                                            modifier = Modifier,
                                             submission = submission,
                                             onClick = {
                     if (pageSelectionActive) {
@@ -678,7 +680,9 @@ fun HomeScreen(
                                         contentType = { "submission" }
                                     ) { submission ->
                                         SubmissionCard(
-                                            modifier = Modifier.animateItem(),
+                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
+                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
+                                            modifier = Modifier,
                                             submission = submission,
                                             onClick = {
                     if (pageSelectionActive) {
@@ -1112,8 +1116,10 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Button(
                                         onClick = {
-                                            viewModel.clearError()
-                                            viewModel.loadSearch(searchQuery)
+                                            // 用专用重试入口:searchOnce 会置 loading 并清错误,
+                                            // 加载骨架随即出现(旧路径先 clearError 再被 loadSearch
+                                            // 空查询守卫吞掉,表现就是"点了没反应")
+                                            viewModel.retrySearch()
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                                     ) {
@@ -1162,7 +1168,9 @@ fun HomeScreen(
                                         contentType = { "submission" }
                                     ) { submission ->
                                         SubmissionCard(
-                                            modifier = Modifier.animateItem(),
+                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
+                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
+                                            modifier = Modifier,
                                             submission = submission,
                                             onClick = {
                     if (pageSelectionActive) {
@@ -1242,7 +1250,9 @@ fun HomeScreen(
                                         contentType = { "submission" }
                                     ) { submission ->
                                         SubmissionCard(
-                                            modifier = Modifier.animateItem(),
+                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
+                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
+                                            modifier = Modifier,
                                             submission = submission,
                                             onClick = {
                     if (pageSelectionActive) {

@@ -573,7 +573,11 @@ fun PostDetailScreen(
                                 audioQueue = audioQueue,
                                 modifier = Modifier
                                     .weight(detailSplit.toFloat())
-                                    .fillMaxHeight(),
+                                    // 修复"原画上下黑边":旧版 fillMaxHeight 让左栏固定满高,
+                                    // Fit 缩放后图片两侧/上下留出大块 DarkBackground。
+                                    // 改为按内容高度包裹,图片宽度撑满、比例自适应,
+                                    // 原图多高就占多高,不再出现 letterbox 黑边。
+                                    .wrapContentHeight(),
                                 onImageClick = { showZoom = true },
                                 onOpenDocumentViewer = { showDocumentViewer = true },
                                 onOpenPdfViewer = { showPdfViewer = true },
@@ -882,9 +886,10 @@ private fun TwoPaneHeroImage(
             ProgressiveImageContent(
                 fullUrl = sub.fullImageUrl,
                 listThumbnailUrl = placeholderUrl,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth(),
                 contentDescription = sub.title,
-                contentScale = ContentScale.Fit,
+                // 宽度撑满、比例自适应(Fit 在 wrapContentHeight 容器里不再 letterbox)
+                contentScale = ContentScale.FillWidth,
                 ratio = sub.thumbnailWidthOnHeightRatio,
                 fixedSized = true,
                 heroKey = sub.id,

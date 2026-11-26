@@ -575,7 +575,11 @@ fun UserProfileScreen(
                                 }
                             }
                             if (errorMessage != null && submissions.isEmpty()) {
-                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(message = errorMessage ?: "") }
+                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(
+                                    message = errorMessage ?: "",
+                                    retryLabel = stringResource(R.string.action_retry),
+                                    onRetry = { viewModel.refresh() }
+                                ) }
                             }
                             if (submissions.isEmpty() && isLoading && errorMessage == null) {
                                 // 骨架占位与其他页面同构:骨架卡直接铺进当前网格(不嵌套 Lazy 容器),
@@ -679,7 +683,11 @@ fun UserProfileScreen(
                         }
                         UserViewModel.TAB_WATCHING -> {
                             if (errorMessage != null && watchingList.isEmpty()) {
-                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(message = errorMessage ?: "") }
+                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(
+                                    message = errorMessage ?: "",
+                                    retryLabel = stringResource(R.string.action_retry),
+                                    onRetry = { viewModel.refresh() }
+                                ) }
                             }
                             if (watchingList.isEmpty() && !isLoading && errorMessage == null) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) { EmptyState(message = stringResource(R.string.empty_watching), icon = Icons.Default.Group) }
@@ -719,7 +727,11 @@ fun UserProfileScreen(
                         }
                         UserViewModel.TAB_WATCHERS -> {
                             if (errorMessage != null && watchersList.isEmpty()) {
-                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(message = errorMessage ?: "") }
+                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(
+                                    message = errorMessage ?: "",
+                                    retryLabel = stringResource(R.string.action_retry),
+                                    onRetry = { viewModel.refresh() }
+                                ) }
                             }
                             if (watchersList.isEmpty() && !isLoading && errorMessage == null) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) { EmptyState(message = stringResource(R.string.empty_watchers), icon = Icons.Default.Group) }
@@ -759,7 +771,11 @@ fun UserProfileScreen(
                         }
                         UserViewModel.TAB_JOURNALS -> {
                             if (errorMessage != null && journals.isEmpty()) {
-                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(message = errorMessage ?: "") }
+                                item(key = "error", span = StaggeredGridItemSpan.FullLine) { ErrorState(
+                                    message = errorMessage ?: "",
+                                    retryLabel = stringResource(R.string.action_retry),
+                                    onRetry = { viewModel.refresh() }
+                                ) }
                             }
                             if (journals.isEmpty() && !isLoading && errorMessage == null) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) { EmptyState(message = stringResource(R.string.empty_journals), icon = Icons.AutoMirrored.Filled.MenuBook) }

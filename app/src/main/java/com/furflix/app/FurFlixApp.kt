@@ -31,6 +31,11 @@ class FurFlixApp : Application() {
         // Route ALL Coil loads (even bare AsyncImage calls) through our loader,
         // which carries FA headers/cookies and the GIF decoder for animated avatars.
         SingletonImageLoader.setUnsafe(ImageLoaderFactory.getInstance(this))
+        // CF 静默验证执行器注入：挑战先走无 UI 后台 WebView（CloudflareSilentVerifier），
+        // 超时/失败才升级人工验证对话框——浏览不再被验证弹窗频繁打断
+        com.furflix.app.data.remote.CloudflareGate.silentLauncher = { url ->
+            com.furflix.app.data.remote.CloudflareSilentVerifier.start(this, url)
+        }
         // 缓存碎片清理：旧版 PDF 临时残留 / 陈旧 .tmp / 文档缓存配额修剪
         CacheJanitor.cleanOnce(this)
         // 已下载作品登记表预热（后台线程）：让"软件内查看已下载作品"直接读本地

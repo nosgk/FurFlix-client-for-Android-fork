@@ -152,7 +152,8 @@ object FurAffinityScraper {
                     Log.w("FurScraper", "Redirected to login — session cookie 'a' missing or expired")
                 }
 
-                when (classifyCloudflare(response.code, html)) {
+                // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
+                when (classifyCloudflare(response.code, html, response.header("Cf-Mitigated"))) {
                     CloudflareVerdict.CHALLENGE -> throw CloudflareChallengeException(finalUrl)
                     CloudflareVerdict.BLOCK -> throw CloudflareBlockedException(finalUrl, response.code)
                     CloudflareVerdict.NONE -> Unit
@@ -323,6 +324,7 @@ object FurAffinityScraper {
             parseMessageCenterSubmissions(doc)
         } catch (e: Exception) {
             Log.e("FurScraper", "getLatestPage error: ${e.message}", e)
+            if (shouldSurfaceFetchError(e)) throw e
             emptyList()
         }
     }
@@ -342,6 +344,7 @@ object FurAffinityScraper {
             parseSearchResults(doc)
         } catch (e: Exception) {
             Log.e("FurScraper", "getBrowsePage error: ${e.message}", e)
+            if (shouldSurfaceFetchError(e)) throw e
             emptyList()
         }
     }

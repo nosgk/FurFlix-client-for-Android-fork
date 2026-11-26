@@ -103,4 +103,36 @@ class CloudflareChallengeTest {
         assertFalse(isCloudflareChallenge(403, "<html>403</html>"))
         assertFalse(isCloudflareChallenge(503, "Just a moment"))
     }
+
+    // ── 2026-11-26 重构回归样本 ──────────────────────────────────────
+
+    @Test
+    fun `rate limit page titled attention required is BLOCK not CHALLENGE`() {
+        // CF 1015 限流页标题恰是 "Attention Required! | Cloudflare"，正文带
+        // cf-error-details。旧版标题判定先于封禁判定 → 弹一个永远过不去的验证框，
+        // 用户重试再弹，就是"浏览时发癫一样不停弹网页"的根因。
+        val rateLimitHtml = """
+            <html><head><title>Attention Required! | Cloudflare</title></head>
+            <body><div class="cf-error-details"><h1>Error 1015</h1>
+            <p>You are performing too many requests.</p></div>
+            <p>${"x".repeat(250)}</p></body></html>
+        """.trimIndent()
+        assertEquals(CloudflareVerdict.BLOCK, classifyCloudflare(429, rateLimitHtml))
+        assertFalse(isCloudflareChallenge(429, rateLimitHtml))
+    }
+
+    @Test
+    fun `cf mitigated header is authoritative`() {
+        // Cf-Mitigated 是 CF 自己的判决响应头，优先于 HTML 启发式判定。
+        // block 头即使页面长得像挑战页也按封禁处理（防误弹验证框）。
+        val trickyHtml = """
+            <html><head><title>Just a moment...</title></head>
+            <body><div class="cf-error-details">Access denied</div>
+            <p>${"x".repeat(250)}</p></body></html>
+        """.trimIndent()
+        assertEquals(CloudflareVerdict.BLOCK, classifyCloudflare(403, trickyHtml, "block"))
+        assertEquals(CloudflareVerdict.CHALLENGE, classifyCloudflare(503, errorDetailsHtml, "challenge"))
+        // 正常页带无关头取值时不影响启发式判定
+        assertEquals(CloudflareVerdict.NONE, classifyCloudflare(200, loginPageNormalHtml, "none"))
+    }
 }
