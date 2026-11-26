@@ -101,6 +101,21 @@ fun SkeletonCard(
     }
 }
 
+/** 单条骨架文本行：宽度比例 + 行高，供详情页等非卡片版式的首屏骨架复用 */
+@Composable
+fun SkeletonLine(
+    widthFraction: Float,
+    height: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    PulsingBlock(
+        modifier = modifier
+            .fillMaxWidth(widthFraction)
+            .height(height),
+        shape = RoundedCornerShape(3.dp)
+    )
+}
+
 /** 紧凑/大图网格骨架：与 LazyVerticalGrid 同列数、同间距 */
 @Composable
 fun SkeletonGrid(

@@ -241,9 +241,8 @@ fun DownloadsScreen(
                 }
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             if (isLoading) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = FA_Accent)
-                }
+                // 首屏骨架（列表形态，与结果列表同构）：替换裸转圈
+                com.furflix.app.ui.components.SkeletonList(modifier = Modifier.fillMaxSize())
             } else if (images.isEmpty() && activeTasks.isEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxSize(),

@@ -150,20 +150,14 @@
     <string name="settings_app_icon">App Icon</string>
     <string name="settings_app_icon_restart_confirm">The app will restart to apply the new icon</string>
 
-    <!-- About Developer -->
-    <string name="about_developer_title">About Developer</string>
-    <string name="about_dev_role">FurFlix Creator &amp; Developer</string>
-    <string name="about_dev_bio">Developed with ❤️ in Ukraine 🇺🇦\nIf you enjoy FurFlix and want to support the project (or just help me save up for a fursuit! 🐾), consider leaving a tip!</string>
-    <string name="about_connect">Connect</string>
-    <string name="about_support">Support the Project</string>
-    <string name="about_card_monobank">Monobank</string>
-    <string name="about_card_monobank_sub">Google Pay</string>
-    <string name="about_card_monobank_number">4874 1000 3088 2800</string>
-    <string name="about_btn_donate">Donate</string>
-    <string name="about_btn_copy">Copy Address</string>
-    <string name="about_copied_toast">%s copied to clipboard!</string>
-    <string name="about_telegram">Telegram</string>
-    <string name="about_twitter">Twitter</string>
+    <!-- About (this fork) -->
+    <string name="about_developer_title">About FurFlix</string>
+    <string name="about_fork_role">Unofficial FurAffinity client · community fork</string>
+    <string name="about_fork_bio">A fork focused on a modern tech stack, deeper FA integration, refined browsing UX, and Simplified Chinese localization. Upstream by Pavel (Furrych) — many thanks for the great foundation.</string>
+    <string name="about_project_section">Project</string>
+    <string name="about_repo_title">This fork (private repo)</string>
+    <string name="about_upstream_title">Upstream project</string>
+    <string name="about_btn_open">Open</string>
 
     <!-- Settings General -->
     <string name="settings_image_cache">Image Cache</string>

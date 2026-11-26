@@ -1271,9 +1271,11 @@ private fun WatchlistContent(
         PawPullRefreshBox(isRefreshing = isLoading, onRefresh = onRefresh) {
         when {
             isLoading && currentData.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
+                // 首屏骨架（与用户卡网格同构）：替换裸转圈，消除加载态跳变
+                com.furflix.app.ui.components.SkeletonGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize()
+                )
             }
             errorMessage != null && currentData.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

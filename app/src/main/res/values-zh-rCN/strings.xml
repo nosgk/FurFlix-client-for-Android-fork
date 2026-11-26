@@ -155,21 +155,16 @@
     <string name="settings_app_icon">应用图标</string>
     <string name="settings_app_icon_restart_confirm">切换图标后应用将重启以生效</string>
 
-    <!-- About Developer -->
-    <string name="about_developer_title">关于开发者</string>
-    <string name="about_dev_role">FurFlix 创作者与开发者</string>
-    <string name="about_dev_bio">在乌克兰 🇺🇦 用 ❤️ 开发\n如果你喜欢 FurFlix 并想支持这个项目(或者帮作者攒一套兽装的钱!🐾),欢迎打赏!</string>
-    <string name="about_connect">联系方式</string>
-    <string name="about_support">支持项目</string>
-    <string name="about_card_monobank">Monobank</string>
-    <string name="about_card_monobank_sub">Google Pay</string>
-    <string name="about_card_monobank_number">4874 1000 3088 2800</string>
-    <string name="about_btn_donate">捐赠</string>
-    <string name="about_btn_copy">复制地址</string>
+    <!-- About (this fork) -->
+    <string name="about_developer_title">关于 FurFlix</string>
+    <!-- ctx: 非官方 FA 客户端;本仓库是社区 fork -->
+    <string name="about_fork_role">非官方 FurAffinity 客户端 · 社区分支</string>
+    <string name="about_fork_bio">聚焦现代技术栈、更深的 FA 集成、精细的浏览体验与简体中文本地化的分支版本。上游项目由 Pavel (Furrych) 开发——感谢其打下的出色基础。</string>
+    <string name="about_project_section">项目</string>
+    <string name="about_repo_title">本分支(私有仓库)</string>
+    <string name="about_upstream_title">上游项目</string>
+    <string name="about_btn_open">打开</string>
     <!-- %s = 被复制的条目名(卡号/地址等) -->
-    <string name="about_copied_toast">已将 %s 复制到剪贴板!</string>
-    <string name="about_telegram">Telegram</string>
-    <string name="about_twitter">Twitter</string>
 
     <!-- Settings General -->
     <string name="settings_image_cache">图片缓存</string>

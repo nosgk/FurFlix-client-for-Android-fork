@@ -39,19 +39,14 @@
     <string name="settings_view_desc">Отображать посты сеткой или компактным списком.</string>
     <string name="settings_app_icon">Иконка приложения</string>
 
-    <string name="about_developer_title">О разработчике</string>
-    <string name="about_dev_role">Создатель и разработчик FurFlix</string>
-    <string name="about_dev_bio">Сделано с ❤️ в Украине 🇺🇦\nЕсли вам нравится FurFlix и вы хотите поддержать проект (или просто помочь мне накопить на фурсьют! 🐾), можете оставить чаевые!</string>
-    <string name="about_connect">Связь</string>
-    <string name="about_support">Поддержать проект</string>
-    <string name="about_card_monobank">Monobank</string>
-    <string name="about_card_monobank_sub">Google Pay</string>
-    <string name="about_card_monobank_number">4874 1000 3088 2800</string>
-    <string name="about_btn_donate">Задонатить</string>
-    <string name="about_btn_copy">Копировать адрес</string>
-    <string name="about_copied_toast">%s скопировано в буфер обмена!</string>
-    <string name="about_telegram">Telegram</string>
-    <string name="about_twitter">Twitter</string>
+    <!-- About (this fork) -->
+    <string name="about_developer_title">О FurFlix</string>
+    <string name="about_fork_role">Неофициальный клиент FurAffinity · форк сообщества</string>
+    <string name="about_fork_bio">Форк с упором на современный стек технологий, более глубокую интеграцию с FA, улучшенный просмотр и китайскую локализацию. Upstream-проект — Pavel (Furrych), спасибо за отличную основу.</string>
+    <string name="about_project_section">Проект</string>
+    <string name="about_repo_title">Этот форк (приватный репозиторий)</string>
+    <string name="about_upstream_title">Upstream-проект</string>
+    <string name="about_btn_open">Открыть</string>
 
     <string name="settings_image_cache">Кэш изображений</string>
     <string name="settings_clearing">Очистка…</string>

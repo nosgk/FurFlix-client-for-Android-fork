@@ -1,9 +1,6 @@
 package com.furflix.app.ui.screens
 
-import android.annotation.SuppressLint
 import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,7 +9,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -28,14 +24,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.SubtleGray
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
-import androidx.core.net.toUri
 
-@SuppressLint("ObsoleteSdkInt")
+/**
+ * 「关于」页：本 fork（nosgk/FurFlix-client-for-Android-fork）的项目信息页。
+ * 2026-11-26 重写——原上游开发者页（Pavel 的社交链接与 Monobank/USDT/BTC
+ * 捐赠地址）整体移除；捐赠与社交属上游作者个人事务，与本仓库无关。
+ * 仓库已转私有，GitHub 链接仅对有权限的账号可见，作为项目信息入口保留。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutDeveloperScreen(
@@ -43,15 +44,6 @@ fun AboutDeveloperScreen(
 ) {
     val hazeState = remember { HazeState() }
     val context = LocalContext.current
-
-    val copiedTemplate = stringResource(R.string.about_copied_toast)
-    val copyToClipboard = { text: String, label: String ->
-        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        val clip = android.content.ClipData.newPlainText(label, text)
-        clipboard.setPrimaryClip(clip)
-        val toastMsg = copiedTemplate.format(label)
-        Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
-    }
 
     Scaffold(
         topBar = {
@@ -76,8 +68,8 @@ fun AboutDeveloperScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(modifier = Modifier.height(24.dp))
-            
-            // Avatar & Name
+
+            // App icon & name
             Box(
                 modifier = Modifier
                     .size(100.dp)
@@ -92,23 +84,23 @@ fun AboutDeveloperScreen(
                     modifier = Modifier.size(50.dp)
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Pavel (Furrych)",
+                text = "FurFlix",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = stringResource(R.string.about_dev_role),
+                text = stringResource(R.string.about_fork_role),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary
             )
-            
+
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = stringResource(R.string.about_dev_bio),
+                text = stringResource(R.string.about_fork_bio),
                 style = MaterialTheme.typography.bodyMedium,
                 color = SubtleGray,
                 textAlign = TextAlign.Center,
@@ -116,45 +108,10 @@ fun AboutDeveloperScreen(
             )
 
             Spacer(modifier = Modifier.height(32.dp))
-            
-            // Socials
-            Text(
-                text = stringResource(R.string.about_connect),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SocialButton(
-                    icon = Icons.AutoMirrored.Filled.Send, // Telegram proxy icon
-                    label = stringResource(R.string.about_telegram),
-                    modifier = Modifier.weight(1f),
-                    onClick = { 
-                        val intent = Intent(Intent.ACTION_VIEW, "https://t.me/PavelWork_HR".toUri())
-                        context.startActivity(intent)
-                    }
-                )
-                SocialButton(
-                    icon = Icons.Default.AlternateEmail, // Twitter/X proxy icon
-                    label = stringResource(R.string.about_twitter),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, "https://x.com/Furrych".toUri())
-                        context.startActivity(intent)
-                    }
-                )
-            }
 
-            Spacer(modifier = Modifier.height(32.dp))
-
-            // Donations
+            // Project
             Text(
-                text = stringResource(R.string.about_support),
+                text = stringResource(R.string.about_project_section),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -162,40 +119,34 @@ fun AboutDeveloperScreen(
             )
             Spacer(modifier = Modifier.height(12.dp))
 
-            val monobankCardNumber = stringResource(R.string.about_card_monobank_number)
-            DonationCard(
-                icon = Icons.Default.CreditCard,
-                title = stringResource(R.string.about_card_monobank),
-                subtitle = "${stringResource(R.string.about_card_monobank_sub)}\n$monobankCardNumber",
-                buttonText = stringResource(R.string.about_btn_donate),
+            InfoCard(
+                icon = Icons.Default.Code,
+                title = stringResource(R.string.about_repo_title),
+                subtitle = "nosgk/FurFlix-client-for-Android-fork",
+                buttonText = stringResource(R.string.about_btn_open),
                 onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, "https://send.monobank.ua/jar/31dqVo9pHr".toUri())
+                    val intent = Intent(
+                        Intent.ACTION_VIEW,
+                        "https://github.com/nosgk/FurFlix-client-for-Android-fork".toUri()
+                    )
                     context.startActivity(intent)
-                },
-                secondaryIcon = Icons.Default.ContentCopy,
-                onSecondaryClick = {
-                    copyToClipboard(monobankCardNumber, "Card Number")
                 }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            DonationCard(
-                icon = Icons.Default.CurrencyExchange, // Using CurrencyExchange for Tether/Crypto generic
-                title = "USDT (TRC20)",
-                subtitle = "TVX7biFztNzd2P85y8iDGTN6uLyuduGEj7",
-                buttonText = stringResource(R.string.about_btn_copy),
-                onClick = { copyToClipboard("TVX7biFztNzd2P85y8iDGTN6uLyuduGEj7", "USDT Address") }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            DonationCard(
-                icon = Icons.Default.CurrencyBitcoin,
-                title = "Bitcoin (BTC)",
-                subtitle = "12mRZTgc1dPr8iqPmzuwszKK7Ee9uQafwX",
-                buttonText = stringResource(R.string.about_btn_copy),
-                onClick = { copyToClipboard("12mRZTgc1dPr8iqPmzuwszKK7Ee9uQafwX", "BTC Address") }
+            InfoCard(
+                icon = Icons.Default.Info,
+                title = stringResource(R.string.about_upstream_title),
+                subtitle = "FurrychX/FurFlix-client-for-Android",
+                buttonText = stringResource(R.string.about_btn_open),
+                onClick = {
+                    val intent = Intent(
+                        Intent.ACTION_VIEW,
+                        "https://github.com/FurrychX/FurFlix-client-for-Android".toUri()
+                    )
+                    context.startActivity(intent)
+                }
             )
 
             Spacer(modifier = Modifier.height(48.dp))
@@ -204,38 +155,12 @@ fun AboutDeveloperScreen(
 }
 
 @Composable
-fun SocialButton(
-    icon: ImageVector,
-    label: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = modifier.height(48.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = DarkSurfaceVariant,
-        onClick = onClick
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-        }
-    }
-}
-
-@Composable
-fun DonationCard(
+private fun InfoCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
     buttonText: String,
-    onClick: () -> Unit,
-    secondaryIcon: ImageVector? = null,
-    onSecondaryClick: (() -> Unit)? = null
+    onClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -261,13 +186,6 @@ fun DonationCard(
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SubtleGray)
             }
             Spacer(modifier = Modifier.width(16.dp))
-            
-            if (secondaryIcon != null && onSecondaryClick != null) {
-                IconButton(onClick = onSecondaryClick, modifier = Modifier.size(32.dp)) {
-                    Icon(secondaryIcon, contentDescription = stringResource(R.string.cd_copy), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-            }
 
             Surface(
                 shape = RoundedCornerShape(12.dp),

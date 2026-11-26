@@ -281,11 +281,17 @@ fun PostDetailScreen(
             ) {
 
                 if (isLoading && submission == null) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    // 首屏骨架（详情页版式：主图块 + 标题/元信息行），替换裸转圈，
+                    // 与列表页骨架同款脉冲动画——加载完成时版式不跳变
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        com.furflix.app.ui.components.SkeletonCard(ratio = 4f / 3f)
+                        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                            com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.6f, height = 24.dp)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.9f, height = 14.dp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.75f, height = 14.dp)
+                        }
                     }
                 } else if (submission != null) {
                     val sub = submission
