@@ -40,6 +40,17 @@ class FurFlixApp : Application() {
         com.furflix.app.data.remote.CloudflareGate.onResolved = {
             com.furflix.app.data.remote.FurAffinityScraper.evictConnectionPool()
         }
+        // 日志级别持久化恢复（设置页五档;默认 INFO）,并接 CF 静默验证日志
+        runCatching {
+            val name = runBlocking {
+                FurRepository.getInstance(this@FurFlixApp).logLevelFlow.first()
+            }
+            com.furflix.app.data.log.AppLog.setLevel(
+                runCatching {
+                    com.furflix.app.data.log.AppLog.Level.valueOf(name)
+                }.getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
+            )
+        }
         // 缓存碎片清理：旧版 PDF 临时残留 / 陈旧 .tmp / 文档缓存配额修剪
         CacheJanitor.cleanOnce(this)
         // 已下载作品登记表预热（后台线程）：让"软件内查看已下载作品"直接读本地

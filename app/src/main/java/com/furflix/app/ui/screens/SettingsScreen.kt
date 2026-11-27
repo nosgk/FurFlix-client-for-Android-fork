@@ -51,6 +51,7 @@ fun SettingsScreen(
     onNavigateToPlaylists: () -> Unit,
     onNavigateToAbout: () -> Unit,
     onNavigateToStorage: () -> Unit = {},
+    onNavigateToLogs: () -> Unit = {},
     viewModel: MainViewModel = viewModel()
 ) {
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
@@ -62,6 +63,8 @@ fun SettingsScreen(
     val scope2 = rememberCoroutineScope()
     val clipboardLinkEnabled by repository2.clipboardLinkEnabledFlow.collectAsState(initial = true)
     val favoriteDownloadAll by repository2.favoriteDownloadAllFlow.collectAsState(initial = false)
+    val logLevelName by repository2.logLevelFlow.collectAsState(initial = "INFO")
+    var showLogLevelDialog by remember { mutableStateOf(false) }
 
     val downloadPath by viewModel.downloadFolder.collectAsState()
     val displayPath = downloadPath.ifEmpty { "Pictures/FurFlix" }
@@ -208,6 +211,25 @@ fun SettingsScreen(
                             )
                         }
                     )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.BugReport,
+                        iconColor = Color(0xFF9C27B0),
+                        title = stringResource(R.string.settings_logs),
+                        subtitle = stringResource(R.string.settings_logs_desc),
+                        onClick = { showLogLevelDialog = true },
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = logLevelLabel(logLevelName),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    )
                 }
 
                 // --- Storage Group ---
@@ -249,6 +271,62 @@ fun SettingsScreen(
                 AboutHeroCard(onClick = onNavigateToAbout)
 
                 Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showLogLevelDialog) {
+        Dialog(onDismissRequest = { showLogLevelDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(24.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DialogIconTile(icon = Icons.Default.BugReport, color = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Text(stringResource(R.string.settings_logs), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val levels = listOf("DEBUG", "INFO", "WARNING", "ERROR", "OFF")
+                        levels.forEach { name ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        scope2.launch { repository2.saveLogLevel(name) }
+                                        com.furflix.app.data.log.AppLog.setLevel(
+                                            runCatching { com.furflix.app.data.log.AppLog.Level.valueOf(name) }
+                                                .getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
+                                        )
+                                        showLogLevelDialog = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = logLevelName == name,
+                                    onClick = {
+                                        scope2.launch { repository2.saveLogLevel(name) }
+                                        com.furflix.app.data.log.AppLog.setLevel(
+                                            runCatching { com.furflix.app.data.log.AppLog.Level.valueOf(name) }
+                                                .getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
+                                        )
+                                        showLogLevelDialog = false
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(text = logLevelLabel(name), style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -790,4 +868,15 @@ internal fun SettingsRow(
             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
+}
+
+
+/** 日志级别名 → 本地化标签（设置行 trailing 与五档对话框共用）。 */
+@Composable
+fun logLevelLabel(name: String): String = when (name) {
+    "DEBUG" -> stringResource(R.string.log_level_debug)
+    "WARNING" -> stringResource(R.string.log_level_warning)
+    "ERROR" -> stringResource(R.string.log_level_error)
+    "OFF" -> stringResource(R.string.log_level_off)
+    else -> stringResource(R.string.log_level_info)
 }

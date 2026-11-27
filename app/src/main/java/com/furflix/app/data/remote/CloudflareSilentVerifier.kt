@@ -96,12 +96,12 @@ object CloudflareSilentVerifier {
                 webView.destroy()
             }
             if (passed) {
-                android.util.Log.i("CFSilent", "challenge PASSED silently")
+                com.furflix.app.data.log.AppLog.info("CFSilent", "challenge PASSED silently")
                 // 与人工对话框同款：先清会话快照旧 CF 键（K-001）再放行
                 FurAffinityScraper.dropStaleCfSessionCookies()
                 CloudflareGate.resolve()
             } else {
-                android.util.Log.i(
+                com.furflix.app.data.log.AppLog.warning(
                     "CFSilent", "challenge FAILED (interactive=$sawInteractive) — promoting to dialog"
                 )
                 CloudflareGate.promoteToInteractive()

@@ -105,6 +105,7 @@ class FurRepository(private val context: Context) {
     private val HIDE_BARS_KEY = booleanPreferencesKey("hide_bars_on_scroll")
     private val CLIPBOARD_LINK_KEY = booleanPreferencesKey("clipboard_link_enabled")
     private val FAVORITE_DOWNLOAD_ALL_KEY = booleanPreferencesKey("favorite_download_all_enabled")
+    private val LOG_LEVEL_KEY = stringPreferencesKey("log_level_name")
     private val CARD_TITLES_KEY = booleanPreferencesKey("card_titles")
         private val DEFAULT_TAB_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab")
         private val THEME_ID_KEY = androidx.datastore.preferences.core.intPreferencesKey("theme_id")
@@ -499,6 +500,17 @@ class FurRepository(private val context: Context) {
     suspend fun saveFavoriteDownloadAll(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[FAVORITE_DOWNLOAD_ALL_KEY] = enabled
+        }
+    }
+
+    /** 日志记录级别（AppLog.Level 名字；默认 INFO）。设置页五档选择持久化。 */
+    val logLevelFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[LOG_LEVEL_KEY] ?: "INFO"
+    }
+
+    suspend fun saveLogLevel(name: String) {
+        context.dataStore.edit { prefs ->
+            prefs[LOG_LEVEL_KEY] = name
         }
     }
 

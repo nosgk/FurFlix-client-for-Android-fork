@@ -43,6 +43,7 @@ object Routes {
     const val FILTERS_SETTINGS = "filters_settings"
     const val TRANSLATION_SETTINGS = "translation_settings"
     const val PLAYLISTS = "playlists"
+    const val LOG_VIEWER = "log_viewer"
     const val LOGIN = "login"
     // 可选 folder* 参数：作品详情页 Folders 区块直达“用户页内文件夹浏览”；
     // 可选 tab 参数：别人的收藏夹等入口直达“用户页收藏 tab”（值 favorites）
@@ -339,6 +340,7 @@ fun FurFlixNavGraph(
                 onNavigateToPlaylists = { navController.navigate(Routes.PLAYLISTS) },
                 onNavigateToAbout = { navController.navigate(Routes.ABOUT_DEVELOPER) },
                 onNavigateToStorage = { navController.navigate(Routes.STORAGE_SETTINGS) },
+                onNavigateToLogs = { navController.navigate(Routes.LOG_VIEWER) },
                 viewModel = mainViewModel
             )
         }
@@ -357,6 +359,10 @@ fun FurFlixNavGraph(
 
         composable(Routes.PLAYLISTS) {
             PlaylistsScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.LOG_VIEWER) {
+            com.furflix.app.ui.screens.LogViewerScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.ABOUT_DEVELOPER) {

@@ -198,8 +198,21 @@
     <string name="settings_language_desc">应用界面语言</string>
     <string name="settings_clipboard_link">剪贴板链接识别</string>
     <string name="settings_clipboard_link_desc">检测到站外复制的 FA 链接时询问是否打开</string>
+    <string name="settings_logs">诊断日志</string>
+    <string name="settings_logs_desc">记录应用运行事件用于排查问题;可查看与分享</string>
+    <string name="log_level_debug">调试</string>
+    <string name="log_level_info">信息</string>
+    <string name="log_level_warning">警告</string>
+    <string name="log_level_error">错误</string>
+    <string name="log_level_off">关闭</string>
+    <string name="log_viewer_title">诊断日志</string>
+    <string name="log_viewer_empty">当前级别下还没有记录。</string>
+    <string name="log_viewer_clear">清空</string>
+    <string name="log_viewer_share">分享日志</string>
+    <string name="log_cleared_toast">日志已清空</string>
     <string name="settings_fav_download_all">收藏下载全都要</string>
-    <string name="settings_fav_download_all_desc">收藏时(单件或批量)自动下载该作品;取消收藏不会删除已下载的文件。</string>
+    <string name="settings_fav_download_all_desc">收藏自动下载、下载自动收藏——一个开关两边都要。取消收藏不会删除已下载的文件。</string>
+    <string name="toast_download_favorited">已随下载自动收藏</string>
     <!-- 剪贴板链接弹窗 -->
     <string name="clipboard_link_dialog_title">检测到 FurAffinity 链接</string>
     <string name="link_open">打开</string>

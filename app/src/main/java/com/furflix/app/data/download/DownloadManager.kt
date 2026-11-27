@@ -182,6 +182,20 @@ object DownloadManager {
             if (workUrl.isEmpty()) {
                 val sub = FurRepository.getInstance(ctx).getSubmission(task.submissionId)
                     ?: throw Exception("Detail unavailable")
+                // 「收藏下载全都要」反向链路：下载动作顺路收藏。在详情解析点挂钩
+                // （所有下载入口——单件/批量/选择模式——都汇聚于此，一处覆盖全部），
+                // 只在未收藏时提交，已收藏静默跳过；收藏失败不影响下载本身。
+                try {
+                    if (sub.favUrl.isNotEmpty() && !sub.isFavorited) {
+                        val favDownloadAll = FurRepository.getInstance(ctx).favoriteDownloadAllFlow.first()
+                        if (favDownloadAll) {
+                            FurRepository.getInstance(ctx).toggleFavorite(sub.favUrl)
+                            toast(ctx, ctx.getString(R.string.toast_download_favorited))
+                        }
+                    }
+                } catch (_: Exception) {
+                    // 收藏失败不影响下载主流程
+                }
                 // 下载方式分流：original = d.furaffinity.net 原件（无下载锚点回落展示文件）；
                 // copy = 详情页正式载入的展示文件
                 workUrl = if (method == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
