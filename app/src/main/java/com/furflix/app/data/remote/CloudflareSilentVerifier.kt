@@ -96,7 +96,24 @@ object CloudflareSilentVerifier {
                 webView.destroy()
             }
             if (passed) {
-                com.furflix.app.data.log.AppLog.info("CFSilent", "challenge PASSED silently")
+                // UA 漂移检查（Ceylo [CFDIAG] 实践）：clearance 按 UA 绑定，
+                // 若验证期间 UA 变了，签发的通行证对抓取链路全部失效
+                val currentUa = UserAgent.current()
+                val webViewUa = webView.settings.userAgentString
+                if (currentUa != webViewUa) {
+                    com.furflix.app.data.log.AppLog.warning(
+                        "CFSilent", "User-Agent drifted during verification — clearance may not apply"
+                    )
+                    UserAgent.update(webViewUa)
+                }
+                // 失败计数器观察（HttpOnly 清不掉会累积,值高说明此前反复失败）
+                CookieManager.getInstance().flush()
+                val rcNi = Regex("cf_chl_rc_ni=(\d+)").find(
+                    CookieManager.getInstance().getCookie("https://furaffinity.net") ?: ""
+                )?.groupValues?.get(1)
+                com.furflix.app.data.log.AppLog.info(
+                    "CFSilent", "challenge PASSED silently (cf_chl_rc_ni=${rcNi ?: "n/a"})"
+                )
                 // 与人工对话框同款：先清会话快照旧 CF 键（K-001）再放行
                 FurAffinityScraper.dropStaleCfSessionCookies()
                 CloudflareGate.resolve()

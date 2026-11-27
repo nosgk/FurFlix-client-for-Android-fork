@@ -191,7 +191,9 @@ object FurAffinityScraper {
                 Log.w("FurScraper", "CF verification not completed for $url")
                 throw e
             }
-            Log.d("FurScraper", "CF verification passed — retrying $url")
+            Log.d("FurScraper", "CF verification passed — evicting pool and retrying $url once")
+            // 双保险:resolve 钩子已驱逐过一次,这里再确认(时序上钩子可能晚于等待者恢复)
+            evictConnectionPool()
             return block()
         }
     }
