@@ -198,6 +198,8 @@
     <string name="settings_language_desc">应用界面语言</string>
     <string name="settings_clipboard_link">剪贴板链接识别</string>
     <string name="settings_clipboard_link_desc">检测到站外复制的 FA 链接时询问是否打开</string>
+    <string name="settings_fav_download_all">收藏下载全都要</string>
+    <string name="settings_fav_download_all_desc">收藏时(单件或批量)自动下载该作品;取消收藏不会删除已下载的文件。</string>
     <!-- 剪贴板链接弹窗 -->
     <string name="clipboard_link_dialog_title">检测到 FurAffinity 链接</string>
     <string name="link_open">打开</string>

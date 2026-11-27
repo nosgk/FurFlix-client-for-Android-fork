@@ -191,6 +191,8 @@
     <string name="settings_language_desc">App interface language</string>
     <string name="settings_clipboard_link">Clipboard link detection</string>
     <string name="settings_clipboard_link_desc">Ask to open FurAffinity links copied outside the app</string>
+    <string name="settings_fav_download_all">Favorite = download too</string>
+    <string name="settings_fav_download_all_desc">Automatically download every submission you favorite (single or batch). Un-favoriting does not remove downloaded files.</string>
     <!-- Clipboard link dialog -->
     <string name="clipboard_link_dialog_title">FurAffinity link detected</string>
     <string name="link_open">Open</string>

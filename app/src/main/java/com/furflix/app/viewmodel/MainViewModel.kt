@@ -238,6 +238,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 postId,
                 cardStatsOf(details, favorited = addToFavorites, favorites = details.favorites + if (addToFavorites) 1 else -1, visited = wasVisited)
             )
+            // 「收藏下载全都要」：收藏动作成功提交时自动附带下载（取消收藏不回滚文件）。
+            // 下载入队是幂等的（已入队/已下载的作品会被登记表与去重逻辑拦下），不会重复落盘。
+            if (addToFavorites) {
+                try {
+                    val favDownloadAll = repository.favoriteDownloadAllFlow.first()
+                    if (favDownloadAll) {
+                        com.furflix.app.data.download.DownloadManager.enqueueDownload(
+                            getApplication(), postId
+                        )
+                    }
+                } catch (_: Exception) {
+                    // 开关读取失败不阻断收藏本身
+                }
+            }
             try {
                 val success = repository.toggleFavorite(currentFavUrl)
                 if (!success) {
@@ -648,6 +662,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         if (repository.toggleFavorite(targetUrl)) {
                             succeeded++
+                            // 「收藏下载全都要」批量链路：真正收藏成功的逐件入队下载
+                            // （enqueueDownload 幂等，重复调用不重复落盘）
+                            if (targetFavorited) {
+                                try {
+                                    if (repository.favoriteDownloadAllFlow.first()) {
+                                        com.furflix.app.data.download.DownloadManager.enqueueDownload(
+                                            getApplication(), id
+                                        )
+                                    }
+                                } catch (_: Exception) { }
+                            }
                             // 收藏动作不改变"是否到访"的语义：预热/历史归属原样保留
                             val wasVisited = _cardStats.value[id]?.visited ?: false
                             val updated = current.copy(

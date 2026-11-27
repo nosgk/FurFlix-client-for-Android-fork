@@ -191,6 +191,22 @@ fun SettingsScreen(
                             )
                         }
                     )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Favorite,
+                        iconColor = Color(0xFFFF007F),
+                        title = stringResource(R.string.settings_fav_download_all),
+                        subtitle = stringResource(R.string.settings_fav_download_all_desc),
+                        onClick = { scope2.launch { repository2.saveFavoriteDownloadAll(!favoriteDownloadAll) } },
+                        trailing = {
+                            Switch(
+                                checked = favoriteDownloadAll,
+                                onCheckedChange = { checked ->
+                                    scope2.launch { repository2.saveFavoriteDownloadAll(checked) }
+                                }
+                            )
+                        }
+                    )
                 }
 
                 // --- Storage Group ---
