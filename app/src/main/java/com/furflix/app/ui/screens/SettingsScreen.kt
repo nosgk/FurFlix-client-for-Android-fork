@@ -61,6 +61,7 @@ fun SettingsScreen(
     val repository2 = remember { com.furflix.app.data.repository.FurRepository.getInstance(context2) }
     val scope2 = rememberCoroutineScope()
     val clipboardLinkEnabled by repository2.clipboardLinkEnabledFlow.collectAsState(initial = true)
+    val favoriteDownloadAll by repository2.favoriteDownloadAllFlow.collectAsState(initial = false)
 
     val downloadPath by viewModel.downloadFolder.collectAsState()
     val displayPath = downloadPath.ifEmpty { "Pictures/FurFlix" }
