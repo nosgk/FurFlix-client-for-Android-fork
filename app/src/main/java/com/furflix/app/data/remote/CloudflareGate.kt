@@ -199,12 +199,22 @@ object CloudflareGate {
         }
     }
 
+    /**
+     * 验证通过回执的收尾钩子（应用壳注入）：执行 OkHttp 连接池驱逐——
+     * 连接池旧连接带着被拒历史,不清池重试仍 403（同站实测 0%→100% 的关键步）。
+     */
+    var onResolved: (() -> Unit)? = null
+
     /** 验证通过（静默自动通过或人工在对话框完成）后回执 */
     fun resolve() {
         synchronized(this) {
             lastResolutionPassed = true
             resolutionSeq++
             _phase.value = CloudflareGatePhase.Idle
+        }
+        try {
+            onResolved?.invoke()
+        } catch (_: Exception) {
         }
     }
 

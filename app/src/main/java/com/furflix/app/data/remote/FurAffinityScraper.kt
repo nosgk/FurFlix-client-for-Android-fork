@@ -109,6 +109,18 @@ object FurAffinityScraper {
         FurSession.dropStaleCfSessionCookies()
     }
 
+    /**
+     * CF 验证通过后驱逐 OkHttp 连接池（同站实测关键步，Ceylo/FurAffinityApp）：
+     * 连接池里的旧连接带着"被 CF 拒绝"的历史,不驱逐直接重试仍 403——
+     * 实测把强制挑战场景从 0% 修到 100% 的正是这一步 + 恰好重试一次。
+     */
+    fun evictConnectionPool() {
+        try {
+            httpClient.connectionPool.evictAll()
+        } catch (_: Exception) {
+        }
+    }
+
     /** 登录 WebView 回传 cookie 后调用(实现见 FurSession)。 */
     fun setCookiesFromWebView(cookiesString: String) {
         FurSession.setCookiesFromWebView(cookiesString)

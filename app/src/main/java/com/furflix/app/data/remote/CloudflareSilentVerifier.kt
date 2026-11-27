@@ -1,14 +1,12 @@
 package com.furflix.app.data.remote
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Context
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -17,26 +15,32 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 
 /**
- * CF 静默验证器：挑战出现时先在**用户不可见但真实渲染**的 WebView 里走一遍
- * 浏览器验证，通过后抓取协程无感恢复。
+ * CF 静默验证器：挑战出现时在一个**真实渲染但被不透明背景遮挡**的 WebView 里
+ * 走浏览器验证，通过后抓取协程无感恢复。
  *
- * 2026-11-26 修复「静默认证完全不能自动过」（装机实测 100% 失败）：
- * 上一版创建 WebView 后**直接 loadUrl、从未 attach 到 view 层级**——Android
- * WebView 的渲染器在 view 未 attach 到窗口前不执行页面 JS（等同 onPause 态），
- * CF 挑战脚本完全不跑，判据永远等不到 OK，25s 必超时升级人工。
+ * 视口尺寸是 managed challenge 成败的硬约束（2026-11-27 调研定案，同站点
+ * furaffinity.net 同平台 Android WebView 实测，Ceylo/FurAffinityApp）：
+ *  - 1dp×1dp 微缩视口下 Turnstile 容器实测 0×69 CSS px，managed challenge
+ *    数学上不可能完成——装机实测 0% 成功率的根因；
+ *  - WebView 未 attach 到窗口时渲染器不执行页面 JS（上一版踩过的另一个坑）。
+ * 因此本实现：全屏尺寸 + attach 到 decorView + 不透明背景遮挡（用户不可见
+ * 但一切照常渲染）。唯一代价是挑战期间多一次全页渲染流量，可接受。
  *
- * 修复：把 WebView attach 到前台 Activity 的 decorView 上——1dp × 1dp、
- * 全透明、零偏移（用户肉眼不可见，不遮挡不抢焦点），但窗口真实合成、JS 正常
- * 执行。验证完成（或超时）后从 decorView 移除并销毁。
- * 兜底：拿不到前台 Activity 时直接升级人工验证对话框（与旧失败路径一致）。
+ * 其余纪律（全部来自同站实测/生产项目 Mihon）：
+ *  - interactive 挑战（_cf_chl_opt.cType）提前放弃静默直接升级人工——复选框在
+ *    closed shadow root + 跨域 iframe 里，JS 无法触及，傻等必超时；
+ *  - 通过后由 [CloudflareGate] 驱动 OkHttp 连接池驱逐 + 恰好重试一次
+ *    （旧连接带着被拒历史，不清池重试仍 403）；
+ *  - 全程 UA 不覆盖（系统 WebView 原生值）并回写单一来源（cf_clearance 按
+ *    UA 绑定）；同时只跑一个静默尝试（并发会互踩 cookie）。
  */
 @SuppressLint("SetJavaScriptEnabled")
 object CloudflareSilentVerifier {
 
-    /** 静默尝试总超时：两轮复查 + 一次 reload 补刀的预算 */
+    /** 静默尝试总超时：同站实测模拟器上 managed challenge 可达 15–20s，留足余量 */
     private const val TIMEOUT_MS = 25_000L
 
-    /** 通过判据的回看延迟，与对话框一致 */
+    /** 通过判据的回看延迟，与人工对话框一致 */
     private const val PASS_CHECK_DELAY_MS = 800L
 
     /** OK 后的复查延迟：躲开 meta-refresh 链的最后一跳 */
@@ -50,38 +54,28 @@ object CloudflareSilentVerifier {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /**
-     * 由 [CloudflareGate.silentLauncher] 调用；任意线程安全（内部跳主线程）。
-     * 找不到前台 Activity（极端时序）→ 直接升级人工，行为与失败路径一致。
-     */
+    /** 由 [CloudflareGate.silentLauncher] 调用；任意线程安全（内部跳主线程）。 */
     fun start(context: Context, url: String) {
         val appContext = context.applicationContext
         mainHandler.post { begin(appContext, url) }
     }
 
-    /** 取最近 resumed 的前台 Activity（抓取协程只有应用上下文，须经生命周期回调回查）。 */
-    private fun foregroundActivity(context: Context): Activity? =
-        com.furflix.app.data.lifecycle.AppLifecycleTracker.currentActivity(context)
-
     private fun begin(appContext: Context, url: String) {
-        // 同一时间只跑一个静默尝试；已有尝试在跑说明新挑战出现而旧挑战未决——
-        // 直接升级人工，避免两个 WebView 互相踩 cookie。
         if (active != null) {
             CloudflareGate.promoteToInteractive()
             return
         }
-        val activity = foregroundActivity(appContext)
+        val activity = com.furflix.app.data.lifecycle.AppLifecycleTracker.currentActivity(appContext)
         if (activity == null || activity.isFinishing || activity.window == null) {
             // 无前台窗口可挂载：静默路径不可用，直接给人工对话框（不白等 25s）
             CloudflareGate.promoteToInteractive()
             return
         }
 
+        // 全屏容器 + 不透明背景：真实视口让 Turnstile 容器拿到实际尺寸，
+        // 不透明底色保证用户全程看不到挑战页内容
         val container = FrameLayout(appContext).apply {
-            // 1dp 见方 + 全透明：真实参与合成但用户不可见；不拦截触摸
-            layoutParams = ViewGroup.LayoutParams(1, 1)
-            setBackgroundColor(Color.TRANSPARENT)
-            alpha = 0f
+            setBackgroundColor(Color.parseColor("#121212"))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val webView = WebView(appContext)
@@ -89,6 +83,7 @@ object CloudflareSilentVerifier {
         activeContainer = container
         var settled = false
         var recheckPending = false
+        var sawInteractive = false
 
         fun settle(passed: Boolean) {
             if (settled) return
@@ -101,11 +96,14 @@ object CloudflareSilentVerifier {
                 webView.destroy()
             }
             if (passed) {
-                // 与对话框同款：先清会话快照里被新签发值取代的旧 CF 键（K-001）
-                // 再放行，否则重试仍带旧凭证、验证循环出现。
+                android.util.Log.i("CFSilent", "challenge PASSED silently")
+                // 与人工对话框同款：先清会话快照旧 CF 键（K-001）再放行
                 FurAffinityScraper.dropStaleCfSessionCookies()
                 CloudflareGate.resolve()
             } else {
+                android.util.Log.i(
+                    "CFSilent", "challenge FAILED (interactive=$sawInteractive) — promoting to dialog"
+                )
                 CloudflareGate.promoteToInteractive()
             }
         }
@@ -121,14 +119,12 @@ object CloudflareSilentVerifier {
                     return@evaluateJavascript
                 }
                 if (!recheckPending) {
-                    // 第一轮 OK：延迟复查一轮，躲开挑战骨架 meta-refresh 的中间帧
                     recheckPending = true
                     mainHandler.postDelayed({
                         if (settled) return@postDelayed
                         runPassCheck(active)
                     }, RECHECK_DELAY_MS)
                 } else {
-                    // 两轮都 OK：真实通过
                     settle(passed = true)
                 }
             }
@@ -136,10 +132,8 @@ object CloudflareSilentVerifier {
 
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
-        // 底色深色：加载间隙不闪白（虽然 1dp 透明容器里不可见，双保险）
-        webView.setBackgroundColor(android.graphics.Color.parseColor("#121212"))
-        // 验证 WebView 不设 UA：Android 原生 UA 与平台/TLS 指纹一致，CF 按合法
-        // 客户端放行；同时把运行时 UA 回写单一来源（cf_clearance 按 UA 绑定）
+        // UA 不覆盖：原生 WebView UA 与平台/TLS 指纹一致（同站实测 FA 照样放行），
+        // 并把运行时 UA 回写单一来源（cf_clearance 按 UA 绑定，链路必须一致）
         UserAgent.update(webView.settings.userAgentString)
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
@@ -161,12 +155,18 @@ object CloudflareSilentVerifier {
         }
         webView.webChromeClient = WebChromeClient()
 
-        // 先 attach 再 loadUrl：渲染器只有在 view 挂到窗口后才真正执行页面
+        // 先 attach（全屏、decorView 底层）再 loadUrl：渲染器只有挂到窗口才执行 JS
         activity.window.decorView.post {
             if (settled) return@post
-            (activity.window.decorView as? ViewGroup)?.addView(
+            val decor = activity.window.decorView as? ViewGroup ?: return@post
+            // 插到 index 0：内容页全部盖在它上面，用户不可见
+            decor.addView(
                 container,
-                FrameLayout.LayoutParams(1, 1)
+                0,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             )
             container.addView(
                 webView,
@@ -178,15 +178,32 @@ object CloudflareSilentVerifier {
             webView.loadUrl(url)
         }
 
-        // 补刀：13s 时若仍未决，reload 一次挑战页——挑战流程常在后台已签发
-        // cf_clearance，刷新后页面直接放行（多轮复查判据会立刻接住）
+        // 诊断与降级：10s 时探一次是否 interactive（cType == "interactive"）——
+        // 复选框挑战 JS 点不到（closed shadow root），提前放弃不傻等 25s
+        mainHandler.postDelayed({
+            val v = active
+            if (!settled && v != null) {
+                v.evaluateJavascript(
+                    "(function(){try{return (window._cf_chl_opt&&window._cf_chl_opt.cType)||'none';}catch(e){return 'err';}})()"
+                ) { r ->
+                    val cType = r?.removeSurrounding("\"")?.trim() ?: ""
+                    if (cType.equals("interactive", ignoreCase = true)) {
+                        sawInteractive = true
+                        settle(passed = false)
+                    }
+                }
+            }
+        }, 10_000L)
+
+        // 补刀：16s 时若仍未决，reload 一次——挑战流程常在后台已签发 cf_clearance，
+        // 刷新后判据立即接住
         mainHandler.postDelayed({
             val v = active
             if (!settled && v != null) {
                 recheckPending = false
                 v.reload()
             }
-        }, 13_000L)
+        }, 16_000L)
 
         mainHandler.postDelayed({
             settle(passed = false)

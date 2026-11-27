@@ -36,6 +36,10 @@ class FurFlixApp : Application() {
         com.furflix.app.data.remote.CloudflareGate.silentLauncher = { url ->
             com.furflix.app.data.remote.CloudflareSilentVerifier.start(this, url)
         }
+        // 验证通过即驱逐 OkHttp 连接池：旧连接带被拒历史,不清池重试仍 403
+        com.furflix.app.data.remote.CloudflareGate.onResolved = {
+            com.furflix.app.data.remote.FurAffinityScraper.evictConnectionPool()
+        }
         // 缓存碎片清理：旧版 PDF 临时残留 / 陈旧 .tmp / 文档缓存配额修剪
         CacheJanitor.cleanOnce(this)
         // 已下载作品登记表预热（后台线程）：让"软件内查看已下载作品"直接读本地
