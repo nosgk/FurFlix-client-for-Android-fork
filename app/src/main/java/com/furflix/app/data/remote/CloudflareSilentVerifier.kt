@@ -108,7 +108,7 @@ object CloudflareSilentVerifier {
                 }
                 // 失败计数器观察（HttpOnly 清不掉会累积,值高说明此前反复失败）
                 CookieManager.getInstance().flush()
-                val rcNi = Regex("cf_chl_rc_ni=(\d+)").find(
+                val rcNi = Regex("""cf_chl_rc_ni=(\d+)""").find(
                     CookieManager.getInstance().getCookie("https://furaffinity.net") ?: ""
                 )?.groupValues?.get(1)
                 com.furflix.app.data.log.AppLog.info(
