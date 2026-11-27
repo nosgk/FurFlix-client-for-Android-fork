@@ -49,6 +49,7 @@ fun LogViewerScreen(
     val scope = rememberCoroutineScope()
 
     val clearedMsg = stringResource(R.string.log_cleared_toast)
+    val shareTitle = stringResource(R.string.log_viewer_share)
 
     Scaffold(
         topBar = {
@@ -73,7 +74,7 @@ fun LogViewerScreen(
                             putExtra(Intent.EXTRA_SUBJECT, "FurFlix logs")
                             putExtra(Intent.EXTRA_TEXT, text)
                         }
-                        context.startActivity(Intent.createChooser(intent, context.getString(R.string.log_viewer_share)))
+                        context.startActivity(Intent.createChooser(intent, shareTitle))
                     }) {
                         Icon(Icons.Default.Share, contentDescription = stringResource(R.string.log_viewer_share))
                     }
