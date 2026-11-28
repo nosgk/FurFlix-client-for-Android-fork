@@ -127,6 +127,8 @@ class FurRepository(private val context: Context) {
     private val SITE_BANNER_URL_KEY = stringPreferencesKey("site_banner_url")
     private val SITE_BANNER_DATE_KEY = stringPreferencesKey("site_banner_date")
     private val IMAGE_CACHE_LIMIT_KEY = longPreferencesKey("image_cache_limit_bytes")
+    private val PRELOAD_PAGE_COUNT_KEY = intPreferencesKey("gallery_preload_page_count")
+    private val GALLERY_PAGER_COLLAPSED_KEY = booleanPreferencesKey("gallery_pager_collapsed")
     private val SPLASH_BANNER_REFRESH_KEY = booleanPreferencesKey("splash_banner_refresh")
     private val SPLASH_BANNER_LANDSCAPE_TOP_KEY = booleanPreferencesKey("splash_banner_landscape_top")
     private val SPLASH_BANNER_PORTRAIT_RIGHT_KEY = booleanPreferencesKey("splash_banner_portrait_right")
@@ -241,8 +243,24 @@ class FurRepository(private val context: Context) {
         return filterSubmissions(FurAffinityScraper.getBrowsePage(page, filters))
     }
 
+    suspend fun getBrowseWithPagination(
+        page: Int = 1,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val raw = FurAffinityScraper.getBrowsePageWithPagination(page, filters)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
+    }
+
     suspend fun getLatest(page: Int = 1): List<Submission> {
         return filterSubmissions(FurAffinityScraper.getLatestPage(page))
+    }
+
+    suspend fun getLatestWithPagination(
+        page: Int = 1,
+        cursorUrl: String? = null
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val raw = FurAffinityScraper.getLatestPageWithPagination(page, cursorUrl)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
     }
 
 
@@ -267,6 +285,15 @@ class FurRepository(private val context: Context) {
         )
     }
 
+    suspend fun searchWithPagination(
+        query: String,
+        page: Int,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val raw = FurAffinityScraper.searchWithPagination(query, page, filters)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
+    }
+
     /** 清空指定用户页的分页缓存（下拉刷新时调用）。 */
     fun clearUserPagination(username: String) = FurAffinityScraper.clearUserPagination(username)
 
@@ -281,9 +308,28 @@ class FurRepository(private val context: Context) {
         )
     }
 
+    suspend fun getUserGalleryFolderWithPagination(
+        username: String,
+        folder: com.furflix.app.data.model.GalleryFolder,
+        page: Int
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val nsfwEnabled = nsfwEnabledFlow.first()
+        val raw = FurAffinityScraper.getUserGalleryFolderWithPagination(username, folder, page, nsfwEnabled)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
+    }
+
     suspend fun getUserGallery(username: String, page: Int): List<Submission> {
         val nsfwEnabled = nsfwEnabledFlow.first()
         return filterSubmissions(FurAffinityScraper.getUserGallery(username, page, nsfwEnabled))
+    }
+
+    suspend fun getUserGalleryWithPagination(
+        username: String,
+        page: Int
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val nsfwEnabled = nsfwEnabledFlow.first()
+        val raw = FurAffinityScraper.getUserGalleryWithPagination(username, page, nsfwEnabled)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
     }
 
     /** 用户 Scraps（草稿箱）：与主画廊同一套 NSFW + 屏蔽词过滤。 */
@@ -292,9 +338,28 @@ class FurRepository(private val context: Context) {
         return filterSubmissions(FurAffinityScraper.getUserScraps(username, page, nsfwEnabled))
     }
 
+    suspend fun getUserScrapsWithPagination(
+        username: String,
+        page: Int
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val nsfwEnabled = nsfwEnabledFlow.first()
+        val raw = FurAffinityScraper.getUserScrapsWithPagination(username, page, nsfwEnabled)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
+    }
+
     suspend fun getUserFavorites(username: String, page: Int): List<Submission> {
         val nsfwEnabled = nsfwEnabledFlow.first()
         return filterSubmissions(FurAffinityScraper.getUserFavorites(username, page, nsfwEnabled))
+    }
+
+    suspend fun getUserFavoritesWithPagination(
+        username: String,
+        page: Int,
+        cursorUrl: String? = null
+    ): com.furflix.app.data.model.GalleryPagePayload {
+        val nsfwEnabled = nsfwEnabledFlow.first()
+        val raw = FurAffinityScraper.getUserFavoritesWithPagination(username, page, cursorUrl, nsfwEnabled)
+        return raw.copy(submissions = filterSubmissions(raw.submissions))
     }
 
     /** 用户画廊文件夹（画廊页侧栏解析；缓存命中零请求）。 */
@@ -824,6 +889,27 @@ class FurRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[IMAGE_CACHE_LIMIT_KEY] = if (valid) bytes else IMAGE_CACHE_LIMIT_DEFAULT
         }
+    }
+
+    // --- 画廊预加载页数与浮窗折叠偏好（跨重启持久化） ---
+
+    val preloadPageCountFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
+        com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(
+            prefs[PRELOAD_PAGE_COUNT_KEY] ?: com.furflix.app.data.model.GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
+        )
+    }
+
+    suspend fun savePreloadPageCount(count: Int) {
+        val clamped = com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(count)
+        context.dataStore.edit { prefs -> prefs[PRELOAD_PAGE_COUNT_KEY] = clamped }
+    }
+
+    val galleryPagerCollapsedFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: false
+    }
+
+    suspend fun saveGalleryPagerCollapsed(collapsed: Boolean) {
+        context.dataStore.edit { prefs -> prefs[GALLERY_PAGER_COLLAPSED_KEY] = collapsed }
     }
 
     // --- 站点今日横幅（启动页展示；URL 当日有效，隔日重取） ---

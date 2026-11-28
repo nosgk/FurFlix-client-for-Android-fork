@@ -5,7 +5,9 @@ import android.util.Log
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.Comment
 import com.furflix.app.data.model.GalleryFolder
+import com.furflix.app.data.model.GalleryPagePayload
 import com.furflix.app.data.model.Journal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -171,6 +173,10 @@ object FurAffinityScraper {
                     CloudflareVerdict.NONE -> Unit
                 }
 
+                if (!response.isSuccessful) {
+                    throw HttpStatusException(response.code, finalUrl)
+                }
+
                 Jsoup.parse(html, FA_BASE)
             }
         }
@@ -325,41 +331,82 @@ object FurAffinityScraper {
      * New submissions feed (logged-in watchlist).
      * iOS uses: https://www.furaffinity.net/msg/submissions/new@72
      */
-    suspend fun getLatestPage(page: Int = 1): List<Submission> = withContext(Dispatchers.IO) {
+    suspend fun getLatestPage(page: Int = 1): List<Submission> =
+        getLatestPageWithPagination(page).submissions
+
+    suspend fun getLatestPageWithPagination(
+        page: Int = 1,
+        cursorUrl: String? = null
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
         try {
             // For page 1: /msg/submissions/new@72
-            // For page 2+: FA uses SID-based navigation, so we use latestNextUrl
-            val url = if (page == 1) "$FA_BASE/msg/submissions/new@72" else latestNextUrl ?: return@withContext emptyList()
+            // For page 2+: FA uses SID-based cursor navigation
+            val url = if (page <= 1) {
+                "$FA_BASE/msg/submissions/new@72"
+            } else {
+                cursorUrl ?: latestNextUrl ?: return@withContext GalleryPagePayload(page, emptyList())
+            }
             val doc = fetchDocument(url)
+            val items = parseMessageCenterSubmissions(doc)
+            val meta = FaGalleryPaginationParser.parseMessageCenterPagination(doc, page, items.size)
+            latestNextUrl = meta.nextUrl
 
-            val nextButton = doc.select("a").firstOrNull { it.text().contains("Next", ignoreCase = true) && it.attr("href").contains("~") }
-            latestNextUrl = nextButton?.attr("href")?.let { "$FA_BASE$it" }
-
-            parseMessageCenterSubmissions(doc)
+            GalleryPagePayload(
+                page = page.coerceAtLeast(1),
+                submissions = items,
+                rawCount = items.size,
+                totalPages = meta.totalPages,
+                hasNext = meta.hasNext,
+                hasPrev = meta.hasPrev,
+                nextUrl = meta.nextUrl,
+                prevUrl = meta.prevUrl
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getLatestPage error: ${e.message}", e)
             if (shouldSurfaceFetchError(e)) throw e
-            emptyList()
+            GalleryPagePayload(page.coerceAtLeast(1), emptyList())
         }
     }
 
     /**
      * Browse / recent art page.
-     * iOS doesn't have a "browse" feed — FA's public browse is at /browse/
-     * but it returns a different HTML structure. We try it and fall back to search.
      */
-    suspend fun getBrowsePage(page: Int = 1, filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()): List<Submission> = withContext(Dispatchers.IO) {
+    suspend fun getBrowsePage(
+        page: Int = 1,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ): List<Submission> = getBrowsePageWithPagination(page, filters).submissions
+
+    suspend fun getBrowsePageWithPagination(
+        page: Int = 1,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
         try {
+            val effectivePage = page.coerceAtLeast(1)
             val browseParams = filters.toBrowseQueryMap().map { "${it.key}=${it.value}" }.joinToString("&")
-            val url = "$FA_BASE/browse/?$browseParams&page=$page&perpage=${com.furflix.app.data.SEARCH_PAGE_SIZE}"
-            
+            val url = "$FA_BASE/browse/?$browseParams&per_page=${com.furflix.app.data.SEARCH_PAGE_SIZE}&page=$effectivePage"
+
             val forceNsfw = filters.ratingAdult || filters.ratingMature
             val doc = fetchDocument(url, forceNsfw)
-            parseSearchResults(doc)
+            val items = parseSearchResults(doc)
+            val meta = FaGalleryPaginationParser.parseBrowsePagination(doc, effectivePage, items.size)
+            GalleryPagePayload(
+                page = effectivePage,
+                submissions = items,
+                rawCount = items.size,
+                totalPages = meta.totalPages,
+                hasNext = meta.hasNext,
+                hasPrev = meta.hasPrev,
+                nextUrl = meta.nextUrl,
+                prevUrl = meta.prevUrl
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getBrowsePage error: ${e.message}", e)
             if (shouldSurfaceFetchError(e)) throw e
-            emptyList()
+            GalleryPagePayload(page.coerceAtLeast(1), emptyList())
         }
     }
 
@@ -388,28 +435,55 @@ object FurAffinityScraper {
      * 异常不吞：网络失败如实上抛，由 ViewModel 呈现错误态。
      * 回包附带 #query-stats 服务端统计（逐词命中 + 总数 + 耗时）。
      */
-    suspend fun search(query: String, page: Int = 1, filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()): com.furflix.app.data.model.SearchResult =
-        withContext(Dispatchers.IO) {
-            // Deterministic form: q/page/perpage first, then the filter map
-            // in declaration order (see SearchFilters.buildSearchForm).
-            val qs = filters.buildSearchForm(query, page)
-                .joinToString("&") { (key, value) ->
-                    "${URLEncoder.encode(key, "UTF-8")}=${URLEncoder.encode(value, "UTF-8")}"
-                }
+    suspend fun search(
+        query: String,
+        page: Int = 1,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ): com.furflix.app.data.model.SearchResult {
+        val payload = searchWithPagination(query, page, filters)
+        return com.furflix.app.data.model.SearchResult(
+            submissions = payload.submissions,
+            stats = payload.searchStats
+        )
+    }
 
-            val forceNsfw = filters.ratingAdult || filters.ratingMature
-            val doc = fetchDocument("$FA_BASE/search/?$qs", forceNsfw)
+    suspend fun searchWithPagination(
+        query: String,
+        page: Int = 1,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
+        val effectivePage = page.coerceAtLeast(1)
+        // Deterministic form: q/page/perpage first, then the filter map
+        // in declaration order (see SearchFilters.buildSearchForm).
+        val qs = filters.buildSearchForm(query, effectivePage)
+            .joinToString("&") { (key, value) ->
+                "${URLEncoder.encode(key, "UTF-8")}=${URLEncoder.encode(value, "UTF-8")}"
+            }
 
-            // Pagination is handled by passing the correct page number,
-            // but we can check if a "Next" button exists to know if there are more results.
-            val hasNext = doc.select("button[name=page]").any { it.text().contains("Next", ignoreCase = true) }
-            searchNextUrl = if (hasNext) "has_next" else null
+        val forceNsfw = filters.ratingAdult || filters.ratingMature
+        val doc = fetchDocument("$FA_BASE/search/?$qs", forceNsfw)
 
-            com.furflix.app.data.model.SearchResult(
-                submissions = parseSearchResults(doc),
-                stats = SearchQueryStatsParser.parse(doc.selectFirst("#query-stats"))
-            )
-        }
+        val items = parseSearchResults(doc)
+        val stats = SearchQueryStatsParser.parse(doc.selectFirst("#query-stats"))
+        val meta = FaGalleryPaginationParser.parseSearchPagination(
+            doc = doc,
+            currentPage = effectivePage,
+            perPage = filters.perpage,
+            stats = stats,
+            rawItemCount = items.size
+        )
+        searchNextUrl = if (meta.hasNext) "has_next" else null
+
+        GalleryPagePayload(
+            page = effectivePage,
+            submissions = items,
+            rawCount = items.size,
+            totalPages = meta.totalPages,
+            hasNext = meta.hasNext,
+            hasPrev = meta.hasPrev,
+            searchStats = stats
+        )
+    }
 
     suspend fun getSubmissionDetails(submissionId: String, loadStoryText: Boolean = true): Submission? =
         withContext(Dispatchers.IO) {
@@ -493,73 +567,104 @@ object FurAffinityScraper {
     private val folderNextUrls = mutableMapOf<String, String>()
 
     /**
-     * 文件夹内容分页：page 1 用文件夹自身的站内链接，后续页走 Next 缓存
-     * （键 username:folderId，与画廊/收藏分页互不覆盖）。
+     * 文件夹内容分页：直接支持 `/gallery/{user}/folder/{id}/{slug}/{page}/` 跳页。
      */
     suspend fun getUserGalleryFolder(
         username: String,
         folder: com.furflix.app.data.model.GalleryFolder,
         page: Int = 1,
         forceNsfw: Boolean? = null
-    ): List<Submission> = withContext(Dispatchers.IO) {
+    ): List<Submission> = getUserGalleryFolderWithPagination(username, folder, page, forceNsfw).submissions
+
+    suspend fun getUserGalleryFolderWithPagination(
+        username: String,
+        folder: com.furflix.app.data.model.GalleryFolder,
+        page: Int = 1,
+        forceNsfw: Boolean? = null
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
+        val effectivePage = page.coerceAtLeast(1)
         try {
-            val url = if (page == 1) {
-                "$FA_BASE${folder.href}"
-            } else {
-                folderNextUrls["$username:${folder.id}"] ?: return@withContext emptyList()
-            }
+            val baseHref = folder.href.trimEnd('/')
+            val pathUrl = if (effectivePage <= 1) "$baseHref/" else "$baseHref/$effectivePage/"
+            val url = FaGalleryPaginationParser.absoluteFaUrl(pathUrl)
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
-            val nextA = doc.select("a").firstOrNull {
-                it.text().contains("Next", ignoreCase = true) && it.attr("href").contains("/gallery/", ignoreCase = true)
-            }
+
+            val items = parseSearchResults(doc)
+            val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
             val key = "$username:${folder.id}"
-            if (nextA != null) {
-                folderNextUrls[key] = "$FA_BASE${nextA.attr("href")}"
+            if (meta.nextUrl != null) {
+                folderNextUrls[key] = meta.nextUrl
             } else {
                 folderNextUrls.remove(key)
             }
-            parseSearchResults(doc)
+            GalleryPagePayload(
+                page = effectivePage,
+                submissions = items,
+                rawCount = items.size,
+                totalPages = meta.totalPages,
+                hasNext = meta.hasNext,
+                hasPrev = meta.hasPrev,
+                nextUrl = meta.nextUrl,
+                prevUrl = meta.prevUrl
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getUserGalleryFolder error: ${e.message}", e)
-            emptyList()
+            if (shouldSurfaceFetchError(e)) throw e
+            GalleryPagePayload(effectivePage, emptyList())
         }
     }
 
-    suspend fun getUserGallery(username: String, page: Int = 1, forceNsfw: Boolean? = null): List<Submission> = withContext(Dispatchers.IO) {
+    suspend fun getUserGallery(username: String, page: Int = 1, forceNsfw: Boolean? = null): List<Submission> =
+        getUserGalleryWithPagination(username, page, forceNsfw).submissions
+
+    suspend fun getUserGalleryWithPagination(
+        username: String,
+        page: Int = 1,
+        forceNsfw: Boolean? = null
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
+        val effectivePage = page.coerceAtLeast(1)
         try {
-            val url = if (page == 1) {
+            val url = if (effectivePage <= 1) {
                 "$FA_BASE/gallery/$username/"
             } else {
-                galleryNextUrls[username] ?: return@withContext emptyList()
+                "$FA_BASE/gallery/$username/$effectivePage/"
             }
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
 
             // Gallery Folders 区块就在画廊页侧栏：page 1 顺手解析并缓存，
             // 用户页的文件夹栏目零额外请求取用
-            if (page == 1) {
+            if (effectivePage == 1) {
                 userFoldersCache[username.lowercase()] = parseGalleryFolders(doc)
             }
 
-            val nextA = doc.select("a").firstOrNull { it.text().contains("Next", ignoreCase = true) && it.attr("href").contains("/gallery/", ignoreCase = true) }
-            if (nextA != null) {
-                galleryNextUrls[username] = "$FA_BASE${nextA.attr("href")}"
+            val items = parseSearchResults(doc)
+            val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
+            if (meta.nextUrl != null) {
+                galleryNextUrls[username] = meta.nextUrl
             } else {
-                val nextBtn = doc.select("form[action^=/gallery/] button, form[action^=/gallery/] input").firstOrNull { (it.tagName() == "button" && it.text().contains("Next", ignoreCase = true)) || (it.tagName() == "input" && it.attr("value").contains("Next", ignoreCase = true)) }
-                val form = nextBtn?.closest("form")
-                val actionUrl = form?.attr("action")
-                if (!actionUrl.isNullOrEmpty()) {
-                    galleryNextUrls[username] = "$FA_BASE$actionUrl"
-                } else {
-                    galleryNextUrls.remove(username)
-                }
+                galleryNextUrls.remove(username)
             }
-            
-            parseSearchResults(doc)
+
+            GalleryPagePayload(
+                page = effectivePage,
+                submissions = items,
+                rawCount = items.size,
+                totalPages = meta.totalPages,
+                hasNext = meta.hasNext,
+                hasPrev = meta.hasPrev,
+                nextUrl = meta.nextUrl,
+                prevUrl = meta.prevUrl
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getUserGallery error: ${e.message}", e)
-            emptyList()
+            if (shouldSurfaceFetchError(e)) throw e
+            GalleryPagePayload(effectivePage, emptyList())
         }
     }
 
@@ -580,38 +685,50 @@ object FurAffinityScraper {
     }
 
     /**
-     * Scraps（草稿箱，/scraps/{user}/）：与主画廊并列的顶级分区，作品网格结构相同；
-     * 分页 URL 为 /scraps/{user}/{page}/，Next 是 form[action^=/scraps/] 里的
-     * "Next" 按钮（现代主题分页为 form+button，与画廊页同形态）。
+     * Scraps（草稿箱，/scraps/{user}/）：支持 `/scraps/{user}/{page}/` 直接跳页。
      */
-    suspend fun getUserScraps(username: String, page: Int = 1, forceNsfw: Boolean? = null): List<Submission> = withContext(Dispatchers.IO) {
+    suspend fun getUserScraps(username: String, page: Int = 1, forceNsfw: Boolean? = null): List<Submission> =
+        getUserScrapsWithPagination(username, page, forceNsfw).submissions
+
+    suspend fun getUserScrapsWithPagination(
+        username: String,
+        page: Int = 1,
+        forceNsfw: Boolean? = null
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
+        val effectivePage = page.coerceAtLeast(1)
         try {
-            val url = if (page == 1) {
+            val url = if (effectivePage <= 1) {
                 "$FA_BASE/scraps/$username/"
             } else {
-                scrapsNextUrls[username] ?: return@withContext emptyList()
+                "$FA_BASE/scraps/$username/$effectivePage/"
             }
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
 
-            val nextA = doc.select("a").firstOrNull { it.text().contains("Next", ignoreCase = true) && it.attr("href").contains("/scraps/", ignoreCase = true) }
-            if (nextA != null) {
-                scrapsNextUrls[username] = "$FA_BASE${nextA.attr("href")}"
+            val items = parseSearchResults(doc)
+            val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/scraps/", effectivePage, items.size)
+            if (meta.nextUrl != null) {
+                scrapsNextUrls[username] = meta.nextUrl
             } else {
-                val nextBtn = doc.select("form[action^=/scraps/] button, form[action^=/scraps/] input").firstOrNull { (it.tagName() == "button" && it.text().contains("Next", ignoreCase = true)) || (it.tagName() == "input" && it.attr("value").contains("Next", ignoreCase = true)) }
-                val form = nextBtn?.closest("form")
-                val actionUrl = form?.attr("action")
-                if (!actionUrl.isNullOrEmpty()) {
-                    scrapsNextUrls[username] = "$FA_BASE$actionUrl"
-                } else {
-                    scrapsNextUrls.remove(username)
-                }
+                scrapsNextUrls.remove(username)
             }
 
-            parseSearchResults(doc)
+            GalleryPagePayload(
+                page = effectivePage,
+                submissions = items,
+                rawCount = items.size,
+                totalPages = meta.totalPages,
+                hasNext = meta.hasNext,
+                hasPrev = meta.hasPrev,
+                nextUrl = meta.nextUrl,
+                prevUrl = meta.prevUrl
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getUserScraps error: ${e.message}", e)
-            emptyList()
+            if (shouldSurfaceFetchError(e)) throw e
+            GalleryPagePayload(effectivePage, emptyList())
         }
     }
 
@@ -814,56 +931,51 @@ object FurAffinityScraper {
         }
     }
 
-    suspend fun getUserFavorites(username: String, page: Int = 1, forceNsfw: Boolean? = null): List<Submission> = withContext(Dispatchers.IO) {
+    suspend fun getUserFavorites(username: String, page: Int = 1, forceNsfw: Boolean? = null): List<Submission> =
+        getUserFavoritesWithPagination(username, page, forceNsfw = forceNsfw).submissions
+
+    /**
+     * 收藏夹分页（FA 网页实测为纯游标制 `/favorites/{user}/{favId}/next`，忽略数字页码段）。
+     */
+    suspend fun getUserFavoritesWithPagination(
+        username: String,
+        page: Int = 1,
+        cursorUrl: String? = null,
+        forceNsfw: Boolean? = null
+    ): GalleryPagePayload = withContext(Dispatchers.IO) {
+        val effectivePage = page.coerceAtLeast(1)
         try {
-            val url = if (page == 1) {
+            val url = if (effectivePage <= 1) {
                 "$FA_BASE/favorites/$username/"
             } else {
-                // Use cached next URL if available, otherwise fall back to page number
-                favoritesNextUrls[username] ?: "$FA_BASE/favorites/$username/$page/"
+                cursorUrl ?: favoritesNextUrls[username] ?: return@withContext GalleryPagePayload(effectivePage, emptyList())
             }
-            Log.d("FurScraper", "getUserFavorites: page=$page url=$url username=$username")
             val doc = fetchDocument(url, forceNsfw)
-
-            // Try anchor link with href containing /favorites/
-            val nextA = doc.select("a").firstOrNull {
-                it.text().contains("Next", ignoreCase = true) && it.attr("href").contains("/favorites/", ignoreCase = true)
-            }
-            if (nextA != null) {
-                val href = nextA.attr("href")
-                val nextUrl = if (href.startsWith("http")) href else "$FA_BASE$href"
-                favoritesNextUrls[username] = nextUrl
-                Log.d("FurScraper", "getUserFavorites: next via <a>: $nextUrl")
-            } else {
-                // Try form button — check both form action starts with /favorites/ and absolute URLs
-                val nextBtn = doc.select("form button, form input[type=submit]").firstOrNull { btn ->
-                    val parentForm = btn.closest("form")
-                    val action = parentForm?.attr("action") ?: ""
-                    (action.contains("/favorites/", ignoreCase = true)) &&
-                    ((btn.tagName() == "button" && btn.text().contains("Next", ignoreCase = true)) ||
-                     (btn.tagName() == "input" && btn.attr("value").contains("Next", ignoreCase = true))) &&
-                    !btn.hasAttr("disabled")
-                }
-                val form = nextBtn?.closest("form")
-                val actionUrl = form?.attr("action")
-                if (!actionUrl.isNullOrEmpty()) {
-                    val nextUrl = if (actionUrl.startsWith("http")) actionUrl else "$FA_BASE$actionUrl"
-                    favoritesNextUrls[username] = nextUrl
-                    Log.d("FurScraper", "getUserFavorites: next via form: $nextUrl")
-                } else {
-                    // No "Next" button found — clear cached URL, but don't block further loads
-                    // The fallback page-number URL above will still be tried on next scroll
-                    Log.d("FurScraper", "getUserFavorites: no next button found, will use page number fallback")
-                    favoritesNextUrls.remove(username)
-                }
-            }
+            if (isGuestGate(doc)) throw GuestBlockedException()
 
             val results = parseSearchResults(doc)
-            Log.d("FurScraper", "getUserFavorites: page=$page parsed ${results.size} items")
-            results
+            val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/favorites/", effectivePage, results.size)
+            if (meta.nextUrl != null) {
+                favoritesNextUrls[username] = meta.nextUrl
+            } else {
+                favoritesNextUrls.remove(username)
+            }
+            GalleryPagePayload(
+                page = effectivePage,
+                submissions = results,
+                rawCount = results.size,
+                totalPages = meta.totalPages,
+                hasNext = meta.hasNext,
+                hasPrev = meta.hasPrev,
+                nextUrl = meta.nextUrl,
+                prevUrl = meta.prevUrl
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getUserFavorites error: ${e.message}", e)
-            emptyList()
+            if (shouldSurfaceFetchError(e)) throw e
+            GalleryPagePayload(effectivePage, emptyList())
         }
     }
 

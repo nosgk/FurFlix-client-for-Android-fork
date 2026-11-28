@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -33,11 +34,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.stringResource
 import com.furflix.app.R
+import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.repository.FurRepository
-import com.furflix.app.ui.components.LoadingMoreFooter
+import com.furflix.app.ui.components.GalleryPageFooter
+import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.PawPullRefreshBox
+import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.screens.InlineFiltersRow
 import com.furflix.app.ui.screens.InlineSearchFilters
 import com.furflix.app.ui.screens.SearchBar
@@ -70,10 +75,15 @@ fun TagSearchScreen(
     val isLoading by viewModel.isLoading.collectAsState()
     val isLoadingMore by viewModel.isLoadingMore.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
+    val paginationState by viewModel.galleryPagination.collectAsState()
 
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
     val coroutineScope = rememberCoroutineScope()
+    val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
+        initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
+    )
+    val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
     // 搜索结果视图与首页搜索 tab 共用同一偏好（紧凑/瀑布流/大图/列表）
     val searchView by repository.searchViewModeFlow.collectAsState(
         initial = com.furflix.app.data.model.SearchResultView.MASONRY
@@ -81,6 +91,18 @@ fun TagSearchScreen(
     var pendingSearchView by remember { mutableStateOf<com.furflix.app.data.model.SearchResultView?>(null) }
     val effectiveSearchView = pendingSearchView ?: searchView
     val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    val warmingSpec = rememberThumbnailWarmingSpec(
+        columnsPref = when (effectiveSearchView) {
+            com.furflix.app.data.model.SearchResultView.COMPACT -> 0
+            com.furflix.app.data.model.SearchResultView.LARGE -> 2
+            else -> gridColumnsPref
+        },
+        compact = effectiveSearchView != com.furflix.app.data.model.SearchResultView.LIST,
+        useAspectRatio = effectiveSearchView == com.furflix.app.data.model.SearchResultView.MASONRY,
+        isList = effectiveSearchView == com.furflix.app.data.model.SearchResultView.LIST
+    )
+    LaunchedEffect(warmingSpec) { viewModel.updateWarmingSpec(warmingSpec) }
+    DisposableEffect(Unit) { onDispose { viewModel.cancelPreload() } }
 
     // 画廊卡片统计浮层预热：列表新增条目静默回填三项统计与文件类型徽标（共享预热器）
     LaunchedEffect(submissions) {
@@ -246,6 +268,7 @@ fun TagSearchScreen(
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
+                Box(modifier = Modifier.fillMaxSize()) {
             if (isLoading && submissions.isEmpty()) {
                 // 首屏骨架：按搜索结果四视图同构占位
                 com.furflix.app.ui.components.SearchSkeletonPlaceholder(
@@ -318,12 +341,20 @@ fun TagSearchScreen(
                     when (mode) {
                         com.furflix.app.data.model.SearchResultView.MASONRY -> {
                             val staggeredState = rememberLazyStaggeredGridState()
+                            var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
+                            LaunchedEffect(paginationState.currentPage) {
+                                if (lastPageInBranch != paginationState.currentPage) {
+                                    lastPageInBranch = paginationState.currentPage
+                                    staggeredState.scrollToItem(0)
+                                }
+                            }
                             val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
                             val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
+                                enabled = paginationState.currentPage == 1,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                             LazyVerticalStaggeredGrid(
@@ -339,35 +370,36 @@ fun TagSearchScreen(
                                     key = { it.id },
                                     contentType = { "submission" }
                                 ) { submission -> submissionCard(submission, Modifier.animateItem()) }
-                                if (isLoadingMore) {
-                                    item(
-                                        span = StaggeredGridItemSpan.FullLine,
-                                        key = "loading_more",
-                                        contentType = "footer"
-                                    ) { LoadingMoreFooter() }
+                                item(
+                                    span = StaggeredGridItemSpan.FullLine,
+                                    key = "page_footer",
+                                    contentType = "footer"
+                                ) {
+                                    GalleryPageFooter(
+                                        state = paginationState,
+                                        onPrevPage = { viewModel.prevPage() },
+                                        onNextPage = { viewModel.nextPage() }
+                                    )
                                 }
                             }
-                            }
-                            LaunchedEffect(staggeredState) {
-                                snapshotFlow {
-                                    val lastVisibleItem = staggeredState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
-                                    val totalItems = staggeredState.layoutInfo.totalItemsCount
-                                    lastVisibleItem >= totalItems - 6
-                                }.collect { shouldLoadMore ->
-                                    if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                        viewModel.loadMore()
-                                    }
-                                }
                             }
                         }
                         com.furflix.app.data.model.SearchResultView.LIST -> {
                             val listState = rememberLazyListState()
+                            var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
+                            LaunchedEffect(paginationState.currentPage) {
+                                if (lastPageInBranch != paginationState.currentPage) {
+                                    lastPageInBranch = paginationState.currentPage
+                                    listState.scrollToItem(0)
+                                }
+                            }
                             val timelineHandle = remember(listState) { lazyListHandle(listState) }
                             val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
+                                enabled = paginationState.currentPage == 1,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                             LazyColumn(
@@ -381,31 +413,32 @@ fun TagSearchScreen(
                                     key = { it.id },
                                     contentType = { "submission" }
                                 ) { submission -> submissionCard(submission, Modifier.animateItem()) }
-                                if (isLoadingMore) {
-                                    item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                                item(key = "page_footer", contentType = "footer") {
+                                    GalleryPageFooter(
+                                        state = paginationState,
+                                        onPrevPage = { viewModel.prevPage() },
+                                        onNextPage = { viewModel.nextPage() }
+                                    )
                                 }
                             }
-                            }
-                            LaunchedEffect(listState) {
-                                snapshotFlow {
-                                    val lastVisibleItem = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                    val totalItems = listState.layoutInfo.totalItemsCount
-                                    lastVisibleItem >= totalItems - 3
-                                }.collect { shouldLoadMore ->
-                                    if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                        viewModel.loadMore()
-                                    }
-                                }
                             }
                         }
                         else -> {
                             val gridState = rememberLazyGridState()
+                            var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
+                            LaunchedEffect(paginationState.currentPage) {
+                                if (lastPageInBranch != paginationState.currentPage) {
+                                    lastPageInBranch = paginationState.currentPage
+                                    gridState.scrollToItem(0)
+                                }
+                            }
                             val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
                             val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
+                                enabled = paginationState.currentPage == 1,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                             LazyVerticalGrid(
@@ -426,28 +459,54 @@ fun TagSearchScreen(
                                     key = { it.id },
                                     contentType = { "submission" }
                                 ) { submission -> submissionCard(submission, Modifier.animateItem()) }
-                                if (isLoadingMore) {
-                                    item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                                item(
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    key = "page_footer",
+                                    contentType = "footer"
+                                ) {
+                                    GalleryPageFooter(
+                                        state = paginationState,
+                                        onPrevPage = { viewModel.prevPage() },
+                                        onNextPage = { viewModel.nextPage() }
+                                    )
                                 }
                             }
-                            }
-                            LaunchedEffect(gridState) {
-                                snapshotFlow {
-                                    val lastVisibleItem = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                    val totalItems = gridState.layoutInfo.totalItemsCount
-                                    lastVisibleItem >= totalItems - 6
-                                }.collect { shouldLoadMore ->
-                                    if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                        viewModel.loadMore()
-                                    }
-                                }
                             }
                         }
                     }
                 }
+            }
+            if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
+                    GalleryPaginationOverlay(
+                        state = paginationState,
+                        preloadCount = preloadPageCount,
+                        collapsed = pagerCollapsed,
+                        onToggleCollapse = {
+                            coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                        },
+                        onPrevPage = { viewModel.prevPage() },
+                        onNextPage = { viewModel.nextPage() },
+                        onJumpToPage = { page -> viewModel.jumpToPage(page) },
+                        onPreloadCountChange = { count ->
+                            coroutineScope.launch { repository.savePreloadPageCount(count) }
+                        },
+                        onPreloadClick = {
+                            if (paginationState.isPreloading) {
+                                viewModel.cancelPreload()
+                            } else {
+                                viewModel.preloadNextPages(preloadPageCount)
+                            }
+                        },
+                        onDismissError = { viewModel.clearPreloadError() },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .zIndex(3f)
+                            .padding(top = 8.dp, end = 22.dp)
+                    )
                 }
             }
         }
     }
+}
 }
 }

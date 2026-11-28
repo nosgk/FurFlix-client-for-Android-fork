@@ -7,6 +7,12 @@ import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
 import com.furflix.app.R
 import com.furflix.app.data.download.DownloadManager
+import com.furflix.app.data.local.GalleryPageCache
+import com.furflix.app.data.local.GalleryThumbnailPreheater
+import com.furflix.app.data.local.ListCacheStore
+import com.furflix.app.data.local.ThumbnailWarmingSpec
+import com.furflix.app.data.model.GalleryPaginationMode
+import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.data.repository.FurRepository
@@ -117,6 +123,166 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var loadMoreJob: kotlinx.coroutines.Job? = null
     private var searchGeneration = 0
 
+    /** 浏览/最新/搜索三画廊各自独立的分页、跳页与缩略图预加载控制器（零列表追加侵入）。 */
+    private val browsePager by lazy {
+        GalleryPaginationController(
+            context = getApplication(),
+            scope = viewModelScope,
+            onPageApplied = { payload ->
+                _browseSubmissions.value = payload.submissions
+                _errorMessage.value = null
+                prefetchSubmissionStats(payload.submissions.map { it.id })
+            },
+            onLoadingChanged = { loading ->
+                if (loading || _isLoading.value) _isLoading.value = loading
+            },
+            onPageLoadError = { e ->
+                if (_browseSubmissions.value.isEmpty()) {
+                    _errorMessage.value = getApplication<Application>().getString(
+                        R.string.error_generic, e.message ?: ""
+                    )
+                }
+            },
+            onFirstPageFetchedFromNetwork = { payload ->
+                _browseRestoredFromCache.value = false
+                viewModelScope.launch {
+                    listCache.save(
+                        ListCacheStore.KEY_BROWSE,
+                        payload.submissions,
+                        _nsfwEnabled.value,
+                        nextUrl = payload.nextUrl,
+                        hasNext = payload.hasNext
+                    )
+                }
+            }
+        )
+    }
+
+    private val latestPager by lazy {
+        GalleryPaginationController(
+            context = getApplication(),
+            scope = viewModelScope,
+            onPageApplied = { payload ->
+                _latestSubmissions.value = payload.submissions
+                _errorMessage.value = null
+                prefetchSubmissionStats(payload.submissions.map { it.id })
+            },
+            onLoadingChanged = { loading ->
+                if (loading || _isLoading.value) _isLoading.value = loading
+            },
+            onPageLoadError = { e ->
+                if (_latestSubmissions.value.isEmpty()) {
+                    _errorMessage.value = getApplication<Application>().getString(
+                        R.string.error_generic, e.message ?: ""
+                    )
+                }
+            },
+            onFirstPageFetchedFromNetwork = { payload ->
+                _latestRestoredFromCache.value = false
+                viewModelScope.launch {
+                    listCache.save(
+                        ListCacheStore.KEY_LATEST,
+                        payload.submissions,
+                        _nsfwEnabled.value,
+                        nextUrl = payload.nextUrl,
+                        hasNext = payload.hasNext
+                    )
+                }
+            }
+        )
+    }
+
+    private val searchPager by lazy {
+        GalleryPaginationController(
+            context = getApplication(),
+            scope = viewModelScope,
+            onPageApplied = { payload ->
+                _searchSubmissions.value = payload.submissions
+                if (payload.searchStats != null || payload.page == 1) {
+                    _searchQueryStats.value = payload.searchStats
+                }
+                _errorMessage.value = null
+                prefetchSubmissionStats(payload.submissions.map { it.id })
+            },
+            onLoadingChanged = { loading ->
+                if (loading || _isLoading.value) _isLoading.value = loading
+            },
+            onPageLoadError = { e ->
+                if (_searchSubmissions.value.isEmpty()) {
+                    _errorMessage.value = getApplication<Application>().getString(
+                        R.string.error_generic, e.message ?: ""
+                    )
+                }
+            }
+        )
+    }
+
+    val browsePagination: StateFlow<GalleryPaginationState> get() = browsePager.state
+    val latestPagination: StateFlow<GalleryPaginationState> get() = latestPager.state
+    val searchPagination: StateFlow<GalleryPaginationState> get() = searchPager.state
+
+    fun updateWarmingSpec(tab: Int, spec: ThumbnailWarmingSpec) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.updateWarmingSpec(spec)
+            TAB_LATEST -> latestPager.updateWarmingSpec(spec)
+            TAB_SEARCH -> searchPager.updateWarmingSpec(spec)
+        }
+    }
+
+    fun nextPageForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.nextPage()
+            TAB_LATEST -> latestPager.nextPage()
+            TAB_SEARCH -> searchPager.nextPage()
+        }
+    }
+
+    fun prevPageForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.prevPage()
+            TAB_LATEST -> latestPager.prevPage()
+            TAB_SEARCH -> searchPager.prevPage()
+        }
+    }
+
+    fun jumpToPageForTab(tab: Int, page: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.jumpToPage(page)
+            TAB_LATEST -> latestPager.jumpToPage(page)
+            TAB_SEARCH -> searchPager.jumpToPage(page)
+        }
+    }
+
+    fun preloadNextPagesForTab(tab: Int, count: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.preloadNextPages(count)
+            TAB_LATEST -> latestPager.preloadNextPages(count)
+            TAB_SEARCH -> searchPager.preloadNextPages(count)
+        }
+    }
+
+    fun cancelPreloadForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.cancelPreload()
+            TAB_LATEST -> latestPager.cancelPreload()
+            TAB_SEARCH -> searchPager.cancelPreload()
+        }
+    }
+
+    fun clearPreloadErrorForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.clearPreloadError()
+            TAB_LATEST -> latestPager.clearPreloadError()
+            TAB_SEARCH -> searchPager.clearPreloadError()
+        }
+    }
+
+    fun cancelAllGalleryPreloads() {
+        browsePager.cancelPreload()
+        latestPager.cancelPreload()
+        searchPager.cancelPreload()
+    }
+
     fun updateSearchFilters(filters: com.furflix.app.data.model.SearchFilters) {
         // UI 是最后一个入口：面板里的越界组合（如手动日期只填一半）也在这里
         // 收敛成站点合法入参，请求与持久化读到的都是同一份规范值
@@ -130,6 +296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun scheduleSearchReload() {
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        searchPager.cancelPreload()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
             delay(SEARCH_RELOAD_DEBOUNCE_MS)
@@ -138,28 +305,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun searchOnce(query: String, filters: com.furflix.app.data.model.SearchFilters, gen: Int) {
+        if (gen != searchGeneration) return
+        val norm = filters.normalized()
+        val ctxKey = GalleryPaginationController.searchContextKey(query, norm, _nsfwEnabled.value)
+        searchPager.configureContext(
+            contextKey = ctxKey,
+            mode = GalleryPaginationMode.PAGE_NUMBERED
+        ) { page, _ ->
+            repository.searchWithPagination(query, page, norm)
+        }
         _searchSubmissions.value = emptyList()
         _searchQueryStats.value = null
-        _isLoading.value = true
-        _errorMessage.value = null
-        try {
-            val result = repository.search(query, 1, filters)
-            if (gen != searchGeneration) return // 过期回包：不落结果集
-            _searchSubmissions.value = result.submissions
-            _searchQueryStats.value = result.stats
-            prefetchSubmissionStats(result.submissions.map { it.id })
-            // An empty result is the empty state, not an error — the screen
-            // renders its "no results" branch without an error banner.
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (gen == searchGeneration) {
-                _errorMessage.value = getApplication<Application>().getString(
-                    R.string.error_generic, e.message ?: ""
-                )
-            }
-        }
-        if (gen == searchGeneration) _isLoading.value = false
+        searchPager.invalidateCurrentContext()
+        searchPager.loadPage(1, forceNetwork = true)
     }
 
     private val _selectedTab = MutableStateFlow(0)
@@ -310,10 +468,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSelectedTab(tab: Int) {
+        if (_selectedTab.value != tab) {
+            cancelAllGalleryPreloads()
+        }
         _selectedTab.value = tab
     }
 
     fun resetSearch() {
+        searchPager.cancelPreload()
         _hasSearched.value = false
         _searchQuery.value = ""
         _searchSubmissions.value = emptyList()
@@ -540,85 +702,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadBrowse(allowCacheRestore: Boolean = false) {
         browsePage = 1
         browseHasMore = true
-        // 浏览 tab 的筛选快照：一次会话内（含 loadMore 翻页）用同一份，
-        // 搜索 tab 的筛选调整不再静默改写进行中的浏览会话
+        // 浏览 tab 的筛选快照：一次会话内用同一份，搜索 tab 的筛选调整不再静默改写进行中的浏览会话
         browseActiveFilters = _searchFilters.value
+        val activeFilters = browseActiveFilters
+        val nsfw = _nsfwEnabled.value
+        val ctxKey = GalleryPaginationController.browseContextKey(activeFilters, nsfw)
+        browsePager.configureContext(
+            contextKey = ctxKey,
+            mode = GalleryPaginationMode.PAGE_NUMBERED
+        ) { page, _ ->
+            repository.getBrowseWithPagination(page, activeFilters)
+        }
         viewModelScope.launch {
             if (allowCacheRestore) {
-                val cached = listCache.load(
-                    com.furflix.app.data.local.ListCacheStore.KEY_BROWSE, _nsfwEnabled.value
-                )
-                if (cached != null && _browseSubmissions.value.isEmpty()) {
-                    _browseSubmissions.value = cached
+                val snapshot = listCache.loadSnapshot(ListCacheStore.KEY_BROWSE, nsfw)
+                if (snapshot != null && _browseSubmissions.value.isEmpty()) {
+                    browsePager.seedFromCacheStore(ctxKey, snapshot)
                     _browseRestoredFromCache.value = true
                     return@launch
                 }
             }
-            fetchBrowseFirstPage()
+            browsePager.invalidateCurrentContext()
+            browsePager.loadPage(1, forceNetwork = true)
         }
     }
 
-    private fun fetchBrowseFirstPage() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
-            try {
-                val result = repository.getBrowse(browsePage, browseActiveFilters)
-                _browseSubmissions.value = result
-                _browseRestoredFromCache.value = false
-                listCache.save(
-                    com.furflix.app.data.local.ListCacheStore.KEY_BROWSE, result, _nsfwEnabled.value
-                )
-                // 列表页 HTML 不带统计：整页投喂预热，卡片浮层的数字/类型徽标随后点亮
-                prefetchSubmissionStats(result.map { it.id })
-                // Do not set errorMessage when empty — can happen briefly on startup
-            } catch (e: Exception) {
-                _errorMessage.value = getApplication<Application>().getString(
-                    R.string.error_generic, e.message ?: ""
-                )
-            }
-            _isLoading.value = false
-        }
-    }
-
-    /** 最新 tab 加载：缓存优先语义同 [loadBrowse]（Latest 翻页游标随缓存失效，翻到底自动停）。 */
+    /** 最新 tab 加载：缓存优先语义同 [loadBrowse]（Latest 为站点 SID 游标翻页制）。 */
     fun loadLatest(allowCacheRestore: Boolean = false) {
         latestPage = 1
         latestHasMore = true
+        val nsfw = _nsfwEnabled.value
+        val ctxKey = GalleryPaginationController.latestContextKey(nsfw)
+        latestPager.configureContext(
+            contextKey = ctxKey,
+            mode = GalleryPaginationMode.CURSOR
+        ) { page, cursorUrl ->
+            repository.getLatestWithPagination(page, cursorUrl)
+        }
         viewModelScope.launch {
             if (allowCacheRestore) {
-                val cached = listCache.load(
-                    com.furflix.app.data.local.ListCacheStore.KEY_LATEST, _nsfwEnabled.value
-                )
-                if (cached != null && _latestSubmissions.value.isEmpty()) {
-                    _latestSubmissions.value = cached
+                val snapshot = listCache.loadSnapshot(ListCacheStore.KEY_LATEST, nsfw)
+                if (snapshot != null && _latestSubmissions.value.isEmpty()) {
+                    latestPager.seedFromCacheStore(ctxKey, snapshot)
                     _latestRestoredFromCache.value = true
                     return@launch
                 }
             }
-            fetchLatestFirstPage()
-        }
-    }
-
-    private fun fetchLatestFirstPage() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
-            try {
-                val result = repository.getLatest(latestPage)
-                _latestSubmissions.value = result
-                _latestRestoredFromCache.value = false
-                listCache.save(
-                    com.furflix.app.data.local.ListCacheStore.KEY_LATEST, result, _nsfwEnabled.value
-                )
-                prefetchSubmissionStats(result.map { it.id })
-                // Do not set errorMessage when empty
-            } catch (e: Exception) {
-                _errorMessage.value = getApplication<Application>().getString(
-                    R.string.error_generic, e.message ?: ""
-                )
-            }
-            _isLoading.value = false
+            latestPager.invalidateCurrentContext()
+            latestPager.loadPage(1, forceNetwork = true)
         }
     }
 
@@ -847,91 +978,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadMore() {
-        if (_isLoadingMore.value) return
-        _isLoadingMore.value = true
-        loadMoreJob?.cancel()
-        val gen = searchGeneration
-        val searchFilters = _searchFilters.value
-        loadMoreJob = viewModelScope.launch {
-            try {
-                val (page, result) = when (_selectedTab.value) {
-                    TAB_BROWSE -> {
-                        if (!browseHasMore) { _isLoadingMore.value = false; return@launch }
-                        browsePage++
-                        browsePage to repository.getBrowse(browsePage, browseActiveFilters)
-                    }
-                    TAB_LATEST -> {
-                        if (!latestHasMore) { _isLoadingMore.value = false; return@launch }
-                        latestPage++
-                        latestPage to repository.getLatest(latestPage)
-                    }
-                    TAB_SEARCH -> {
-                        if (!searchHasMore) { _isLoadingMore.value = false; return@launch }
-                        // 新搜索仍在途（或已被替换）：绝不把旧页追加进新结果集
-                        if (searchJob?.isActive == true || gen != searchGeneration) {
-                            _isLoadingMore.value = false; return@launch
-                        }
-                        searchPage++
-                        searchPage to repository.search(_searchQuery.value, searchPage, searchFilters).submissions
-                    }
-                    else -> {
-                        if (!browseHasMore) { _isLoadingMore.value = false; return@launch }
-                        browsePage++
-                        browsePage to repository.getBrowse(browsePage, browseActiveFilters)
-                    }
-                }
-                if (result.isEmpty()) {
-                    when (_selectedTab.value) {
-                        TAB_BROWSE -> { browsePage--; browseHasMore = false }
-                        TAB_LATEST -> { latestPage--; latestHasMore = false }
-                        TAB_SEARCH -> { searchPage--; searchHasMore = false }
-                    }
-                } else {
-                    when (_selectedTab.value) {
-                        TAB_BROWSE -> {
-                            val unique = result.filter { r -> _browseSubmissions.value.none { it.id == r.id } }
-                            browseHasMore = unique.isNotEmpty()
-                            if (unique.isNotEmpty()) {
-                                _browseSubmissions.value = _browseSubmissions.value + unique
-                                prefetchSubmissionStats(unique.map { it.id })
-                            }
-                        }
-                        TAB_LATEST -> {
-                            val unique = result.filter { r -> _latestSubmissions.value.none { it.id == r.id } }
-                            latestHasMore = unique.isNotEmpty()
-                            if (unique.isNotEmpty()) {
-                                _latestSubmissions.value = _latestSubmissions.value + unique
-                                prefetchSubmissionStats(unique.map { it.id })
-                            }
-                        }
-                    TAB_SEARCH -> {
-                        if (gen != searchGeneration) {
-                            // 请求在途期间发生了新搜索：丢弃旧页并回滚页码
-                            searchPage--
-                            _isLoadingMore.value = false
-                            return@launch
-                        }
-                        val unique = result.filter { r -> _searchSubmissions.value.none { it.id == r.id } }
-                        // Full page = possibly more pages; a short page means the
-                        // site has no more to give, so don't burn one more request
-                        // just to learn that.
-                        searchHasMore = result.size >= searchFilters.perpage && unique.isNotEmpty()
-                        if (unique.isNotEmpty()) {
-                            _searchSubmissions.value = _searchSubmissions.value + unique
-                            prefetchSubmissionStats(unique.map { it.id })
-                        }
-                    }
-                    }
-                }
-            } catch (e: Exception) {
-                when (_selectedTab.value) {
-                    TAB_BROWSE -> browsePage--
-                    TAB_LATEST -> latestPage--
-                    TAB_SEARCH -> searchPage--
-                }
-            }
-            _isLoadingMore.value = false
-        }
+        nextPageForTab(_selectedTab.value)
     }
 
     fun loadSubmission(postId: String) {
@@ -996,6 +1043,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         viewModelScope.launch {
+            cancelAllGalleryPreloads()
+            GalleryPageCache.store.clearAll()
             repository.logout()
             _isLoggedIn.value = false
             _username.value = ""
@@ -1037,6 +1086,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 // Clear memory + disk cache via factory reset
                 com.furflix.app.ui.components.ImageLoaderFactory.reset()
+                GalleryPageCache.store.clearAll()
+                GalleryThumbnailPreheater.clear()
 
                 // Delete the cache directory entirely
                 val cacheDir = getApplication<Application>().cacheDir.resolve("image_cache")

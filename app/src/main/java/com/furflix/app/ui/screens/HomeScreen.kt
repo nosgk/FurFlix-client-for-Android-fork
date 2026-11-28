@@ -18,6 +18,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.request.ImageRequest
@@ -100,9 +102,11 @@ import com.furflix.app.data.download.DownloadManager
 import com.furflix.app.ui.components.GlassBarTab
 import com.furflix.app.ui.components.FurryTabIcons
 import dev.chrisbanes.haze.HazeState
+import com.furflix.app.ui.components.GalleryPageFooter
+import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.HazeTopAppBar
-import com.furflix.app.ui.components.LoadingMoreFooter
 import com.furflix.app.ui.components.PawPullIndicator
+import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import dev.chrisbanes.haze.hazeSource
 
 import com.furflix.app.ui.theme.*
@@ -110,6 +114,7 @@ import com.furflix.app.viewmodel.MainViewModel
 import com.furflix.app.data.FA_CATEGORIES
 import com.furflix.app.data.FA_ART_TYPES
 import com.furflix.app.data.FA_GENDER_OPTIONS
+import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryViewMode
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.addTagToken
@@ -146,6 +151,9 @@ fun HomeScreen(
     val hasSearched by viewModel.hasSearched.collectAsState()
     val recentSearches by viewModel.recentSearches.collectAsState()
     val searchPresets by viewModel.searchPresets.collectAsState()
+    val browsePagination by viewModel.browsePagination.collectAsState()
+    val latestPagination by viewModel.latestPagination.collectAsState()
+    val searchPagination by viewModel.searchPagination.collectAsState()
     // 收藏夹页(page 3)的下拉刷新走 WatchlistViewModel,复位条件要一并看它的加载态
     val watchlistIsLoading by watchlistViewModel.isLoading.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -201,6 +209,36 @@ fun HomeScreen(
     val showTitles = pendingShowTitles ?: persistedShowTitles
     LaunchedEffect(persistedShowTitles) {
         if (pendingShowTitles == persistedShowTitles) pendingShowTitles = null
+    }
+    val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
+        initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
+    )
+    val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val homeWarmingSpec = rememberThumbnailWarmingSpec(
+        columnsPref = gridColumnsPref,
+        compact = viewMode != GalleryViewMode.LIST,
+        useAspectRatio = viewMode == GalleryViewMode.MASONRY,
+        isList = viewMode == GalleryViewMode.LIST
+    )
+    LaunchedEffect(homeWarmingSpec) {
+        viewModel.updateWarmingSpec(MainViewModel.TAB_BROWSE, homeWarmingSpec)
+        viewModel.updateWarmingSpec(MainViewModel.TAB_LATEST, homeWarmingSpec)
+    }
+    val searchWarmingSpec = rememberThumbnailWarmingSpec(
+        columnsPref = when (searchView) {
+            com.furflix.app.data.model.SearchResultView.COMPACT -> 0
+            com.furflix.app.data.model.SearchResultView.LARGE -> 2
+            else -> gridColumnsPref
+        },
+        compact = searchView != com.furflix.app.data.model.SearchResultView.LIST,
+        useAspectRatio = searchView == com.furflix.app.data.model.SearchResultView.MASONRY,
+        isList = searchView == com.furflix.app.data.model.SearchResultView.LIST
+    )
+    LaunchedEffect(searchWarmingSpec) {
+        viewModel.updateWarmingSpec(MainViewModel.TAB_SEARCH, searchWarmingSpec)
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.cancelAllGalleryPreloads() }
     }
 
     LaunchedEffect(Unit) {
@@ -528,6 +566,7 @@ fun HomeScreen(
                         val compact = !isList
                         val bottomBarClearance = 120.dp
                         val submissions = if (page == 0) browseSubmissions else latestSubmissions
+                        val pagePagination = if (page == 0) browsePagination else latestPagination
 
                         Box(modifier = Modifier.fillMaxSize()) {
                         if (page == 1 && !isLoggedIn) {
@@ -625,6 +664,13 @@ fun HomeScreen(
                         } else {
                             if (viewMode == GalleryViewMode.MASONRY) {
                                 val staggeredState = rememberLazyStaggeredGridState()
+                                var lastPageInBranch by remember(page) { mutableIntStateOf(pagePagination.currentPage) }
+                                LaunchedEffect(pagePagination.currentPage) {
+                                    if (lastPageInBranch != pagePagination.currentPage) {
+                                        lastPageInBranch = pagePagination.currentPage
+                                        staggeredState.scrollToItem(0)
+                                    }
+                                }
                                 SideEffect {
                     scrollers[page] = { staggeredState.animateScrollToItem(0) }
                 }
@@ -638,6 +684,7 @@ fun HomeScreen(
                                     galleryKey = if (page == 0) "home_browse" else "home_latest",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
+                                    enabled = pagePagination.currentPage == 1,
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalStaggeredGrid(
@@ -682,28 +729,18 @@ fun HomeScreen(
                                         )
                                     }
 
-                                    if (isLoadingMore) {
-                                        item(
-                                            span = StaggeredGridItemSpan.FullLine,
-                                            key = "loading_more",
-                                            contentType = "footer"
-                                        ) {
-                                            LoadingMoreFooter()
-                                        }
+                                    item(
+                                        span = StaggeredGridItemSpan.FullLine,
+                                        key = "page_footer",
+                                        contentType = "footer"
+                                    ) {
+                                        GalleryPageFooter(
+                                            state = pagePagination,
+                                            onPrevPage = { viewModel.prevPageForTab(page) },
+                                            onNextPage = { viewModel.nextPageForTab(page) }
+                                        )
                                     }
                                 }
-                                }
-
-                                LaunchedEffect(staggeredState) {
-                                    snapshotFlow {
-                                        val lastVisibleItem = staggeredState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
-                                        val totalItems = staggeredState.layoutInfo.totalItemsCount
-                                        lastVisibleItem >= totalItems - (if (compact) 6 else 3)
-                                    }.collect { shouldLoadMore ->
-                                        if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                            viewModel.loadMore()
-                                        }
-                                    }
                                 }
 
                                 MasonryPrefetchEffect(
@@ -713,6 +750,13 @@ fun HomeScreen(
                                 )
                             } else {
                                 val gridState = rememberLazyGridState()
+                                var lastPageInBranch by remember(page) { mutableIntStateOf(pagePagination.currentPage) }
+                                LaunchedEffect(pagePagination.currentPage) {
+                                    if (lastPageInBranch != pagePagination.currentPage) {
+                                        lastPageInBranch = pagePagination.currentPage
+                                        gridState.scrollToItem(0)
+                                    }
+                                }
                                 SideEffect {
                                     scrollers[page] = { gridState.animateScrollToItem(0) }
                                 }
@@ -726,6 +770,7 @@ fun HomeScreen(
                                     galleryKey = if (page == 0) "home_browse" else "home_latest",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
+                                    enabled = pagePagination.currentPage == 1,
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalGrid(
@@ -769,24 +814,18 @@ fun HomeScreen(
                                         )
                                     }
 
-                                    if (isLoadingMore) {
-                                        item {
-                                            LoadingMoreFooter()
-                                        }
+                                    item(
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        key = "page_footer",
+                                        contentType = "footer"
+                                    ) {
+                                        GalleryPageFooter(
+                                            state = pagePagination,
+                                            onPrevPage = { viewModel.prevPageForTab(page) },
+                                            onNextPage = { viewModel.nextPageForTab(page) }
+                                        )
                                     }
                                 }
-                                }
-
-                                LaunchedEffect(gridState) {
-                                    snapshotFlow {
-                                        val lastVisibleItem = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                        val totalItems = gridState.layoutInfo.totalItemsCount
-                                        lastVisibleItem >= totalItems - (if (compact) 6 else 3)
-                                    }.collect { shouldLoadMore ->
-                                        if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                            viewModel.loadMore()
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -803,12 +842,13 @@ fun HomeScreen(
                             visible = showCachedHint,
                             enter = fadeIn() + slideInVertically { -it / 2 },
                             exit = fadeOut() + slideOutVertically { -it / 2 },
-                            modifier = Modifier.align(Alignment.TopCenter)
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 12.dp, top = 8.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = Color.Black.copy(alpha = 0.55f),
-                                modifier = Modifier.padding(top = 10.dp)
+                                color = Color.Black.copy(alpha = 0.55f)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -828,6 +868,37 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                        if (!(page == 1 && !isLoggedIn) &&
+                            !(isLoading && submissions.isEmpty()) &&
+                            pagePagination.contextKey.isNotEmpty()
+                        ) {
+                            GalleryPaginationOverlay(
+                                state = pagePagination,
+                                preloadCount = preloadPageCount,
+                                collapsed = pagerCollapsed,
+                                onToggleCollapse = {
+                                    coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                                },
+                                onPrevPage = { viewModel.prevPageForTab(page) },
+                                onNextPage = { viewModel.nextPageForTab(page) },
+                                onJumpToPage = { targetPage -> viewModel.jumpToPageForTab(page, targetPage) },
+                                onPreloadCountChange = { count ->
+                                    coroutineScope.launch { repository.savePreloadPageCount(count) }
+                                },
+                                onPreloadClick = {
+                                    if (pagePagination.isPreloading) {
+                                        viewModel.cancelPreloadForTab(page)
+                                    } else {
+                                        viewModel.preloadNextPagesForTab(page, preloadPageCount)
+                                    }
+                                },
+                                onDismissError = { viewModel.clearPreloadErrorForTab(page) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .zIndex(3f)
+                                    .padding(top = 8.dp, end = 22.dp)
+                            )
                         }
                         }
                     }
@@ -1018,6 +1089,7 @@ fun HomeScreen(
                             )
                         }
 
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (!hasSearched) {
                             // Search presets — full (query + filters) snapshots, one tap replays
                             if (searchPresets.isNotEmpty()) {
@@ -1211,6 +1283,13 @@ fun HomeScreen(
                             )
                         } else {
                             if (isMasonry) {
+                                var lastPageInBranch by remember { mutableIntStateOf(searchPagination.currentPage) }
+                                LaunchedEffect(searchPagination.currentPage) {
+                                    if (lastPageInBranch != searchPagination.currentPage) {
+                                        lastPageInBranch = searchPagination.currentPage
+                                        searchStaggeredState.scrollToItem(0)
+                                    }
+                                }
                                 SideEffect {
                                     scrollers[2] = { searchStaggeredState.animateScrollToItem(0) }
                                 }
@@ -1224,6 +1303,7 @@ fun HomeScreen(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
+                                    enabled = searchPagination.currentPage == 1,
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalStaggeredGrid(
@@ -1267,25 +1347,18 @@ fun HomeScreen(
                                             onAuthorClick = { onNavigateToUser(it) }
                                         )
                                     }
-                                    if (isLoadingMore) {
-                                        item(
-                                            span = StaggeredGridItemSpan.FullLine,
-                                            key = "loading_more",
-                                            contentType = "footer"
-                                        ) { LoadingMoreFooter() }
+                                    item(
+                                        span = StaggeredGridItemSpan.FullLine,
+                                        key = "page_footer",
+                                        contentType = "footer"
+                                    ) {
+                                        GalleryPageFooter(
+                                            state = searchPagination,
+                                            onPrevPage = { viewModel.prevPageForTab(2) },
+                                            onNextPage = { viewModel.nextPageForTab(2) }
+                                        )
                                     }
                                 }
-                                }
-                                LaunchedEffect(searchStaggeredState) {
-                                    snapshotFlow {
-                                        val lastVisibleItem = searchStaggeredState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
-                                        val totalItems = searchStaggeredState.layoutInfo.totalItemsCount
-                                        lastVisibleItem >= totalItems - (if (isList) 3 else 6)
-                                    }.collect { shouldLoadMore ->
-                                        if (shouldLoadMore && !isLoadingMore && searchSubmissions.isNotEmpty()) {
-                                            viewModel.loadMore()
-                                        }
-                                    }
                                 }
                                 MasonryPrefetchEffect(
                                     submissions = searchSubmissions,
@@ -1293,6 +1366,13 @@ fun HomeScreen(
                                     laneCount = estimatedMasonryLanes
                                 )
                             } else {
+                                var lastPageInBranch by remember { mutableIntStateOf(searchPagination.currentPage) }
+                                LaunchedEffect(searchPagination.currentPage) {
+                                    if (lastPageInBranch != searchPagination.currentPage) {
+                                        lastPageInBranch = searchPagination.currentPage
+                                        searchGridState.scrollToItem(0)
+                                    }
+                                }
                                 SideEffect {
                                     scrollers[2] = { searchGridState.animateScrollToItem(0) }
                                 }
@@ -1306,6 +1386,7 @@ fun HomeScreen(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
+                                    enabled = searchPagination.currentPage == 1,
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalGrid(
@@ -1348,23 +1429,52 @@ fun HomeScreen(
                                             onAuthorClick = { onNavigateToUser(it) }
                                         )
                                     }
-                                    if (isLoadingMore) {
-                                        item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                                    item(
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        key = "page_footer",
+                                        contentType = "footer"
+                                    ) {
+                                        GalleryPageFooter(
+                                            state = searchPagination,
+                                            onPrevPage = { viewModel.prevPageForTab(2) },
+                                            onNextPage = { viewModel.nextPageForTab(2) }
+                                        )
                                     }
                                 }
-                                }
-                                LaunchedEffect(searchGridState) {
-                                    snapshotFlow {
-                                        val lastVisibleItem = searchGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                        val totalItems = searchGridState.layoutInfo.totalItemsCount
-                                        lastVisibleItem >= totalItems - (if (isList) 3 else 6)
-                                    }.collect { shouldLoadMore ->
-                                        if (shouldLoadMore && !isLoadingMore && searchSubmissions.isNotEmpty()) {
-                                            viewModel.loadMore()
-                                        }
-                                    }
                                 }
                             }
+                        }
+                        if (hasSearched &&
+                            searchPagination.contextKey.isNotEmpty() &&
+                            !(isLoading && searchSubmissions.isEmpty())
+                        ) {
+                            GalleryPaginationOverlay(
+                                state = searchPagination,
+                                preloadCount = preloadPageCount,
+                                collapsed = pagerCollapsed,
+                                onToggleCollapse = {
+                                    coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                                },
+                                onPrevPage = { viewModel.prevPageForTab(2) },
+                                onNextPage = { viewModel.nextPageForTab(2) },
+                                onJumpToPage = { targetPage -> viewModel.jumpToPageForTab(2, targetPage) },
+                                onPreloadCountChange = { count ->
+                                    coroutineScope.launch { repository.savePreloadPageCount(count) }
+                                },
+                                onPreloadClick = {
+                                    if (searchPagination.isPreloading) {
+                                        viewModel.cancelPreloadForTab(2)
+                                    } else {
+                                        viewModel.preloadNextPagesForTab(2, preloadPageCount)
+                                    }
+                                },
+                                onDismissError = { viewModel.clearPreloadErrorForTab(2) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .zIndex(3f)
+                                    .padding(top = 8.dp, end = 22.dp)
+                            )
+                        }
                         }
                         }
                     }

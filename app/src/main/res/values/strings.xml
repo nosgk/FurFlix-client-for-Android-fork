@@ -723,4 +723,47 @@
     <!-- %1$s = playlist / source name -->
     <string name="playlist_now_playing_from">From %1$s</string>
 
+    <!-- Gallery pagination & thumbnail preload overlay -->
+    <!-- %1$d = current page, %2$d = total pages -->
+    <string name="gallery_pager_position">Page %1$d / %2$d</string>
+    <!-- %1$d = current page (total unknown) -->
+    <string name="gallery_pager_position_unknown">Page %1$d / ?</string>
+    <!-- %1$d = current page, %2$d = total pages, %3$d = cached works count -->
+    <string name="gallery_pager_collapsed_known">%1$d/%2$d · %3$d cached</string>
+    <!-- %1$d = current page, %2$d = cached works count -->
+    <string name="gallery_pager_collapsed_unknown">%1$d/? · %2$d cached</string>
+    <!-- %1$d = deduplicated cached thumbnail count -->
+    <string name="gallery_pager_cached_count">Cached %1$d works</string>
+    <!-- %1$s = compact cached page range, e.g. 1-4 -->
+    <string name="gallery_pager_cached_pages">Pages %1$s</string>
+    <string name="gallery_pager_jump_hint">Page</string>
+    <string name="gallery_pager_jump_go">Go</string>
+    <string name="gallery_pager_prev">Prev</string>
+    <string name="gallery_pager_next">Next</string>
+    <!-- %1$d = current page, %2$d = total pages -->
+    <string name="gallery_pager_page_badge">Page %1$d / %2$d</string>
+    <!-- %1$d = current page -->
+    <string name="gallery_pager_page_badge_unknown">Page %1$d</string>
+    <string name="gallery_pager_jump_unsupported">Cursor list: page jump unavailable</string>
+    <!-- %1$d = preload page count (1-20) -->
+    <string name="gallery_pager_preload_action">Preload next %1$d</string>
+    <!-- %1$d = completed pages, %2$d = target pages -->
+    <string name="gallery_pager_preload_running">Preloading %1$d/%2$d · Cancel</string>
+    <string name="gallery_pager_preload_end">Preloaded to end</string>
+    <string name="gallery_pager_preload_pages_label">Count</string>
+    <string name="gallery_pager_expand">Expand pagination controls</string>
+    <string name="gallery_pager_collapse">Collapse pagination controls</string>
+    <string name="gallery_pager_decrease_pages">Decrease preload pages</string>
+    <string name="gallery_pager_increase_pages">Increase preload pages</string>
+    <!-- %1$d = requested page -->
+    <string name="gallery_pager_page_empty">Page %1$d has no items</string>
+    <string name="gallery_preload_error_rate_limit">Rate limited (HTTP 429). Tap to retry.</string>
+    <!-- %1$d = HTTP status code -->
+    <string name="gallery_preload_error_http">HTTP %1$d error. Tap to retry.</string>
+    <string name="gallery_preload_error_timeout">Network timeout. Tap to retry.</string>
+    <string name="gallery_preload_error_cf">Verification incomplete; preload paused</string>
+    <string name="gallery_preload_error_guest">Sign in required to load more</string>
+    <!-- %1$s = error detail -->
+    <string name="gallery_preload_error_generic">Preload error: %1$s</string>
+
 </resources>

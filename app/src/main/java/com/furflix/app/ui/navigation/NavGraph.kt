@@ -246,10 +246,10 @@ fun FurFlixNavGraph(
                 )
                 sharedUserViewModel = userViewModel
                 submissions = userViewModel.submissions.collectAsState().value
-                onLoadMore = { userViewModel.loadMore() }
+                onLoadMore = {}
             } else if (source == "favorites") {
                 submissions = watchlistViewModel.favoritesList.collectAsState().value
-                onLoadMore = { watchlistViewModel.loadMore() }
+                onLoadMore = {}
             } else if (source.startsWith("tag_")) {
                 val tag = source.removePrefix("tag_")
                 val searchRoute = Routes.tagSearch("@keywords $tag")
@@ -270,7 +270,7 @@ fun FurFlixNavGraph(
                     )
                 )
                 submissions = tagViewModel.submissions.collectAsState().value
-                onLoadMore = { tagViewModel.loadMore() }
+                onLoadMore = {}
             } else {
                 val selTab = mainViewModel.selectedTab.collectAsState().value
                 submissions = when (selTab) {
@@ -278,7 +278,7 @@ fun FurFlixNavGraph(
                     1 -> mainViewModel.latestSubmissions.collectAsState().value
                     else -> mainViewModel.browseSubmissions.collectAsState().value
                 }
-                onLoadMore = { mainViewModel.loadMore() }
+                onLoadMore = {}
             }
 
             PostDetailScreen(

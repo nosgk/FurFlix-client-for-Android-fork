@@ -1,0 +1,705 @@
+package com.furflix.app.ui.components
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.furflix.app.R
+import com.furflix.app.data.local.ThumbnailWarmingSpec
+import com.furflix.app.data.model.GalleryPaginationLogic
+import com.furflix.app.data.model.GalleryPaginationMode
+import com.furflix.app.data.model.GalleryPaginationState
+import kotlin.math.floor
+
+/**
+ * 根据当前屏宽、列数设置与视图模式，算出与 [SubmissionCard] 同口径的缩略图预热参数，
+ * 确保后台预热的 URL 档位与真正在屏幕绘制时完全一致。
+ */
+@Composable
+fun rememberThumbnailWarmingSpec(
+    columnsPref: Int,
+    compact: Boolean,
+    useAspectRatio: Boolean,
+    isList: Boolean = false
+): ThumbnailWarmingSpec {
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val density = LocalDensity.current
+    val quality = LocalThumbnailQuality.current
+    val fidelity = thumbnailFidelity()
+    val minWidthDp = adaptiveGalleryMinWidth()
+
+    return remember(screenWidthDp, density.density, columnsPref, compact, useAspectRatio, isList, quality, fidelity, minWidthDp) {
+        val horizontalPaddingDp = if (isList) 24f else 12f
+        val spacingDp = if (isList) 12f else 4f
+        val availDp = (screenWidthDp - horizontalPaddingDp).coerceAtLeast(160f)
+        val lanes = when {
+            isList -> 1
+            columnsPref <= GALLERY_ADAPTIVE_COLUMNS -> {
+                floor((availDp + spacingDp) / (minWidthDp.value + spacingDp)).toInt().coerceAtLeast(1)
+            }
+            else -> columnsPref.coerceIn(2, 5)
+        }
+        val cardWidthDp = ((availDp - spacingDp * (lanes - 1)) / lanes).coerceAtLeast(80f)
+        val cardWidthPx = with(density) { cardWidthDp.dp.toPx() }
+        ThumbnailWarmingSpec(
+            cardWidthPx = cardWidthPx,
+            thumbnailQuality = quality,
+            thumbnailFidelity = fidelity,
+            compact = compact,
+            useAspectRatio = useAspectRatio
+        )
+    }
+}
+
+/**
+ * 所有远端画廊右上角通用的分页状态与后台缩略图预加载浮窗：
+ * - 自适应 Material 3 深浅色与全局强调色；
+ * - 支持一键折叠/展开、当前页/总页数展示、去重已缓存缩略图计数与页码角标；
+ * - 支持页码直跳（正整数边界校验，游标分页自动禁用并提示）；
+ * - 支持调整预加载页数（1..20）并触发/取消后台静默缩略图预热，错误非阻塞且可重试。
+ */
+@Composable
+fun GalleryPaginationOverlay(
+    state: GalleryPaginationState,
+    preloadCount: Int,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onJumpToPage: (Int) -> Unit,
+    onPreloadCountChange: (Int) -> Unit,
+    onPreloadClick: () -> Unit,
+    onDismissError: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (state.contextKey.isEmpty()) return
+
+    val colorScheme = MaterialTheme.colorScheme
+    val surfaceColor = colorScheme.surface.copy(alpha = 0.94f)
+    val borderColor = colorScheme.outlineVariant.copy(alpha = 0.65f)
+
+    Surface(
+        modifier = modifier.animateContentSize(animationSpec = tween(180)),
+        shape = RoundedCornerShape(14.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 6.dp,
+        tonalElevation = 3.dp
+    ) {
+        if (collapsed) {
+            CollapsedPagerPill(
+                state = state,
+                onClick = onToggleCollapse
+            )
+        } else {
+            ExpandedPagerCard(
+                state = state,
+                preloadCount = preloadCount,
+                onCollapse = onToggleCollapse,
+                onPrevPage = onPrevPage,
+                onNextPage = onNextPage,
+                onJumpToPage = onJumpToPage,
+                onPreloadCountChange = onPreloadCountChange,
+                onPreloadClick = onPreloadClick,
+                onDismissError = onDismissError
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollapsedPagerPill(
+    state: GalleryPaginationState,
+    onClick: () -> Unit
+) {
+    val label = if (state.totalPages != null) {
+        stringResource(
+            R.string.gallery_pager_collapsed_known,
+            state.currentPage,
+            state.totalPages,
+            state.cachedWorksCount
+        )
+    } else {
+        stringResource(
+            R.string.gallery_pager_collapsed_unknown,
+            state.currentPage,
+            state.cachedWorksCount
+        )
+    }
+    Row(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (state.isPreloading || state.isPageLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.8.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.CloudDownload,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
+        Icon(
+            imageVector = Icons.Default.KeyboardArrowDown,
+            contentDescription = stringResource(R.string.gallery_pager_expand),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(15.dp)
+        )
+    }
+}
+
+@Composable
+private fun ExpandedPagerCard(
+    state: GalleryPaginationState,
+    preloadCount: Int,
+    onCollapse: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onJumpToPage: (Int) -> Unit,
+    onPreloadCountChange: (Int) -> Unit,
+    onPreloadClick: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var jumpInput by rememberSaveable(state.contextKey, state.currentPage) {
+        mutableStateOf(state.currentPage.toString())
+    }
+    val cursorMode = state.paginationMode == GalleryPaginationMode.CURSOR
+
+    fun submitJump() {
+        if (cursorMode || state.isPageLoading) return
+        val parsed = jumpInput.trim().toIntOrNull()
+        val clamped = GalleryPaginationLogic.clampJumpPage(parsed, state.totalPages)
+        jumpInput = clamped.toString()
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        onJumpToPage(clamped)
+    }
+
+    Column(
+        modifier = Modifier
+            .widthIn(min = 216.dp, max = 252.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 第 1 行：位于第 X 页 / 共 Y 页 + 一键折叠
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val pageText = if (state.totalPages != null) {
+                stringResource(R.string.gallery_pager_position, state.currentPage, state.totalPages)
+            } else {
+                stringResource(R.string.gallery_pager_position_unknown, state.currentPage)
+            }
+            Text(
+                text = pageText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (state.isPageLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            IconButton(
+                onClick = onCollapse,
+                modifier = Modifier.size(22.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = stringResource(R.string.gallery_pager_collapse),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // 第 2 行：已缓存 N 件作品 + 页码范围角标
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.gallery_pager_cached_count, state.cachedWorksCount),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+            val pagesSummary = remember(state.cachedPageNumbers) {
+                GalleryPaginationLogic.formatCachedPageRanges(state.cachedPageNumbers)
+            }
+            if (pagesSummary.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.gallery_pager_cached_pages, pagesSummary),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+
+        // 第 3 行：上/下一页 + 页码跳转输入与按钮
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            PagerStepIconButton(
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = stringResource(R.string.gallery_pager_prev),
+                enabled = state.hasPrev && !state.isPageLoading,
+                onClick = onPrevPage
+            )
+            PagerStepIconButton(
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.gallery_pager_next),
+                enabled = state.hasNext && !state.isPageLoading,
+                onClick = onNextPage
+            )
+
+            val fieldBg = MaterialTheme.colorScheme.surfaceVariant.copy(
+                alpha = if (cursorMode) 0.25f else 0.65f
+            )
+            val fieldBorder = MaterialTheme.colorScheme.outlineVariant.copy(
+                alpha = if (cursorMode) 0.25f else 0.7f
+            )
+            Box(
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(fieldBg)
+                    .border(1.dp, fieldBorder, RoundedCornerShape(7.dp))
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicTextField(
+                    value = jumpInput,
+                    onValueChange = { raw ->
+                        if (!cursorMode) {
+                            jumpInput = raw.filter { it.isDigit() }.take(6)
+                        }
+                    },
+                    enabled = !cursorMode && !state.isPageLoading,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (cursorMode) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        textAlign = TextAlign.Center
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { submitJump() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown &&
+                                (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                            ) {
+                                submitJump()
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    decorationBox = { inner ->
+                        if (jumpInput.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.gallery_pager_jump_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        inner()
+                    }
+                )
+            }
+
+            FilledTonalButton(
+                onClick = { submitJump() },
+                enabled = !cursorMode && !state.isPageLoading,
+                shape = RoundedCornerShape(7.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.gallery_pager_jump_go),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        if (cursorMode) {
+            Text(
+                text = stringResource(R.string.gallery_pager_jump_unsupported),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // 第 4 行：可调预加载页数 X (1..20) + 预加载下 X 页 / 进度取消 / 已至末页
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 2.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        onPreloadCountChange(
+                            GalleryPaginationLogic.clampPreloadPageCount(preloadCount - 1)
+                        )
+                    },
+                    enabled = !state.isPreloading && preloadCount > GalleryPaginationLogic.MIN_PRELOAD_PAGES,
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Remove,
+                        contentDescription = stringResource(R.string.gallery_pager_decrease_pages),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = preloadCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(min = 18.dp)
+                )
+                IconButton(
+                    onClick = {
+                        onPreloadCountChange(
+                            GalleryPaginationLogic.clampPreloadPageCount(preloadCount + 1)
+                        )
+                    },
+                    enabled = !state.isPreloading && preloadCount < GalleryPaginationLogic.MAX_PRELOAD_PAGES,
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.gallery_pager_increase_pages),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+
+            val preloadEnabled = state.isPreloading || (!state.reachedEndByPreload && !state.isPageLoading)
+            Button(
+                onClick = onPreloadClick,
+                enabled = preloadEnabled,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                colors = if (state.isPreloading) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                } else {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+            ) {
+                if (state.isPreloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(11.dp),
+                        strokeWidth = 1.8.dp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                val buttonText = when {
+                    state.isPreloading -> stringResource(
+                        R.string.gallery_pager_preload_running,
+                        state.preloadCompletedPages,
+                        state.preloadTotalPages.coerceAtLeast(1)
+                    )
+                    state.reachedEndByPreload -> stringResource(R.string.gallery_pager_preload_end)
+                    else -> stringResource(R.string.gallery_pager_preload_action, preloadCount)
+                }
+                Text(
+                    text = buttonText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 第 5 行：非阻塞错误提示（保留已完成进度，支持关闭或直接点击预加载重试）
+        state.preloadError?.let { err ->
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismissError,
+                        modifier = Modifier.size(18.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.cd_close),
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PagerStepIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(7.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.7f else 0.28f),
+        modifier = Modifier.size(28.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                },
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 画廊底部的原生网页对齐翻页条：上一页 · 第 X / Y 页 · 下一页。
+ */
+@Composable
+fun GalleryPageFooter(
+    state: GalleryPaginationState,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(
+            onClick = onPrevPage,
+            enabled = state.hasPrev && !state.isPageLoading,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(2.dp))
+            Text(
+                text = stringResource(R.string.gallery_pager_prev),
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+
+        if (state.isPageLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        } else {
+            val badgeText = if (state.totalPages != null) {
+                stringResource(R.string.gallery_pager_page_badge, state.currentPage, state.totalPages)
+            } else {
+                stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        FilledTonalButton(
+            onClick = onNextPage,
+            enabled = state.hasNext && !state.isPageLoading,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.gallery_pager_next),
+                style = MaterialTheme.typography.labelMedium
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}

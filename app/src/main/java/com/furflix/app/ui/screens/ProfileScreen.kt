@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -54,9 +55,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.furflix.app.ui.components.CustomTabRow
 import com.furflix.app.ui.components.EmptyState
+import com.furflix.app.ui.components.GalleryPageFooter
+import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.LiveScrollSourceEffect
 import com.furflix.app.ui.components.LoadingMoreFooter
 import com.furflix.app.ui.components.PawPullRefreshBox
@@ -74,8 +78,11 @@ import com.furflix.app.ui.components.buildTimelineNodes
 import com.furflix.app.ui.components.lazyGridHandle
 import com.furflix.app.ui.components.lazyListHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
+import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.theme.*
 import com.furflix.app.data.local.UserBannerStore
+import com.furflix.app.data.model.GalleryPaginationLogic
+import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.GalleryViewMode
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.repository.FurRepository
@@ -116,10 +123,27 @@ fun ProfileScreen(
     val currentTab by viewModel.currentTab.collectAsState()
     val followingHasMore by viewModel.followingHasMore.collectAsState()
     val followersHasMore by viewModel.followersHasMore.collectAsState()
+    val favoritesPagination by viewModel.favoritesPagination.collectAsState()
 
     // 关注卡片的横幅走共享仓库：“我的-关注列表”与用户页关注/粉丝 tab 同源同缓存
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
+    val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
+        initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
+    )
+    val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val warmingSpec = rememberThumbnailWarmingSpec(
+        columnsPref = columnsPref,
+        compact = viewMode != GalleryViewMode.LIST,
+        useAspectRatio = viewMode == GalleryViewMode.MASONRY,
+        isList = viewMode == GalleryViewMode.LIST
+    )
+    LaunchedEffect(warmingSpec) {
+        viewModel.updateWarmingSpec(warmingSpec)
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.cancelFavoritesPreload() }
+    }
     val bannerStore = remember { UserBannerStore.getInstance(repository) }
     val userBanners by bannerStore.banners.collectAsState()
     val watchlistBlur by repository.watchlistBannerBlurFlow.collectAsState(initial = 0f)
@@ -195,7 +219,11 @@ fun ProfileScreen(
     LaunchedEffect(pagerState.currentPage) {
         when (pagerState.currentPage) {
             0 -> viewModel.setTab(WatchlistViewModel.TAB_FAVORITES)
-            1 -> viewModel.setTab(WatchlistViewModel.TAB_FOLLOWING)
+            1 -> {
+                viewModel.cancelFavoritesPreload()
+                viewModel.setTab(WatchlistViewModel.TAB_FOLLOWING)
+            }
+            else -> viewModel.cancelFavoritesPreload()
         }
     }
 
@@ -290,13 +318,33 @@ fun ProfileScreen(
                     selectionActive = favSelectionActive,
                     selectedIds = selection.ids,
                     collectedFavorites = collectedFavorites,
+                    paginationState = favoritesPagination,
+                    preloadCount = preloadPageCount,
+                    pagerCollapsed = pagerCollapsed,
+                    onTogglePagerCollapse = {
+                        coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                    },
+                    onPrevPage = { viewModel.prevFavoritesPage() },
+                    onNextPage = { viewModel.nextFavoritesPage() },
+                    onJumpToPage = { targetPage -> viewModel.jumpToFavoritesPage(targetPage) },
+                    onPreloadCountChange = { count ->
+                        coroutineScope.launch { repository.savePreloadPageCount(count) }
+                    },
+                    onPreloadClick = {
+                        if (favoritesPagination.isPreloading) {
+                            viewModel.cancelFavoritesPreload()
+                        } else {
+                            viewModel.preloadNextFavoritesPages(preloadPageCount)
+                        }
+                    },
+                    onCancelPreload = { viewModel.cancelFavoritesPreload() },
+                    onDismissPreloadError = { viewModel.clearFavoritesPreloadError() },
                     onOpenCollectedFavorites = onOpenCollectedFavorites,
                     onRemoveCollectedFavorites = { username ->
                         coroutineScope.launch { collectedFavStore.remove(username) }
                     },
                     onNavigateToPost = onNavigateToFavoritesPost,
                     onNavigateToUser = onNavigateToUser,
-                    onLoadMore = { viewModel.loadMore() },
                     onRefresh = { viewModel.refresh() },
                     onRegisterScrollSource = onRegisterScrollSource,
                     scrollToTopTrigger = scrollToTopTrigger
@@ -374,16 +422,29 @@ private fun FavoritesContent(
     selectionActive: Boolean,
     selectedIds: Set<String>,
     collectedFavorites: List<com.furflix.app.data.local.CollectedFavoritesRecord>,
+    paginationState: GalleryPaginationState,
+    preloadCount: Int,
+    pagerCollapsed: Boolean,
+    onTogglePagerCollapse: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onJumpToPage: (Int) -> Unit,
+    onPreloadCountChange: (Int) -> Unit,
+    onPreloadClick: () -> Unit,
+    onCancelPreload: () -> Unit,
+    onDismissPreloadError: () -> Unit,
     onOpenCollectedFavorites: (String) -> Unit,
     onRemoveCollectedFavorites: (String) -> Unit,
     onNavigateToPost: (String) -> Unit,
     onNavigateToUser: (String) -> Unit,
-    onLoadMore: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
     scrollToTopTrigger: Int = 0
 ) {
     var favSubTab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(favSubTab) {
+        if (favSubTab != 0) onCancelPreload()
+    }
     // 检索筛选只作用于"我的收藏"子栏目；筛选/排序均在已加载列表上做（FA 收藏夹
     // 后端不接受筛选参数，站点侧也没有收藏夹搜索）
     var favFilter by remember { mutableStateOf(SubmissionFilterState()) }
@@ -433,9 +494,18 @@ private fun FavoritesContent(
                     cardStats = cardStats,
                     selectionActive = selectionActive,
                     selectedIds = selectedIds,
+                    paginationState = paginationState,
+                    preloadCount = preloadCount,
+                    pagerCollapsed = pagerCollapsed,
+                    onTogglePagerCollapse = onTogglePagerCollapse,
+                    onPrevPage = onPrevPage,
+                    onNextPage = onNextPage,
+                    onJumpToPage = onJumpToPage,
+                    onPreloadCountChange = onPreloadCountChange,
+                    onPreloadClick = onPreloadClick,
+                    onDismissPreloadError = onDismissPreloadError,
                     onNavigateToPost = onNavigateToPost,
                     onNavigateToUser = onNavigateToUser,
-                    onLoadMore = onLoadMore,
                     onRefresh = onRefresh,
                     onRegisterScrollSource = onRegisterScrollSource,
                     scrollToTopTrigger = scrollToTopTrigger
@@ -459,14 +529,24 @@ private fun MyFavoritesContent(
     cardStats: Map<String, com.furflix.app.data.model.CardStats>,
     selectionActive: Boolean,
     selectedIds: Set<String>,
+    paginationState: GalleryPaginationState,
+    preloadCount: Int,
+    pagerCollapsed: Boolean,
+    onTogglePagerCollapse: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onJumpToPage: (Int) -> Unit,
+    onPreloadCountChange: (Int) -> Unit,
+    onPreloadClick: () -> Unit,
+    onDismissPreloadError: () -> Unit,
     onNavigateToPost: (String) -> Unit,
     onNavigateToUser: (String) -> Unit,
-    onLoadMore: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
     scrollToTopTrigger: Int = 0
 ) {
     PawPullRefreshBox(isRefreshing = isLoading, onRefresh = onRefresh) {
+    Box(modifier = Modifier.fillMaxSize()) {
     when {
         isLoading && submissions.isEmpty() -> {
             // 首屏骨架：与目标视图同构占位
@@ -487,22 +567,18 @@ private fun MyFavoritesContent(
                 when (mode) {
                     GalleryViewMode.MASONRY -> {
                         val staggeredState = rememberLazyStaggeredGridState()
+                        var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
+                        LaunchedEffect(paginationState.currentPage) {
+                            if (lastPageInBranch != paginationState.currentPage) {
+                                lastPageInBranch = paginationState.currentPage
+                                staggeredState.scrollToItem(0)
+                            }
+                        }
                         LiveScrollSourceEffect(register = onRegisterScrollSource) {
                             staggeredState.firstVisibleItemIndex to staggeredState.firstVisibleItemScrollOffset
                         }
                         LaunchedEffect(scrollToTopTrigger) {
                             if (scrollToTopTrigger > 0) staggeredState.animateScrollToItem(0)
-                        }
-                        LaunchedEffect(staggeredState) {
-                            snapshotFlow {
-                                val lastVisible = staggeredState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
-                                val total = staggeredState.layoutInfo.totalItemsCount
-                                lastVisible >= total - 4
-                            }.distinctUntilChanged().collect { shouldLoadMore ->
-                                if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                    onLoadMore()
-                                }
-                            }
                         }
                         val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
                         val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
@@ -510,6 +586,7 @@ private fun MyFavoritesContent(
                             galleryKey = "profile_favorites",
                             handle = timelineHandle,
                             nodes = timelineNodes,
+                            enabled = paginationState.currentPage == 1,
                             modifier = Modifier.fillMaxSize()
                         ) {
                         LazyVerticalStaggeredGrid(
@@ -546,34 +623,34 @@ private fun MyFavoritesContent(
                                     onAuthorClick = { onNavigateToUser(it) }
                                 )
                             }
-                            if (isLoadingMore) {
-                                item(
-                                    span = StaggeredGridItemSpan.FullLine,
-                                    key = "loading_more",
-                                    contentType = "footer"
-                                ) { LoadingMoreFooter() }
+                            item(
+                                span = StaggeredGridItemSpan.FullLine,
+                                key = "page_footer",
+                                contentType = "footer"
+                            ) {
+                                GalleryPageFooter(
+                                    state = paginationState,
+                                    onPrevPage = onPrevPage,
+                                    onNextPage = onNextPage
+                                )
                             }
                         }
                         }
                     }
                     GalleryViewMode.GRID -> {
                     val gridState = rememberLazyGridState()
+                    var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
+                    LaunchedEffect(paginationState.currentPage) {
+                        if (lastPageInBranch != paginationState.currentPage) {
+                            lastPageInBranch = paginationState.currentPage
+                            gridState.scrollToItem(0)
+                        }
+                    }
                     LiveScrollSourceEffect(register = onRegisterScrollSource) {
                         gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
                     }
                     LaunchedEffect(scrollToTopTrigger) {
                         if (scrollToTopTrigger > 0) gridState.animateScrollToItem(0)
-                    }
-                    LaunchedEffect(gridState) {
-                        snapshotFlow {
-                            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            val total = gridState.layoutInfo.totalItemsCount
-                            lastVisible >= total - 4
-                        }.distinctUntilChanged().collect { shouldLoadMore ->
-                            if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                onLoadMore()
-                            }
-                        }
                     }
                     val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
                     val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
@@ -581,6 +658,7 @@ private fun MyFavoritesContent(
                         galleryKey = "profile_favorites",
                         handle = timelineHandle,
                         nodes = timelineNodes,
+                        enabled = paginationState.currentPage == 1,
                         modifier = Modifier.fillMaxSize()
                     ) {
                     LazyVerticalGrid(
@@ -612,30 +690,34 @@ private fun MyFavoritesContent(
                                 onAuthorClick = { onNavigateToUser(it) }
                             )
                         }
-                        if (isLoadingMore) {
-                            item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                        item(
+                            span = { GridItemSpan(maxLineSpan) },
+                            key = "page_footer",
+                            contentType = "footer"
+                        ) {
+                            GalleryPageFooter(
+                                state = paginationState,
+                                onPrevPage = onPrevPage,
+                                onNextPage = onNextPage
+                            )
                         }
                     }
                     }
                     }
                     GalleryViewMode.LIST -> {
                     val listState = rememberLazyListState()
+                    var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
+                    LaunchedEffect(paginationState.currentPage) {
+                        if (lastPageInBranch != paginationState.currentPage) {
+                            lastPageInBranch = paginationState.currentPage
+                            listState.scrollToItem(0)
+                        }
+                    }
                     LiveScrollSourceEffect(register = onRegisterScrollSource) {
                         listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
                     }
                     LaunchedEffect(scrollToTopTrigger) {
                         if (scrollToTopTrigger > 0) listState.animateScrollToItem(0)
-                    }
-                    LaunchedEffect(listState) {
-                        snapshotFlow {
-                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            val total = listState.layoutInfo.totalItemsCount
-                            lastVisible >= total - 4
-                        }.distinctUntilChanged().collect { shouldLoadMore ->
-                            if (shouldLoadMore && !isLoadingMore && submissions.isNotEmpty()) {
-                                onLoadMore()
-                            }
-                        }
                     }
                     val timelineHandle = remember(listState) { lazyListHandle(listState) }
                     val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
@@ -643,6 +725,7 @@ private fun MyFavoritesContent(
                         galleryKey = "profile_favorites",
                         handle = timelineHandle,
                         nodes = timelineNodes,
+                        enabled = paginationState.currentPage == 1,
                         modifier = Modifier.fillMaxSize()
                     ) {
                     LazyColumn(
@@ -671,8 +754,12 @@ private fun MyFavoritesContent(
                                 onAuthorClick = { onNavigateToUser(it) }
                             )
                         }
-                        if (isLoadingMore) {
-                            item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                        item(key = "page_footer", contentType = "footer") {
+                            GalleryPageFooter(
+                                state = paginationState,
+                                onPrevPage = onPrevPage,
+                                onNextPage = onNextPage
+                            )
                         }
                     }
                     }
@@ -680,6 +767,25 @@ private fun MyFavoritesContent(
                 }
             }
         }
+    }
+    if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
+        GalleryPaginationOverlay(
+            state = paginationState,
+            preloadCount = preloadCount,
+            collapsed = pagerCollapsed,
+            onToggleCollapse = onTogglePagerCollapse,
+            onPrevPage = onPrevPage,
+            onNextPage = onNextPage,
+            onJumpToPage = onJumpToPage,
+            onPreloadCountChange = onPreloadCountChange,
+            onPreloadClick = onPreloadClick,
+            onDismissError = onDismissPreloadError,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .zIndex(3f)
+                .padding(top = 8.dp, end = 22.dp)
+        )
+    }
     }
     }
 }

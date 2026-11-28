@@ -7,10 +7,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.furflix.app.R
+import com.furflix.app.data.local.ListCacheStore
+import com.furflix.app.data.local.ThumbnailWarmingSpec
 import com.furflix.app.data.model.GalleryFolder
+import com.furflix.app.data.model.GalleryPaginationMode
+import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.UserProfile
 import com.furflix.app.data.model.WatchlistUser
+import com.furflix.app.data.remote.GuestBlockedException
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -104,6 +109,71 @@ class UserViewModel(
 
     private var _lastNsfwEnabled: Boolean? = null
 
+    /** 画廊（主画廊 / Scraps / 文件夹 / 收藏）共享的分页与后台缩略图预加载控制器。 */
+    private val galleryPager by lazy {
+        GalleryPaginationController(
+            context = getApplication(),
+            scope = viewModelScope,
+            onPageApplied = { payload ->
+                _submissions.value = payload.submissions
+                if (payload.submissions.isEmpty()) {
+                    _errorMessage.value = when {
+                        _currentTab.value == TAB_FAVORITES ->
+                            getApplication<Application>().getString(R.string.profile_no_favorites)
+                        _activeFolder.value != null ->
+                            getApplication<Application>().getString(R.string.empty_folder)
+                        _gallerySection.value == GALLERY_SECTION_SCRAPS ->
+                            getApplication<Application>().getString(R.string.empty_scraps)
+                        else ->
+                            getApplication<Application>().getString(R.string.empty_gallery)
+                    }
+                } else {
+                    _errorMessage.value = null
+                }
+            },
+            onLoadingChanged = { loading ->
+                if (loading || _isLoading.value) _isLoading.value = loading
+            },
+            onPageLoadError = { e ->
+                if (_submissions.value.isEmpty()) {
+                    _errorMessage.value = if (e is GuestBlockedException) {
+                        getApplication<Application>().getString(R.string.error_login_required_view)
+                    } else {
+                        getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
+                    }
+                }
+            },
+            onFirstPageFetchedFromNetwork = { payload ->
+                val tab = _currentTab.value
+                val folder = _activeFolder.value
+                if (tab == TAB_GALLERY && folder == null) {
+                    val key = ListCacheStore.userGallery(username, _gallerySection.value == GALLERY_SECTION_SCRAPS)
+                    viewModelScope.launch {
+                        listCache.save(key, payload.submissions, currentNsfw(), payload.nextUrl, payload.hasNext)
+                    }
+                } else if (tab == TAB_FAVORITES) {
+                    val key = ListCacheStore.userFavorites(username)
+                    viewModelScope.launch {
+                        listCache.save(key, payload.submissions, currentNsfw(), payload.nextUrl, payload.hasNext)
+                    }
+                }
+            }
+        )
+    }
+
+    val galleryPagination: StateFlow<GalleryPaginationState> get() = galleryPager.state
+
+    fun updateWarmingSpec(spec: ThumbnailWarmingSpec) {
+        galleryPager.updateWarmingSpec(spec)
+    }
+
+    fun nextGalleryPage() = galleryPager.nextPage()
+    fun prevGalleryPage() = galleryPager.prevPage()
+    fun jumpToGalleryPage(page: Int) = galleryPager.jumpToPage(page)
+    fun preloadNextGalleryPages(count: Int) = galleryPager.preloadNextPages(count)
+    fun cancelGalleryPreload() = galleryPager.cancelPreload()
+    fun clearGalleryPreloadError() = galleryPager.clearPreloadError()
+
     init {
         loadProfile()
         // 首屏按构造时指定的 tab 加载，不再等 NSFW 首帧后无条件 loadGallery：
@@ -122,10 +192,10 @@ class UserViewModel(
                             folderMore = true
                             loadFolderContent()
                         } else {
-                            loadGallery()
+                            loadGallery(force = true)
                         }
                     } else if (_currentTab.value == TAB_FAVORITES) {
-                        loadFavorites()
+                        loadFavorites(force = true)
                     }
                 }
                 _lastNsfwEnabled = nsfw
@@ -215,44 +285,34 @@ class UserViewModel(
      * force（下拉刷新/分区切换/NSFW 翻转）走网络并整页回写缓存。
      */
     fun loadGallery(force: Boolean = false) {
-        if (!force && _currentTab.value == TAB_GALLERY && _submissions.value.isNotEmpty()) return
+        if (!force && _currentTab.value == TAB_GALLERY && _submissions.value.isNotEmpty()) {
+            configureCurrentGalleryContext()
+            return
+        }
         _currentTab.value = TAB_GALLERY
         currentPage = 1
         contentMore = true
         viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
-            val cacheKey = com.furflix.app.data.local.ListCacheStore
-                .userGallery(username, _gallerySection.value == GALLERY_SECTION_SCRAPS)
+            val nsfw = currentNsfw()
+            val scraps = _gallerySection.value == GALLERY_SECTION_SCRAPS
+            val ctxKey = GalleryPaginationController.userGalleryContextKey(username, scraps, null, nsfw)
+            galleryPager.configureContext(
+                contextKey = ctxKey,
+                mode = GalleryPaginationMode.PAGE_NUMBERED
+            ) { page, _ ->
+                if (scraps) repository.getUserScrapsWithPagination(username, page)
+                else repository.getUserGalleryWithPagination(username, page)
+            }
             if (!force) {
-                val cached = listCache.load(cacheKey, currentNsfw())
-                if (cached != null) {
-                    _submissions.value = cached
-                    _isLoading.value = false
+                val cacheKey = ListCacheStore.userGallery(username, scraps)
+                val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
+                if (snapshot != null) {
+                    galleryPager.seedFromCacheStore(ctxKey, snapshot)
                     return@launch
                 }
             }
-            try {
-                val result = if (_gallerySection.value == GALLERY_SECTION_SCRAPS) {
-                    repository.getUserScraps(username, currentPage)
-                } else {
-                    repository.getUserGallery(username, currentPage)
-                }
-                _submissions.value = result
-                listCache.save(cacheKey, result, currentNsfw())
-                if (result.isEmpty()) {
-                    _errorMessage.value = if (_gallerySection.value == GALLERY_SECTION_SCRAPS) {
-                        getApplication<Application>().getString(R.string.empty_scraps)
-                    } else {
-                        getApplication<Application>().getString(R.string.empty_gallery)
-                    }
-                }
-            } catch (e: com.furflix.app.data.remote.GuestBlockedException) {
-                _errorMessage.value = getApplication<Application>().getString(R.string.error_login_required_view)
-            } catch (e: Exception) {
-                _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
-            }
-            _isLoading.value = false
+            galleryPager.invalidateCurrentContext()
+            galleryPager.loadPage(1, forceNetwork = true)
         }
     }
 
@@ -261,43 +321,46 @@ class UserViewModel(
         if (_gallerySection.value == section && _activeFolder.value == null &&
             _currentTab.value == TAB_GALLERY
         ) return
+        galleryPager.cancelPreload()
         _gallerySection.value = section
         _activeFolder.value = null
         _submissions.value = emptyList()
         loadGallery(force = true)
     }
 
-    /** 收藏加载：缓存优先语义同 [loadGallery]。 */
+    /** 收藏加载（游标分页）：缓存优先语义同 [loadGallery]。 */
     fun loadFavorites(force: Boolean = false) {
-        if (!force && _currentTab.value == TAB_FAVORITES && _submissions.value.isNotEmpty()) return
+        if (!force && _currentTab.value == TAB_FAVORITES && _submissions.value.isNotEmpty()) {
+            configureCurrentGalleryContext()
+            return
+        }
         _currentTab.value = TAB_FAVORITES
         currentPage = 1
         contentMore = true
         viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
-            val cacheKey = com.furflix.app.data.local.ListCacheStore.userFavorites(username)
+            val nsfw = currentNsfw()
+            val ctxKey = GalleryPaginationController.userFavoritesContextKey(username, nsfw)
+            galleryPager.configureContext(
+                contextKey = ctxKey,
+                mode = GalleryPaginationMode.CURSOR
+            ) { page, cursorUrl ->
+                repository.getUserFavoritesWithPagination(username, page, cursorUrl)
+            }
             if (!force) {
-                val cached = listCache.load(cacheKey, currentNsfw())
-                if (cached != null) {
-                    _submissions.value = cached
-                    _isLoading.value = false
+                val cacheKey = ListCacheStore.userFavorites(username)
+                val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
+                if (snapshot != null) {
+                    galleryPager.seedFromCacheStore(ctxKey, snapshot)
                     return@launch
                 }
             }
-            try {
-                val result = repository.getUserFavorites(username, currentPage)
-                _submissions.value = result
-                listCache.save(cacheKey, result, currentNsfw())
-                if (result.isEmpty()) _errorMessage.value = getApplication<Application>().getString(R.string.profile_no_favorites)
-            } catch (e: Exception) {
-                _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
-            }
-            _isLoading.value = false
+            galleryPager.invalidateCurrentContext()
+            galleryPager.loadPage(1, forceNetwork = true)
         }
     }
 
     fun loadWatching(force: Boolean = false) {
+        galleryPager.cancelPreload()
         if (!force && _currentTab.value == TAB_WATCHING && _watchingList.value.isNotEmpty()) return
         _currentTab.value = TAB_WATCHING
         watchingPage = 1
@@ -319,6 +382,7 @@ class UserViewModel(
     }
 
     fun loadWatchers(force: Boolean = false) {
+        galleryPager.cancelPreload()
         if (!force && _currentTab.value == TAB_WATCHERS && _watchersList.value.isNotEmpty()) return
         _currentTab.value = TAB_WATCHERS
         watchersPage = 1
@@ -340,6 +404,7 @@ class UserViewModel(
     }
 
     fun loadJournals(force: Boolean = false) {
+        galleryPager.cancelPreload()
         if (!force && _currentTab.value == TAB_JOURNALS && _journals.value.isNotEmpty()) return
         _currentTab.value = TAB_JOURNALS
         journalsPage = 1
@@ -359,6 +424,7 @@ class UserViewModel(
     }
 
     fun openFolder(folder: GalleryFolder) {
+        galleryPager.cancelPreload()
         _activeFolder.value = folder
         _submissions.value = emptyList()
         // 文件夹只挂主画廊：从 Scraps 分区点文件夹时切回主画廊（FA 行为一致）
@@ -370,6 +436,7 @@ class UserViewModel(
     }
 
     fun closeFolder() {
+        galleryPager.cancelPreload()
         _activeFolder.value = null
         _submissions.value = emptyList()
         loadGallery(force = true)
@@ -378,60 +445,54 @@ class UserViewModel(
     private fun loadFolderContent() {
         val folder = _activeFolder.value ?: return
         viewModelScope.launch {
-            _isLoading.value = true
-            _errorMessage.value = null
-            try {
-                val result = repository.getUserGalleryFolder(username, folder, folderPage)
-                _submissions.value = result
-                if (result.isEmpty()) _errorMessage.value = getApplication<Application>().getString(R.string.empty_folder)
-            } catch (e: com.furflix.app.data.remote.GuestBlockedException) {
-                _errorMessage.value = getApplication<Application>().getString(R.string.error_login_required_view)
-            } catch (e: Exception) {
-                _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
+            val nsfw = currentNsfw()
+            val ctxKey = GalleryPaginationController.userGalleryContextKey(username, false, folder.id, nsfw)
+            galleryPager.configureContext(
+                contextKey = ctxKey,
+                mode = GalleryPaginationMode.PAGE_NUMBERED
+            ) { page, _ ->
+                repository.getUserGalleryFolderWithPagination(username, folder, page)
             }
-            _isLoading.value = false
+            galleryPager.invalidateCurrentContext()
+            galleryPager.loadPage(1, forceNetwork = true)
+        }
+    }
+
+    private fun configureCurrentGalleryContext() {
+        viewModelScope.launch {
+            val nsfw = currentNsfw()
+            if (_currentTab.value == TAB_FAVORITES) {
+                val ctxKey = GalleryPaginationController.userFavoritesContextKey(username, nsfw)
+                galleryPager.configureContext(ctxKey, GalleryPaginationMode.CURSOR) { page, cursor ->
+                    repository.getUserFavoritesWithPagination(username, page, cursor)
+                }
+            } else if (_currentTab.value == TAB_GALLERY) {
+                val folder = _activeFolder.value
+                val scraps = _gallerySection.value == GALLERY_SECTION_SCRAPS
+                val ctxKey = GalleryPaginationController.userGalleryContextKey(username, scraps, folder?.id, nsfw)
+                galleryPager.configureContext(ctxKey, GalleryPaginationMode.PAGE_NUMBERED) { page, _ ->
+                    when {
+                        folder != null -> repository.getUserGalleryFolderWithPagination(username, folder, page)
+                        scraps -> repository.getUserScrapsWithPagination(username, page)
+                        else -> repository.getUserGalleryWithPagination(username, page)
+                    }
+                }
+            }
         }
     }
 
     fun loadMore() {
+        when (_currentTab.value) {
+            TAB_GALLERY, TAB_FAVORITES -> {
+                galleryPager.nextPage()
+                return
+            }
+        }
         if (_isLoadingMore.value) return
         viewModelScope.launch {
             _isLoadingMore.value = true
             try {
                 when (_currentTab.value) {
-                    TAB_GALLERY -> {
-                        val folder = _activeFolder.value
-                        if (folder != null) {
-                            if (!folderMore) { _isLoadingMore.value = false; return@launch }
-                            folderPage++
-                            val more = repository.getUserGalleryFolder(username, folder, folderPage)
-                            val uniqueMore = more.filter { newSub -> _submissions.value.none { it.id == newSub.id } }
-                            folderMore = uniqueMore.isNotEmpty()
-                            if (uniqueMore.isEmpty()) folderPage--
-                            else _submissions.value = _submissions.value + uniqueMore
-                            return@launch
-                        }
-                        if (!contentMore) { _isLoadingMore.value = false; return@launch }
-                        currentPage++
-                        val more = if (_gallerySection.value == GALLERY_SECTION_SCRAPS) {
-                            repository.getUserScraps(username, currentPage)
-                        } else {
-                            repository.getUserGallery(username, currentPage)
-                        }
-                        val uniqueMore = more.filter { newSub -> _submissions.value.none { it.id == newSub.id } }
-                        contentMore = uniqueMore.isNotEmpty()
-                        if (uniqueMore.isEmpty()) currentPage--
-                        else _submissions.value = _submissions.value + uniqueMore
-                    }
-                    TAB_FAVORITES -> {
-                        if (!contentMore) { _isLoadingMore.value = false; return@launch }
-                        currentPage++
-                        val more = repository.getUserFavorites(username, currentPage)
-                        val uniqueMore = more.filter { newSub -> _submissions.value.none { it.id == newSub.id } }
-                        contentMore = uniqueMore.isNotEmpty()
-                        if (uniqueMore.isEmpty()) currentPage--
-                        else _submissions.value = _submissions.value + uniqueMore
-                    }
                     TAB_WATCHING -> {
                         if (!watchingMore) { _isLoadingMore.value = false; return@launch }
                         watchingPage++
@@ -466,7 +527,6 @@ class UserViewModel(
                 }
             } catch (e: Exception) {
                 when (_currentTab.value) {
-                    TAB_GALLERY, TAB_FAVORITES -> currentPage--
                     TAB_WATCHING -> watchingPage--
                     TAB_WATCHERS -> watchersPage--
                     TAB_JOURNALS -> journalsPage--

@@ -104,7 +104,12 @@ fun shouldSurfaceFetchError(e: Throwable): Boolean =
     e is CloudflareChallengeException ||
         e is CloudflareBlockedException ||
         e is GuestBlockedException ||
+        e is HttpStatusException ||
         e is java.io.IOException
+
+/** 站点返回非 2xx HTTP 状态（如 429 限流、404、5xx）时上抛，供预加载与翻页保留现场并提示。 */
+class HttpStatusException(val statusCode: Int, val pageUrl: String) :
+    Exception("HTTP $statusCode: $pageUrl")
 
 /** 抓取层命中 CF 拦截时抛出；携带被拦页 URL 供验证对话框加载 */
 class CloudflareChallengeException(val pageUrl: String) :

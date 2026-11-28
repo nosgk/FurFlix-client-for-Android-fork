@@ -55,9 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.furflix.app.data.model.ContactLink
 import com.furflix.app.data.model.GalleryFolder
+import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryViewMode
 import com.furflix.app.data.model.UserProfile
 import com.furflix.app.data.model.WatchlistUser
@@ -162,6 +164,23 @@ fun UserProfileScreen(
     // 画廊三视图与列数偏好与画廊全局共用（一处设置全局生效）
     val viewMode by repository.viewModeFlow.collectAsState(initial = GalleryViewMode.GRID)
     val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    val paginationState by viewModel.galleryPagination.collectAsState()
+    val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
+        initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
+    )
+    val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val warmingSpec = rememberThumbnailWarmingSpec(
+        columnsPref = gridColumnsPref,
+        compact = viewMode != GalleryViewMode.LIST,
+        useAspectRatio = viewMode == GalleryViewMode.MASONRY,
+        isList = viewMode == GalleryViewMode.LIST
+    )
+    LaunchedEffect(warmingSpec) {
+        viewModel.updateWarmingSpec(warmingSpec)
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.cancelGalleryPreload() }
+    }
     val hazeState = remember { HazeState() }
 
     val tabGallery = stringResource(R.string.user_gallery)
@@ -248,6 +267,21 @@ fun UserProfileScreen(
             indexOffset = contentFirstIndex(userProfile)
         )
     }
+    var lastGalleryPage by remember { mutableIntStateOf(paginationState.currentPage) }
+    LaunchedEffect(paginationState.currentPage, selectedTab) {
+        val isRemoteGalleryTab = selectedTab == UserViewModel.TAB_GALLERY ||
+            selectedTab == UserViewModel.TAB_FAVORITES
+        if (isRemoteGalleryTab && lastGalleryPage != paginationState.currentPage) {
+            lastGalleryPage = paginationState.currentPage
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.scrollToItem(contentFirstIndex(userProfile).coerceIn(0, total - 1))
+            }
+        } else {
+            lastGalleryPage = paginationState.currentPage
+        }
+    }
+
     val rememberTimelinePosition by repository.rememberTimelinePositionFlow
         .collectAsState(initial = true)
     val savedScrollPositions by repository.scrollPositionsFlow.collectAsState(initial = emptyMap())
@@ -257,6 +291,7 @@ fun UserProfileScreen(
         handle = timelineHandle,
         savedIndex = savedScrollPositions[galleryScrollKey]?.toIntOrNull(),
         enabled = rememberTimelinePosition &&
+            paginationState.currentPage == 1 &&
             (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
         onSave = { index -> screenScope.launch { repository.saveScrollPosition(galleryScrollKey, index) } }
     )
@@ -289,12 +324,15 @@ fun UserProfileScreen(
             if (fresh.isNotEmpty()) bannerStore.prefetch(fresh)
         }
     }
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, selectedTab) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             lastVisible >= listState.layoutInfo.totalItemsCount - 5
         }.collect { shouldLoadMore ->
-            if (shouldLoadMore && hasContent) viewModel.loadMore()
+            val isInfiniteTab = selectedTab == UserViewModel.TAB_WATCHING ||
+                selectedTab == UserViewModel.TAB_WATCHERS ||
+                selectedTab == UserViewModel.TAB_JOURNALS
+            if (shouldLoadMore && hasContent && isInfiniteTab) viewModel.loadMore()
         }
     }
 
@@ -441,7 +479,7 @@ fun UserProfileScreen(
                     },
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 112.dp),
                     verticalItemSpacing = 10.dp,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -677,8 +715,14 @@ fun UserProfileScreen(
                                     }
                                 }
                             }
-                            if (isLoadingMore) {
-                                item(key = "footer", span = StaggeredGridItemSpan.FullLine) { LoadingMoreFooter() }
+                            if (submissions.isNotEmpty()) {
+                                item(key = "page_footer", span = StaggeredGridItemSpan.FullLine) {
+                                    GalleryPageFooter(
+                                        state = paginationState,
+                                        onPrevPage = { viewModel.prevGalleryPage() },
+                                        onNextPage = { viewModel.nextGalleryPage() }
+                                    )
+                                }
                             }
                         }
                         UserViewModel.TAB_WATCHING -> {
@@ -808,6 +852,34 @@ fun UserProfileScreen(
                             nodes = galleryTimelineNodes,
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
+                        if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
+                            GalleryPaginationOverlay(
+                                state = paginationState,
+                                preloadCount = preloadPageCount,
+                                collapsed = pagerCollapsed,
+                                onToggleCollapse = {
+                                    screenScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                                },
+                                onPrevPage = { viewModel.prevGalleryPage() },
+                                onNextPage = { viewModel.nextGalleryPage() },
+                                onJumpToPage = { page -> viewModel.jumpToGalleryPage(page) },
+                                onPreloadCountChange = { count ->
+                                    screenScope.launch { repository.savePreloadPageCount(count) }
+                                },
+                                onPreloadClick = {
+                                    if (paginationState.isPreloading) {
+                                        viewModel.cancelGalleryPreload()
+                                    } else {
+                                        viewModel.preloadNextGalleryPages(preloadPageCount)
+                                    }
+                                },
+                                onDismissError = { viewModel.clearGalleryPreloadError() },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .zIndex(3f)
+                                    .padding(top = 8.dp, end = 22.dp)
+                            )
+                        }
                     }
                 } // close scrubber overlay Box
                 }

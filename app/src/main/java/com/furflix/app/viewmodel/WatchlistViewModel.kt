@@ -5,12 +5,16 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.furflix.app.R
+import com.furflix.app.data.local.ThumbnailWarmingSpec
+import com.furflix.app.data.model.GalleryPaginationMode
+import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class WatchlistViewModel(application: Application) : AndroidViewModel(application) {
@@ -62,6 +66,40 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var _lastNsfwEnabled: Boolean? = null
 
+    /** 个人收藏画廊（FA 游标分页）的分页与后台缩略图预加载控制器。 */
+    private val favoritesPager by lazy {
+        GalleryPaginationController(
+            context = getApplication(),
+            scope = viewModelScope,
+            onPageApplied = { payload ->
+                _favoritesList.value = payload.submissions
+                favoritesMore = payload.hasNext
+                if (payload.submissions.isEmpty()) {
+                    _errorMessage.value = getApplication<Application>().getString(R.string.profile_no_favorites)
+                } else {
+                    _errorMessage.value = null
+                }
+            },
+            onLoadingChanged = { loading ->
+                if (loading || _isLoading.value) _isLoading.value = loading
+            },
+            onPageLoadError = { e ->
+                if (_favoritesList.value.isEmpty()) {
+                    _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
+                }
+            }
+        )
+    }
+
+    val favoritesPagination: StateFlow<GalleryPaginationState> get() = favoritesPager.state
+
+    fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = favoritesPager.updateWarmingSpec(spec)
+    fun nextFavoritesPage() = favoritesPager.nextPage()
+    fun prevFavoritesPage() = favoritesPager.prevPage()
+    fun preloadNextFavoritesPages(count: Int) = favoritesPager.preloadNextPages(count)
+    fun cancelFavoritesPreload() = favoritesPager.cancelPreload()
+    fun clearFavoritesPreloadError() = favoritesPager.clearPreloadError()
+
     init {
         _loggedInUsername.value = repository.getUsername()
         loadData()
@@ -70,7 +108,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                 if (_lastNsfwEnabled != null && _lastNsfwEnabled != nsfw) {
                     _favoritesList.value = emptyList()
                     if (_currentTab.value == TAB_FAVORITES) {
-                        loadData()
+                        loadData(force = true)
                     }
                 }
                 _lastNsfwEnabled = nsfw
@@ -80,6 +118,9 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setTab(tab: Int) {
         if (_currentTab.value != tab) {
+            if (tab != TAB_FAVORITES) {
+                favoritesPager.cancelPreload()
+            }
             _currentTab.value = tab
             loadData()
         }
@@ -88,16 +129,17 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshIfNeeded() {
         val currentUsername = repository.getUsername()
         if (currentUsername != _loggedInUsername.value) {
+            favoritesPager.cancelPreload()
             _loggedInUsername.value = currentUsername
             _favoritesList.value = emptyList()
             _followingList.value = emptyList()
             _followersList.value = emptyList()
             if (currentUsername.isNotEmpty()) {
-                loadData()
+                loadData(force = true)
             }
         } else if (currentUsername.isNotEmpty() && _errorMessage.value?.contains("log in", ignoreCase = true) == true) {
             _errorMessage.value = null
-            loadData()
+            loadData(force = true)
         }
     }
 
@@ -127,7 +169,30 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
         if (currentList.isNotEmpty() && !force) return
 
         when (tab) {
-            TAB_FAVORITES -> { favoritesPage = 1; favoritesMore = true }
+            TAB_FAVORITES -> {
+                favoritesPage = 1
+                favoritesMore = true
+                viewModelScope.launch {
+                    val username = repository.getUsername()
+                    if (username.isEmpty()) {
+                        _errorMessage.value = getApplication<Application>().getString(R.string.profile_login_required)
+                        favoritesMore = false
+                        _isLoading.value = false
+                        return@launch
+                    }
+                    val nsfw = repository.nsfwEnabledFlow.first()
+                    val ctxKey = GalleryPaginationController.myFavoritesContextKey(username, nsfw)
+                    favoritesPager.configureContext(
+                        contextKey = ctxKey,
+                        mode = GalleryPaginationMode.CURSOR
+                    ) { page, cursorUrl ->
+                        repository.getUserFavoritesWithPagination(username, page, cursorUrl)
+                    }
+                    favoritesPager.invalidateCurrentContext()
+                    favoritesPager.loadPage(1, forceNetwork = true)
+                }
+                return
+            }
             TAB_FOLLOWING -> { followingPage = 1; followingMore = true }
             TAB_FOLLOWERS -> { followersPage = 1; followersMore = true }
         }
@@ -140,17 +205,10 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                 if (username.isEmpty()) {
                     _errorMessage.value = getApplication<Application>().getString(R.string.profile_login_required)
                     when (tab) {
-                        TAB_FAVORITES -> favoritesMore = false
                         TAB_FOLLOWING -> followingMore = false
                         TAB_FOLLOWERS -> followersMore = false
                     }
                 } else when (tab) {
-                    TAB_FAVORITES -> {
-                        val result = repository.getUserFavorites(username, favoritesPage)
-                        _favoritesList.value = result
-                        favoritesMore = result.isNotEmpty()
-                        if (result.isEmpty()) _errorMessage.value = getApplication<Application>().getString(R.string.profile_no_favorites)
-                    }
                     TAB_FOLLOWING -> {
                         val (users, hasNext) = repository.getWatchlistBy(username, followingPage)
                         _followingList.value = users
@@ -176,6 +234,10 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadMore() {
         val tab = _currentTab.value
+        if (tab == TAB_FAVORITES) {
+            nextFavoritesPage()
+            return
+        }
         val hasMore = when (tab) {
             TAB_FAVORITES -> favoritesMore
             TAB_FOLLOWING -> followingMore

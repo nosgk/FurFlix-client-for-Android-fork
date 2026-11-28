@@ -1,0 +1,144 @@
+package com.furflix.app.data.local
+
+import android.content.Context
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import com.furflix.app.data.lifecycle.AppLifecycleTracker
+import com.furflix.app.data.model.Submission
+import com.furflix.app.data.remote.DynamicThumbnail
+import com.furflix.app.ui.components.ImageLoaderFactory
+import com.furflix.app.ui.components.applyFidelity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 画廊缩略图预热配置：与 [com.furflix.app.ui.components.SubmissionCard] 保持同一套
+ * 档位协商宽度、比例策略与高保真配置，确保预热写入 Coil 的缓存键与翻页渲染 100% 命中。
+ */
+data class ThumbnailWarmingSpec(
+    val cardWidthPx: Float = 450f,
+    val thumbnailQuality: Int = DynamicThumbnail.TIER_AUTO,
+    val thumbnailFidelity: Boolean = false,
+    val compact: Boolean = true,
+    val useAspectRatio: Boolean = true
+)
+
+/**
+ * 后台静默缩略图预热器：
+ * - 严格只预热缩略图（[Submission.thumbnailUrl] 协商档位），绝不触碰详情原图；
+ * - 单页内限制最大并发为 [MAX_CONCURRENT_THUMBNAILS]（5 路），避免打满网络与内存；
+ * - 全局内存 Set 去重，跳过已预热过的同 URL+保真口径缩略图；
+ * - 单张加载失败只忽略该张，绝不阻塞整页/后续页预热；响应协程取消立即中止。
+ */
+object GalleryThumbnailPreheater {
+
+    const val MAX_CONCURRENT_THUMBNAILS = 5
+
+    private val warmedUrlKeys = ConcurrentHashMap.newKeySet<String>()
+
+    /** 计算与 SubmissionCard 完全一致的缩略图请求 URL 与尺寸。 */
+    fun resolveThumbnailRequestSpec(
+        submission: Submission,
+        spec: ThumbnailWarmingSpec
+    ): Triple<String, Int, Int>? {
+        if (submission.thumbnailUrl.isBlank()) return null
+        val displayRatio = when {
+            spec.useAspectRatio && submission.thumbnailWidthOnHeightRatio > 0f ->
+                submission.thumbnailWidthOnHeightRatio.coerceIn(0.45f, 2.2f)
+            spec.compact -> 1f
+            else -> 4f / 3f
+        }
+        val widthPx = spec.cardWidthPx.coerceAtLeast(100f)
+        val heightPx = (widthPx / displayRatio).coerceAtLeast(100f)
+        val url = DynamicThumbnail(submission.thumbnailUrl)
+            .bestThumbnailUrl(widthPx, heightPx, spec.thumbnailQuality)
+        if (url.isBlank()) return null
+        return Triple(url, widthPx.toInt(), heightPx.toInt())
+    }
+
+    suspend fun warmPageThumbnails(
+        context: Context,
+        submissions: List<Submission>,
+        spec: ThumbnailWarmingSpec,
+        onSubmissionWarmed: (String) -> Unit
+    ) {
+        if (submissions.isEmpty()) return
+        val appContext = context.applicationContext
+        val loader = ImageLoaderFactory.getInstance(appContext)
+        warmWithBoundedPool(
+            submissions = submissions,
+            maxConcurrent = MAX_CONCURRENT_THUMBNAILS,
+            warmedKeys = warmedUrlKeys,
+            keyResolver = { submission ->
+                resolveThumbnailRequestSpec(submission, spec)?.let { (url, widthPx, heightPx) ->
+                    ResolvedThumbnail(
+                        dedupeKey = "$url|f=${spec.thumbnailFidelity}",
+                        url = url,
+                        widthPx = widthPx,
+                        heightPx = heightPx
+                    )
+                }
+            },
+            executor = { item ->
+                AppLifecycleTracker.suspendUntilForeground()
+                val request = ImageRequest.Builder(appContext)
+                    .data(item.url)
+                    .size(item.widthPx, item.heightPx)
+                    .applyFidelity(spec.thumbnailFidelity)
+                    .build()
+                loader.execute(request) is SuccessResult
+            },
+            onSubmissionWarmed = onSubmissionWarmed
+        )
+    }
+
+    internal data class ResolvedThumbnail(
+        val dedupeKey: String,
+        val url: String,
+        val widthPx: Int,
+        val heightPx: Int
+    )
+
+    internal suspend fun warmWithBoundedPool(
+        submissions: List<Submission>,
+        maxConcurrent: Int = MAX_CONCURRENT_THUMBNAILS,
+        warmedKeys: MutableSet<String> = warmedUrlKeys,
+        keyResolver: (Submission) -> ResolvedThumbnail?,
+        executor: suspend (ResolvedThumbnail) -> Boolean,
+        onSubmissionWarmed: (String) -> Unit
+    ) {
+        if (submissions.isEmpty()) return
+        val semaphore = Semaphore(maxConcurrent.coerceAtLeast(1))
+        coroutineScope {
+            for (submission in submissions) {
+                val resolved = keyResolver(submission) ?: continue
+                if (warmedKeys.contains(resolved.dedupeKey)) {
+                    onSubmissionWarmed(submission.id)
+                    continue
+                }
+                launch {
+                    semaphore.withPermit {
+                        try {
+                            if (executor(resolved)) {
+                                warmedKeys.add(resolved.dedupeKey)
+                                onSubmissionWarmed(submission.id)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // 单张缩略图加载失败不阻塞整页预热流程
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun clear() {
+        warmedUrlKeys.clear()
+    }
+}

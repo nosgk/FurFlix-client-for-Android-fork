@@ -7,12 +7,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.furflix.app.R
+import com.furflix.app.data.local.ThumbnailWarmingSpec
+import com.furflix.app.data.model.GalleryPaginationMode
+import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class TagSearchViewModel(
@@ -57,6 +61,42 @@ class TagSearchViewModel(
     private var currentPage = 1
     private var hasMore = true
 
+    private val galleryPager by lazy {
+        GalleryPaginationController(
+            context = getApplication(),
+            scope = viewModelScope,
+            onPageApplied = { payload ->
+                _submissions.value = payload.submissions
+                if (payload.searchStats != null || payload.page == 1) {
+                    _queryStats.value = payload.searchStats
+                }
+                if (payload.submissions.isEmpty() && payload.page == 1) {
+                    _errorMessage.value = getApplication<Application>().getString(R.string.empty_search_results)
+                } else {
+                    _errorMessage.value = null
+                }
+            },
+            onLoadingChanged = { loading ->
+                if (loading || _isLoading.value) _isLoading.value = loading
+            },
+            onPageLoadError = { e ->
+                if (_submissions.value.isEmpty()) {
+                    _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
+                }
+            }
+        )
+    }
+
+    val galleryPagination: StateFlow<GalleryPaginationState> get() = galleryPager.state
+
+    fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = galleryPager.updateWarmingSpec(spec)
+    fun nextPage() = galleryPager.nextPage()
+    fun prevPage() = galleryPager.prevPage()
+    fun jumpToPage(page: Int) = galleryPager.jumpToPage(page)
+    fun preloadNextPages(count: Int) = galleryPager.preloadNextPages(count)
+    fun cancelPreload() = galleryPager.cancelPreload()
+    fun clearPreloadError() = galleryPager.clearPreloadError()
+
     init {
         loadSearch()
     }
@@ -75,30 +115,10 @@ class TagSearchViewModel(
 
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        galleryPager.cancelPreload()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
-            _submissions.value = emptyList()
-            _queryStats.value = null
-            _isLoading.value = true
-            _errorMessage.value = null
-            try {
-                val result = repository.search(newQuery, currentPage, _searchFilters.value)
-                if (gen == searchGeneration) {
-                    _submissions.value = result.submissions
-                    _queryStats.value = result.stats
-                    if (result.submissions.isEmpty()) {
-                        _errorMessage.value = getApplication<Application>().getString(R.string.empty_search_results)
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("TagSearchVM", "loadSearch error", e)
-                if (gen == searchGeneration) {
-                    _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
-                }
-            }
-            if (gen == searchGeneration) _isLoading.value = false
+            executeSearch(newQuery, _searchFilters.value, gen)
         }
     }
 
@@ -112,68 +132,37 @@ class TagSearchViewModel(
         _searchFilters.value = filters
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        galleryPager.cancelPreload()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
             delay(SEARCH_RELOAD_DEBOUNCE_MS)
-            currentPage = 1
-            hasMore = true
-            _submissions.value = emptyList()
-            _queryStats.value = null
-            _isLoading.value = true
-            _errorMessage.value = null
-            try {
-                val result = repository.search(_searchQuery.value, 1, filters)
-                if (gen == searchGeneration) {
-                    _submissions.value = result.submissions
-                    _queryStats.value = result.stats
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("TagSearchVM", "filter reload error", e)
-            }
-            if (gen == searchGeneration) _isLoading.value = false
+            executeSearch(_searchQuery.value, filters, gen)
         }
     }
 
-    fun loadMore() {
-        if (!hasMore || _isLoadingMore.value || _isLoading.value) return
-        if (searchJob?.isActive == true) return
-        loadMoreJob?.cancel()
-        val gen = searchGeneration
-        val filters = _searchFilters.value
-        val pageSize = filters.perpage
-        loadMoreJob = viewModelScope.launch {
-            _isLoadingMore.value = true
-            try {
-                currentPage++
-                val result = repository.search(_searchQuery.value, currentPage, filters)
-                if (gen != searchGeneration) {
-                    currentPage--
-                    return@launch
-                }
-                if (result.submissions.isEmpty()) {
-                    hasMore = false
-                    currentPage--
-                } else {
-                    val currentIds = _submissions.value.map { it.id }.toSet()
-                    val newItems = result.submissions.filter { it.id !in currentIds }
-                    if (newItems.isEmpty()) {
-                        hasMore = false
-                        currentPage--
-                    } else {
-                        _submissions.value = _submissions.value + newItems
-                        hasMore = result.submissions.size >= pageSize
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("TagSearchVM", "loadMore error", e)
-                currentPage--
-            }
-            _isLoadingMore.value = false
+    private suspend fun executeSearch(
+        query: String,
+        filters: com.furflix.app.data.model.SearchFilters,
+        gen: Int
+    ) {
+        val nsfw = repository.nsfwEnabledFlow.first()
+        if (gen != searchGeneration) return
+        val norm = filters.normalized()
+        val ctxKey = GalleryPaginationController.searchContextKey(query, norm, nsfw)
+        galleryPager.configureContext(
+            contextKey = ctxKey,
+            mode = GalleryPaginationMode.PAGE_NUMBERED
+        ) { page, _ ->
+            repository.searchWithPagination(query, page, norm)
         }
+        _submissions.value = emptyList()
+        _queryStats.value = null
+        galleryPager.invalidateCurrentContext()
+        galleryPager.loadPage(1, forceNetwork = true)
+    }
+
+    fun loadMore() {
+        nextPage()
     }
 
     fun fetchTagSuggestions(prefix: String) {

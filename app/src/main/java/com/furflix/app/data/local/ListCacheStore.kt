@@ -26,27 +26,55 @@ class ListCacheStore private constructor(private val context: Context) {
     private data class Entry(
         val items: List<Submission> = emptyList(),
         val savedAt: Long = 0L,
-        val nsfw: Boolean = false
+        val nsfw: Boolean = false,
+        val nextUrl: String? = null,
+        val hasNext: Boolean = true
+    )
+
+    data class CachedListSnapshot(
+        val items: List<Submission>,
+        val nextUrl: String? = null,
+        val hasNext: Boolean = true
     )
 
     private val json = Json { ignoreUnknownKeys = true }
     private val mapSerializer = MapSerializer(String.serializer(), Entry.serializer())
 
     /** 命中返回缓存条目；无缓存 / NSFW 口径不符 / 空列表 → null（调用方走网络）。 */
-    suspend fun load(key: String, currentNsfw: Boolean): List<Submission>? {
+    suspend fun load(key: String, currentNsfw: Boolean): List<Submission>? =
+        loadSnapshot(key, currentNsfw)?.items
+
+    /** 命中返回列表与第 1 页游标/翻页元数据；无缓存或口径不符返回 null。 */
+    suspend fun loadSnapshot(key: String, currentNsfw: Boolean): CachedListSnapshot? {
         val raw = context.dataStore.data.first()[STORAGE_KEY] ?: return null
         val entry = decode(raw)[key] ?: return null
         if (entry.items.isEmpty()) return null
         if (entry.nsfw != currentNsfw) return null
-        return entry.items
+        return CachedListSnapshot(
+            items = entry.items,
+            nextUrl = entry.nextUrl,
+            hasNext = entry.hasNext
+        )
     }
 
-    suspend fun save(key: String, items: List<Submission>, currentNsfw: Boolean) {
+    suspend fun save(
+        key: String,
+        items: List<Submission>,
+        currentNsfw: Boolean,
+        nextUrl: String? = null,
+        hasNext: Boolean = true
+    ) {
         if (items.isEmpty()) return
         context.dataStore.edit { prefs ->
             val ordered = LinkedHashMap(decode(prefs[STORAGE_KEY]))
             ordered.remove(key)
-            ordered[key] = Entry(items.take(MAX_ITEMS_PER_LIST), System.currentTimeMillis(), currentNsfw)
+            ordered[key] = Entry(
+                items = items.take(MAX_ITEMS_PER_LIST),
+                savedAt = System.currentTimeMillis(),
+                nsfw = currentNsfw,
+                nextUrl = nextUrl,
+                hasNext = hasNext
+            )
             while (ordered.size > MAX_KEYS) {
                 ordered.remove(ordered.keys.first())
             }
