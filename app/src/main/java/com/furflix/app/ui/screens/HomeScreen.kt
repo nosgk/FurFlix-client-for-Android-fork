@@ -1091,6 +1091,7 @@ fun HomeScreen(
 
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (!hasSearched) {
+                            Column(modifier = Modifier.fillMaxSize()) {
                             // Search presets — full (query + filters) snapshots, one tap replays
                             if (searchPresets.isNotEmpty()) {
                                 Column(
@@ -1234,6 +1235,7 @@ fun HomeScreen(
                                         )
                                     }
                                 }
+                            }
                             }
                         } else if (isLoading && searchSubmissions.isEmpty()) {
                             // 首屏骨架：按搜索结果四视图同构占位

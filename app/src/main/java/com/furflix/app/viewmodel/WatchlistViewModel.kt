@@ -96,6 +96,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = favoritesPager.updateWarmingSpec(spec)
     fun nextFavoritesPage() = favoritesPager.nextPage()
     fun prevFavoritesPage() = favoritesPager.prevPage()
+    fun jumpToFavoritesPage(page: Int) = favoritesPager.jumpToPage(page)
     fun preloadNextFavoritesPages(count: Int) = favoritesPager.preloadNextPages(count)
     fun cancelFavoritesPreload() = favoritesPager.cancelPreload()
     fun clearFavoritesPreloadError() = favoritesPager.clearPreloadError()
