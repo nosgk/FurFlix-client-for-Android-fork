@@ -52,7 +52,7 @@ class GalleryPaginationUrlPreservationTest {
             category = 4,
             artType = 2,
             species = 10,
-            genders = setOf("2"),
+            genders = listOf("2"),
             keywords = listOf("watercolor"),
             ratingGeneral = true,
             ratingMature = false,
