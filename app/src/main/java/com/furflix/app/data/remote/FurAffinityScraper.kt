@@ -592,7 +592,7 @@ object FurAffinityScraper {
 
             val items = parseSearchResults(doc)
             val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
-            val estimatedTotal = meta.totalPages ?: GalleryPaginationLogic.computePageCount(
+            val estimatedTotal = meta.totalPages ?: com.furflix.app.data.model.GalleryPaginationLogic.computePageCount(
                 folder.count.takeIf { it > 0 },
                 com.furflix.app.data.SEARCH_PAGE_SIZE
             )

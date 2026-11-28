@@ -1524,7 +1524,7 @@ fun HomeScreen(
         }
     }
 
-    val activeTab = pagerState.currentPage
+    val activeTab = selectedTab
     val activePaginationState = when (activeTab) {
         0 -> if (browsePagination.contextKey.isNotEmpty() && !(isLoading && browseSubmissions.isEmpty())) browsePagination else null
         1 -> if (isLoggedIn && latestPagination.contextKey.isNotEmpty() && !(isLoading && latestSubmissions.isEmpty())) latestPagination else null
