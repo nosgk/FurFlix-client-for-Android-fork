@@ -403,6 +403,7 @@
     <string name="filter_type_music">音乐</string>
     <string name="filter_type_story">小说</string>
     <string name="filter_type_poetry">诗歌</string>
+    <string name="filter_type_video">视频</string>
 
     <!-- 性别复选:并进 @keywords 组,与 FA 站点 JS 语义一致 -->
     <string name="filter_gender">性别</string>
