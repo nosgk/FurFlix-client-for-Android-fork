@@ -10,6 +10,8 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.widget.Toast
 import com.furflix.app.R
+import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.log.LogHttpSummary
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +88,7 @@ object DownloadManager {
     /** CF 验证通过后驱逐下载链路连接池，避免旧连接持续 403。 */
     fun evictConnectionPool() {
         runCatching { downloadHttpClient.connectionPool.evictAll() }
+        AppLog.debug("Download", "Download connection pool evicted")
     }
 
     private fun buildDownloadRequest(workUrl: String): Request {
@@ -175,6 +178,7 @@ object DownloadManager {
                 toast(ctx, ctx.getString(R.string.downloads_already_exists))
                 _refreshSignal.emit(Unit)
             } else {
+                AppLog.info("Download", "Enqueued direct download sub=$submissionId file=$fileName")
                 channel.send(task)
             }
         }
@@ -202,6 +206,7 @@ object DownloadManager {
             title = ""
         )
         _tasks.update { it + task }
+        AppLog.info("Download", "Enqueued batch download sub=$submissionId")
         scope.launch { channel.send(task) }
     }
 
@@ -288,6 +293,7 @@ object DownloadManager {
                         .register(task.submissionId, cachedUri)
                     writeMeta(ctx, task.submissionId, author, title)
                     update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
+                    AppLog.info("Download", "Saved from Coil disk cache sub=${task.submissionId} file=$finalName bytes=${cachedBytes.size}")
                     toast(ctx, ctx.getString(R.string.toast_download_saved, finalName))
                     _refreshSignal.emit(Unit)
                     return
@@ -297,6 +303,10 @@ object DownloadManager {
             val startedAt = System.currentTimeMillis()
             var activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
             if (isCfDownloadChallenge(activeResponse)) {
+                AppLog.warning(
+                    "Download",
+                    "Download hit CF challenge HTTP ${activeResponse.code} url=$workUrl headers=[${LogHttpSummary.formatResponseHeaders(activeResponse)}]"
+                )
                 activeResponse.close()
                 val passed = com.furflix.app.data.remote.CloudflareGate.acquireAndAwait(
                     url = REFERER,
@@ -309,7 +319,12 @@ object DownloadManager {
             }
 
             activeResponse.use { response ->
-                if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
+                val hdrs = LogHttpSummary.formatResponseHeaders(response)
+                if (!response.isSuccessful) {
+                    AppLog.error("Download", "Download HTTP ${response.code} url=$workUrl headers=[$hdrs]")
+                    throw Exception("HTTP ${response.code}")
+                }
+                AppLog.debug("Download", "Download HTTP ${response.code} url=$workUrl headers=[$hdrs]")
                 val rawBody = response.body ?: throw Exception("Empty response")
 
                 val ext = resolveExtension(workUrl, rawBody.contentType()?.toString())
@@ -356,6 +371,7 @@ object DownloadManager {
                     .register(task.submissionId, insertedUri)
                 writeMeta(ctx, task.submissionId, author, title)
                 update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
+                AppLog.info("Download", "Saved download sub=${task.submissionId} file=$finalName bytes=$contentLength")
                 toast(ctx, ctx.getString(R.string.toast_download_saved, finalName))
                 _refreshSignal.emit(Unit)
             }
@@ -364,6 +380,11 @@ object DownloadManager {
             insertedUri?.let { uri ->
                 runCatching { ctx.contentResolver.delete(uri, null, null) }
             }
+            val diagnosis = LogHttpSummary.classifyThrowable(e)
+            AppLog.error(
+                "Download",
+                "Download failed sub=${task.submissionId} (${diagnosis.kind}: ${diagnosis.summary})"
+            )
             update(task.id) { it.copy(status = DownloadStatus.FAILED, speedBps = 0, error = e.message ?: "Unknown") }
             toast(ctx, ctx.getString(R.string.toast_download_failed, e.message ?: ""))
         }

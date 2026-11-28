@@ -1,9 +1,14 @@
 package com.furflix.app.ui.components
 
 import android.content.Context
+import coil3.EventListener
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.log.LogHttpSummary
 import com.furflix.app.data.remote.CloudflareGate
 import com.furflix.app.data.remote.FaMediaClient
 import com.furflix.app.data.remote.FurAffinityScraper
@@ -43,6 +48,7 @@ object ImageLoaderFactory {
     /** CF 验证通过后驱逐图片链路连接池，避免旧 TCP 连接带着被拒历史继续 403。 */
     fun evictConnectionPool() {
         runCatching { okHttpClient?.connectionPool?.evictAll() }
+        AppLog.debug("HttpImage", "Image connection pool evicted")
     }
 
     fun reset() {
@@ -51,6 +57,7 @@ object ImageLoaderFactory {
         evictConnectionPool()
         loader?.memoryCache?.clear()
         loader?.diskCache?.clear()
+        AppLog.info("HttpImage", "ImageLoader reset (memory+disk cache and pool cleared)")
     }
 
     private fun buildFaImageRequest(original: Request): Request {
@@ -104,9 +111,15 @@ object ImageLoaderFactory {
                 val firstRequest = if (faHost) buildFaImageRequest(original) else original
                 val startedAt = System.currentTimeMillis()
                 val response = chain.proceed(firstRequest)
+                val elapsedMs = System.currentTimeMillis() - startedAt
+                val hdrs = if (faHost) LogHttpSummary.formatResponseHeaders(response) else ""
                 // 图片 CDN 命中 CF 挑战：合并到 CloudflareGate 仅静默飞行（不主动弹模态框），
                 // 待 clearance 签发后驱逐连接池并携带最新 UA+Cookie 恰好重试一次
                 if (faHost && isCfChallengeResponse(response)) {
+                    AppLog.warning(
+                        "HttpImage",
+                        "Image CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                    )
                     response.close()
                     val passed = runBlocking {
                         CloudflareGate.acquireAndAwait(
@@ -117,8 +130,35 @@ object ImageLoaderFactory {
                     }
                     if (passed) {
                         evictConnectionPool()
-                        return@addInterceptor chain.proceed(buildFaImageRequest(original))
+                        val retryStart = System.currentTimeMillis()
+                        val retryResp = chain.proceed(buildFaImageRequest(original))
+                        val retryMs = System.currentTimeMillis() - retryStart
+                        AppLog.info(
+                            "HttpImage",
+                            "Image CF retry HTTP ${retryResp.code} (${retryMs}ms) ${original.url} headers=[${LogHttpSummary.formatResponseHeaders(retryResp)}]"
+                        )
+                        return@addInterceptor retryResp
                     }
+                    AppLog.warning("HttpImage", "Image silent CF verification failed: ${original.url}")
+                } else if (faHost && !response.isSuccessful) {
+                    val isOptionalAvatar404 =
+                        response.code == 404 && original.url.host.equals("a.furaffinity.net", ignoreCase = true)
+                    if (isOptionalAvatar404) {
+                        AppLog.debug(
+                            "HttpImage",
+                            "Avatar HTTP 404 (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                        )
+                    } else {
+                        AppLog.warning(
+                            "HttpImage",
+                            "Image HTTP ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                        )
+                    }
+                } else if (faHost) {
+                    AppLog.debug(
+                        "HttpImage",
+                        "Image HTTP ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                    )
                 }
                 response
             }
@@ -129,6 +169,28 @@ object ImageLoaderFactory {
         okHttpClient = client
 
         return ImageLoader.Builder(context)
+            .eventListenerFactory { _ ->
+                object : EventListener() {
+                    override fun onError(request: ImageRequest, result: ErrorResult) {
+                        val t = result.throwable
+                        if (t is kotlinx.coroutines.CancellationException) return
+                        val dataUrl = request.data.toString()
+                        val diagnosis = LogHttpSummary.classifyThrowable(t)
+                        val isOptionalAvatar404 =
+                            diagnosis.httpCode == 404 && dataUrl.contains("a.furaffinity.net", ignoreCase = true)
+                        val msg = "Coil ${diagnosis.kind} (${diagnosis.summary}) url=$dataUrl"
+                        if (isOptionalAvatar404) {
+                            AppLog.debug("ImageLoad", msg)
+                        } else if (diagnosis.kind == LogHttpSummary.FailureKind.DECODE_ERROR ||
+                            (diagnosis.httpCode != null && diagnosis.httpCode >= 500)
+                        ) {
+                            AppLog.error("ImageLoad", msg)
+                        } else {
+                            AppLog.warning("ImageLoad", msg)
+                        }
+                    }
+                }
+            }
             .components {
                 // Coil 3 has no built-in network stack: register the OkHttp
                 // fetcher explicitly, wired to our FA headers/cookies client.

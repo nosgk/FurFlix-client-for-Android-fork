@@ -230,6 +230,14 @@ fun SettingsScreen(
                             }
                         }
                     )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Description,
+                        iconColor = Color(0xFF26A69A),
+                        title = stringResource(R.string.settings_logs_viewer),
+                        subtitle = stringResource(R.string.settings_logs_viewer_desc),
+                        onClick = onNavigateToLogs
+                    )
                 }
 
                 // --- Storage Group ---
@@ -324,6 +332,29 @@ fun SettingsScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(text = logLevelLabel(name), style = MaterialTheme.typography.bodyLarge)
                             }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                showLogLevelDialog = false
+                                onNavigateToLogs()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Default.Description,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.settings_logs_viewer))
                         }
                     }
                 }

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.furflix.app.R
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.data.remote.GifFrameTable
 import kotlinx.coroutines.Dispatchers
@@ -116,7 +117,12 @@ fun GifFrameViewer(
                 bytes = cached
             } else {
                 val raw = FurAffinityScraper.fetchBinary(imageUrl)
-                if (raw == null) failed = true else bytes = raw
+                if (raw == null) {
+                    AppLog.warning("GifDecoder", "Failed to download GIF bytes for sub=$submissionId url=$imageUrl")
+                    failed = true
+                } else {
+                    bytes = raw
+                }
             }
         }
     }
@@ -126,11 +132,24 @@ fun GifFrameViewer(
         when {
             data != null -> {
                 val movie = remember(data) {
-                    runCatching { Movie.decodeByteArray(data, 0, data.size) }.getOrNull()
+                    runCatching { Movie.decodeByteArray(data, 0, data.size) }
+                        .onFailure { err ->
+                            AppLog.error(
+                                "GifDecoder",
+                                "Movie.decodeByteArray threw ${err.javaClass.simpleName} (bytes=${data.size}) sub=$submissionId url=$imageUrl"
+                            )
+                        }
+                        .getOrNull()
                 }
                 if (movie != null && movie.width() > 0) {
                     GifPlayer(movie = movie, bytes = data, submissionId = submissionId)
                 } else {
+                    LaunchedEffect(data) {
+                        AppLog.error(
+                            "GifDecoder",
+                            "GIF decode returned empty/invalid movie (bytes=${data.size}) sub=$submissionId url=$imageUrl"
+                        )
+                    }
                     LoadFailedHint(onRetry = { attempt++ })
                 }
             }

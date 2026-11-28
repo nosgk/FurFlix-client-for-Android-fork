@@ -39,6 +39,8 @@ import coil3.network.HttpException
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.furflix.app.R
+import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.log.LogHttpSummary
 import com.furflix.app.data.remote.ImageLoadProgress
 import com.furflix.app.ui.theme.FA_Accent
 import kotlinx.coroutines.delay
@@ -71,8 +73,20 @@ class RetryImageState internal constructor(
 
     internal fun onError(t: Throwable?) {
         lastError = t ?: Throwable("Unknown")
-        if (isNonRetryableImageError(t)) {
+        val diagnosis = LogHttpSummary.classifyThrowable(t)
+        val nonRetryable = isNonRetryableImageError(t)
+        if (nonRetryable) {
             attempt = maxRetries
+            AppLog.warning(
+                "RetryImage",
+                "Non-retryable ${diagnosis.kind} (${diagnosis.summary}) url=$url"
+            )
+        } else {
+            val nextStep = if (attempt < maxRetries) "will auto-retry ${attempt + 1}/$maxRetries" else "auto-retries exhausted"
+            AppLog.warning(
+                "RetryImage",
+                "${diagnosis.kind} (${diagnosis.summary}) round=$manualRound attempt=$attempt ($nextStep) url=$url"
+            )
         }
     }
 
@@ -84,11 +98,13 @@ class RetryImageState internal constructor(
         if (attempt < maxRetries) {
             attempt++
             lastError = null
+            AppLog.debug("RetryImage", "Scheduling auto-retry attempt=$attempt/$maxRetries url=$url")
         } else {
             // 手动重试突破自动退避次数上限：开启新一轮 r{round}_0 请求，保证「重试」按钮真实有效
             manualRound++
             attempt = 0
             lastError = null
+            AppLog.info("RetryImage", "Manual retry round=$manualRound triggered for $url")
         }
     }
 }

@@ -317,9 +317,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun searchOnce(query: String, filters: com.furflix.app.data.model.SearchFilters, gen: Int) {
+    private suspend fun searchOnce(
+        query: String,
+        filters: com.furflix.app.data.model.SearchFilters,
+        gen: Int,
+        initialPage: Int = 1
+    ) {
         if (gen != searchGeneration) return
         val norm = filters.normalized()
+        val safePage = initialPage.coerceAtLeast(1)
         val ctxKey = GalleryPaginationController.searchContextKey(query, norm, _nsfwEnabled.value)
         searchPager.configureContext(
             contextKey = ctxKey,
@@ -331,7 +337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _searchQueryStats.value = null
         _searchResetEpoch.update { it + 1 }
         searchPager.invalidateCurrentContext()
-        searchPager.loadPage(1, forceNetwork = true)
+        searchPager.loadPage(safePage, forceNetwork = true)
     }
 
     private val _selectedTab = MutableStateFlow(0)
@@ -653,8 +659,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleNsfw() {
+        val target = !_nsfwEnabled.value
+        com.furflix.app.data.log.AppLog.info("Session", "NSFW preference toggled -> $target")
         viewModelScope.launch {
-            repository.saveNsfwEnabled(!_nsfwEnabled.value)
+            repository.saveNsfwEnabled(target)
         }
     }
 
@@ -673,11 +681,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (success) {
                     _isLoggedIn.value = true
                     _username.value = repository.getUsername()
+                    com.furflix.app.data.log.AppLog.info(
+                        "Session",
+                        "Restored saved session for user=${_username.value}"
+                    )
                     if (_browseSubmissions.value.isEmpty()) {
                         loadBrowse()
                     }
-                } else if (_browseSubmissions.value.isEmpty()) {
-                    loadBrowse()
+                } else {
+                    com.furflix.app.data.log.AppLog.info("Session", "No active saved session; browsing as guest")
+                    if (_browseSubmissions.value.isEmpty()) {
+                        loadBrowse()
+                    }
                 }
             } finally {
                 // 无论成功/失败都释放深链导航：冷启动深链的用户页 VM 构造时
@@ -688,6 +703,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loginWithCookies(cookies: String, webViewUsername: String = "") {
+        com.furflix.app.data.log.AppLog.info(
+            "Session",
+            "Updating session cookies from WebView (hintUser=$webViewUsername)"
+        )
         FurAffinityScraper.setCookiesFromWebView(cookies)
         com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(getApplication())
         FurAffinityScraper.evictConnectionPool()
@@ -705,6 +724,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.saveCookiesFromWebView(cookies, name)
             _isLoggedIn.value = true
             _username.value = name
+            com.furflix.app.data.log.AppLog.info("Session", "WebView login active for user=$name")
             
             when (_selectedTab.value) {
                 TAB_BROWSE -> loadBrowse()
@@ -963,13 +983,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 发起一次全新搜索：原子替换 (查询词, 筛选)，取消旧请求，
      * 旧回包按代次号丢弃——单次查询逻辑独立闭环。
      */
-    fun loadSearch(query: String, filters: com.furflix.app.data.model.SearchFilters? = null) {
-        if (filters != null) _searchFilters.value = filters
-        val currentFilters = _searchFilters.value
+    fun loadSearch(
+        query: String,
+        filters: com.furflix.app.data.model.SearchFilters? = null,
+        initialPage: Int = 1
+    ) {
+        if (filters != null) _searchFilters.value = filters.normalized()
+        val currentFilters = _searchFilters.value.normalized()
         if (query.isBlank() && !currentFilters.hasKeywords) return
+        val safePage = initialPage.coerceAtLeast(1)
         _searchQuery.value = query
         _hasSearched.value = true
-        searchPage = 1
+        searchPage = safePage
         searchHasMore = true
 
         val trimmed = query.trim()
@@ -994,7 +1019,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadMoreJob?.cancel()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
-            searchOnce(query, currentFilters, gen)
+            searchOnce(query, currentFilters, gen, safePage)
         }
     }
 

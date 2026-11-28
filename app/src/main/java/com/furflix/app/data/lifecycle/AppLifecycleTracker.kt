@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.furflix.app.data.log.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,7 @@ object AppLifecycleTracker {
                     synchronized(foregroundLock) {
                         foregroundLock.notifyAll()
                     }
+                    AppLog.info("Lifecycle", "App moved to foreground; releasing network gate")
                     // 回前台即重查"已下载"登记：用户可能在文件管理器里删掉了文件，
                     // 下载状态必须随时准确（无时间窗口限制，每次回前台都实打实核对）
                     com.furflix.app.data.local.DownloadedMediaRegistry.refreshInBackground(app)
@@ -67,6 +69,7 @@ object AppLifecycleTracker {
 
                 override fun onStop(owner: LifecycleOwner) {
                     _isForeground.value = false
+                    AppLog.info("Lifecycle", "App moved to background; closing image/prefetch network gate")
                 }
             }
         )

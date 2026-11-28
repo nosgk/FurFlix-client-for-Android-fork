@@ -95,6 +95,10 @@ object CardStatsPrefetcher {
             need
         }
         if (pendingIds.isEmpty()) return@withContext
+        com.furflix.app.data.log.AppLog.debug(
+            "CardStatsPrefetch",
+            "Scheduling viewport stats prefetch count=${pendingIds.size} (ids=${pendingIds.take(4).joinToString(",")})"
+        )
 
         val pending = ConcurrentHashMap<String, Submission>()
         val lastFlushAt = AtomicLong(0L)

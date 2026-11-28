@@ -1,5 +1,6 @@
 package com.furflix.app.data.remote
 
+import com.furflix.app.data.log.AppLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +70,9 @@ private val TITLE_REGEX = Regex(
 
 /**
  * 挑战页标题特征（小写比对）。本地化标题用 Unicode 转义书写：
- * \u8bf7\u7a0d\u5019 = 简体"请稍候"；英/法/德等为 CF 各语言版 interstitial 标题。
+ * \u8bf7\u7a0d\u5019 = 简体"请稍候"；
+ * \u6b63\u5728\u8fdb\u884c\u5b89\u5168\u9a8c\u8bc1 = 简体"正在进行安全验证"；
+ * 英/法/德等为 CF 各语言版 interstitial 标题。
  */
 private val CF_CHALLENGE_TITLES = listOf(
     "just a moment",
@@ -80,7 +83,8 @@ private val CF_CHALLENGE_TITLES = listOf(
     "un instant",
     "einen moment",
     "ddos-guard",
-    "\u8bf7\u7a0d\u5019"
+    "\u8bf7\u7a0d\u5019",
+    "\u6b63\u5728\u8fdb\u884c\u5b89\u5168\u9a8c\u8bc1"
 )
 
 /** 仅挑战页才会出现的结构性标记（均不会出现在正常页面/用户内容里）。 */
@@ -115,6 +119,7 @@ const val CF_PASS_CHECK_JS =
         "t.indexOf('please wait')>=0||t.indexOf('un instant')>=0||" +
         "t.indexOf('einen moment')>=0||t.indexOf('ddos-guard')>=0||" +
         "t.indexOf('\\u8bf7\\u7a0d\\u5019')>=0||" +
+        "t.indexOf('\\u6b63\\u5728\\u8fdb\\u884c\\u5b89\\u5168\\u9a8c\\u8bc1')>=0||" +
         "h.indexOf('_cf_chl_opt')>=0||h.indexOf('challenge-error-title')>=0||" +
         "h.indexOf('cf-challenge-running')>=0||h.indexOf('__cf_chl_rt_tk')>=0)return'CHALLENGE';" +
         "return'OK';})();"
@@ -297,11 +302,14 @@ object CloudflareGate {
     private fun launchSilent(url: String, allowInteractive: Boolean) {
         val launcher = silentLauncher
         if (launcher != null) {
+            AppLog.info("CFGate", "Launching silent verification (allowInteractive=$allowInteractive) for $url")
             launcher(url)
         } else if (allowInteractive) {
             // 未注入执行器（单测/极早期）：直接升级交互式，行为与重构前一致
+            AppLog.info("CFGate", "No silentLauncher; promoting straight to interactive for $url")
             promoteToInteractive()
         } else {
+            AppLog.debug("CFGate", "No silentLauncher for silent-only flight; failing flight for $url")
             failFlight()
         }
     }
@@ -320,6 +328,7 @@ object CloudflareGate {
         allowInteractive: Boolean = true
     ): Boolean {
         var needLaunch = false
+        var merged = false
         val deferred: CompletableDeferred<Boolean>
         synchronized(this) {
             val idle = _phase.value is CloudflareGatePhase.Idle
@@ -327,13 +336,19 @@ object CloudflareGate {
             if (idle && lastResolutionPassed && lastResolvedAtMs > 0L &&
                 (lastResolvedAtMs > requestStartedAtMs || now - lastResolvedAtMs <= RECENT_PASS_GRACE_MS)
             ) {
+                AppLog.debug("CFGate", "Reusing recent CF clearance within grace window for $url")
                 return true
             }
             if (idle && now < cooldownUntilMs) {
+                val remainMs = (cooldownUntilMs - now).coerceAtLeast(0L)
+                AppLog.warning("CFGate", "CF gate in cooldown (${remainMs}ms left); skipping flight for $url")
                 return false
             }
             if (idle) {
-                if (!allowInteractive && silentLauncher == null) return false
+                if (!allowInteractive && silentLauncher == null) {
+                    AppLog.debug("CFGate", "Skipping silent-only flight without launcher for $url")
+                    return false
+                }
                 deferred = startFlightLocked(url, allowInteractive)
                 needLaunch = true
             } else {
@@ -341,11 +356,16 @@ object CloudflareGate {
                 // 已有飞行：合并等待；任一方允许人工则整次飞行可升级人工
                 if (allowInteractive) currentFlightAllowInteractive = true
                 deferred = existing
+                merged = true
             }
+        }
+        if (merged) {
+            AppLog.debug("CFGate", "Coalesced onto active CF flight (allowInteractive=$allowInteractive) for $url")
         }
         if (needLaunch) launchSilent(url, allowInteractive)
         val result = withTimeoutOrNull(AWAIT_TIMEOUT_MS) { deferred.await() }
         if (result == null) {
+            AppLog.warning("CFGate", "CF flight timed out after ${AWAIT_TIMEOUT_MS}ms for $url")
             failFlight(onlyIf = deferred)
             return false
         }
@@ -374,6 +394,7 @@ object CloudflareGate {
         val d = synchronized(this) { activeDeferred } ?: return synchronized(this) { lastResolutionPassed }
         val result = withTimeoutOrNull(AWAIT_TIMEOUT_MS) { d.await() }
         if (result == null) {
+            AppLog.warning("CFGate", "Legacy awaitResolution timed out after ${AWAIT_TIMEOUT_MS}ms")
             failFlight(onlyIf = d)
             return false
         }
@@ -384,9 +405,11 @@ object CloudflareGate {
     fun promoteToInteractive() {
         var tearDownSilent = false
         var failIt = false
+        var promotedUrl = ""
         synchronized(this) {
             val current = _phase.value
             if (current is CloudflareGatePhase.Silent) {
+                promotedUrl = current.url
                 if (currentFlightAllowInteractive) {
                     _phase.value = CloudflareGatePhase.Interactive(current.url)
                     tearDownSilent = true
@@ -395,18 +418,29 @@ object CloudflareGate {
                 }
             }
         }
-        if (failIt) failFlight()
-        else if (tearDownSilent) silentCanceller?.invoke()
+        if (failIt) {
+            AppLog.info("CFGate", "Silent-only CF flight failed without interactive fallback ($promotedUrl)")
+            failFlight()
+        } else if (tearDownSilent) {
+            AppLog.info("CFGate", "Promoting CF flight to interactive dialog ($promotedUrl)")
+            silentCanceller?.invoke()
+        }
     }
 
     /** 当前飞行失败（静默失败/超时）：计入失败计数，连续 2 次进入冷却。 */
     private fun failFlight(onlyIf: CompletableDeferred<Boolean>? = null) {
         var cancelSilent = false
+        var failures = 0
+        var cooldownEntered = false
         synchronized(this) {
             if (_phase.value is CloudflareGatePhase.Idle) return
             if (onlyIf != null && activeDeferred !== onlyIf) return
             consecutiveFailures++
-            if (consecutiveFailures >= 2) cooldownUntilMs = clockMs() + FAILURE_COOLDOWN_MS
+            failures = consecutiveFailures
+            if (consecutiveFailures >= 2) {
+                cooldownUntilMs = clockMs() + FAILURE_COOLDOWN_MS
+                cooldownEntered = true
+            }
             lastResolutionPassed = false
             resolutionSeq++
             _phase.value = CloudflareGatePhase.Idle
@@ -414,11 +448,16 @@ object CloudflareGate {
             activeDeferred = null
             cancelSilent = true
         }
+        AppLog.warning(
+            "CFGate",
+            "CF flight failed (consecutive=$failures, cooldownEntered=$cooldownEntered)"
+        )
         if (cancelSilent) silentCanceller?.invoke()
     }
 
     /** 验证通过（静默自动通过或人工在对话框完成）后回执 */
     fun resolve() {
+        val nextEpoch: Int
         synchronized(this) {
             lastResolutionPassed = true
             lastResolvedAtMs = clockMs()
@@ -426,16 +465,19 @@ object CloudflareGate {
             cooldownUntilMs = 0L
             resolutionSeq++
             _phase.value = CloudflareGatePhase.Idle
-            _clearanceEpoch.value = _clearanceEpoch.value + 1
+            nextEpoch = _clearanceEpoch.value + 1
+            _clearanceEpoch.value = nextEpoch
             activeDeferred?.complete(true)
             activeDeferred = null
         }
+        AppLog.info("CFGate", "CF verification passed (clearanceEpoch=$nextEpoch)")
         try {
             silentCanceller?.invoke()
             onResolved?.invoke()
         } catch (e: Exception) {
             // 收尾钩子失败不应影响等待方恢复（连接池驱逐为尽力而为）
             currentHookError = e.javaClass.simpleName
+            AppLog.warning("CFGate", "Post-resolve hook error: ${e.javaClass.simpleName}")
         }
     }
 
@@ -457,7 +499,12 @@ object CloudflareGate {
             activeDeferred?.complete(false)
             activeDeferred = null
         }
-        if (hadFlight) silentCanceller?.invoke()
+        if (hadFlight) {
+            AppLog.info("CFGate", "Interactive CF verification cancelled by user; cooldown=${INTERACTIVE_CANCEL_COOLDOWN_MS}ms")
+            silentCanceller?.invoke()
+        } else {
+            AppLog.debug("CFGate", "CF verification cancel invoked while idle")
+        }
     }
 
     /** 当前是否处于冷却窗口（UI 可据此提示） */

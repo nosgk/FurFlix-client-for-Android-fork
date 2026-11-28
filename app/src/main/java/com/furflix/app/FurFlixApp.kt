@@ -15,15 +15,32 @@ class FurFlixApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // 单次 DataStore 快照预热 UI 热流状态、缓存配额与日志级别（消除冷启动串行读与首帧视图闪切）
+        val repo = FurRepository.getInstance(this@FurFlixApp)
+        val startupPrefs = runCatching { repo.warmStartupStateSync() }.getOrNull()
+        // 日志级别与多文件落盘会话尽早初始化，确保冷启动后的 CF/抓取/图片/调度事件完整入盘
+        runCatching {
+            val savedLevelName = startupPrefs?.get(androidx.datastore.preferences.core.stringPreferencesKey("log_level_name"))
+                ?: runBlocking { repo.logLevelFlow.first() }
+            com.furflix.app.data.log.AppLog.setLevel(
+                runCatching {
+                    com.furflix.app.data.log.AppLog.Level.valueOf(savedLevelName)
+                }.getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
+            )
+        }
+        runCatching {
+            val pkgInfo = packageManager.getPackageInfo(packageName, 0)
+            val versionTag = "v${pkgInfo.versionName ?: "?"}(${pkgInfo.longVersionCode}) API=${android.os.Build.VERSION.SDK_INT}"
+            com.furflix.app.data.log.AppLog.init(this@FurFlixApp, versionTag)
+        }.onFailure {
+            runCatching { com.furflix.app.data.log.AppLog.init(this@FurFlixApp) }
+        }
         // 前后台单一事实源：图片网络层闸门与后台预热协程都读它
         AppLifecycleTracker.install(this)
         // 全链路 UA 单一来源先于任何网络组件就绪（cf_clearance 的 UA 绑定
         // 要求抓取/图片/下载与验证 WebView 同 UA，见 UserAgent KDoc）
         com.furflix.app.data.remote.UserAgent.init(this)
         FurAffinityScraper.init(this)
-        // 单次 DataStore 快照预热 UI 热流状态、缓存配额与日志级别（消除冷启动串行读与首帧视图闪切）
-        val repo = FurRepository.getInstance(this@FurFlixApp)
-        runCatching { repo.warmStartupStateSync() }
         runCatching {
             ImageLoaderFactory.diskCacheLimitBytes = runBlocking { repo.imageCacheLimitFlow.first() }
         }
@@ -45,15 +62,6 @@ class FurFlixApp : Application() {
             ImageLoaderFactory.evictConnectionPool()
             com.furflix.app.data.remote.FaMediaClient.evictConnectionPool()
             com.furflix.app.data.download.DownloadManager.evictConnectionPool()
-        }
-        // 日志级别持久化恢复（设置页五档;默认 INFO）
-        runCatching {
-            val name = runBlocking { repo.logLevelFlow.first() }
-            com.furflix.app.data.log.AppLog.setLevel(
-                runCatching {
-                    com.furflix.app.data.log.AppLog.Level.valueOf(name)
-                }.getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
-            )
         }
         // 缓存碎片清理：旧版 PDF 临时残留 / 陈旧 .tmp / 文档缓存配额修剪
         CacheJanitor.cleanOnce(this)

@@ -241,4 +241,15 @@ class CloudflareChallengeTest {
             CloudflareGate.resetForTest()
         }
     }
+
+    @Test
+    fun `simplified chinese security verification title is detected as challenge`() {
+        val cnInterstitialHtml = """
+            <html><head><title>正在进行安全验证</title></head>
+            <body><div>请完成以下操作，验证您是真人</div></body></html>
+        """.trimIndent()
+        assertTrue(isCloudflareChallenge(403, cnInterstitialHtml))
+        assertTrue(isCloudflareChallenge(200, cnInterstitialHtml))
+        assertTrue(CF_PASS_CHECK_JS.contains("\\u6b63\\u5728\\u8fdb\\u884c\\u5b89\\u5168\\u9a8c\\u8bc1"))
+    }
 }

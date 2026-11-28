@@ -44,6 +44,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.furflix.app.R
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.ui.theme.SubtleGray
 import com.furflix.app.ui.theme.DarkBackground
 
@@ -59,8 +60,14 @@ fun CloudflareGateDialog(
     url: String,
     onDismiss: () -> Unit
 ) {
+    LaunchedEffect(url) {
+        AppLog.info("CFDialog", "Interactive verification dialog opened for $url")
+    }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            AppLog.info("CFDialog", "Interactive dialog dismissed ($url)")
+            onDismiss()
+        },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -103,7 +110,10 @@ fun CloudflareGateDialog(
                                 color = SubtleGray
                             )
                         }
-                        IconButton(onClick = onDismiss) {
+                        IconButton(onClick = {
+                            AppLog.info("CFDialog", "Interactive dialog close clicked ($url)")
+                            onDismiss()
+                        }) {
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = stringResource(R.string.cd_close),
@@ -139,7 +149,9 @@ private fun CloudflareGateWebView(url: String) {
         fun finish(jsUa: String) {
             // 通过后读真实 navigator.userAgent 并持久化 + 跨子域同步 CF cookie，
             // 清掉会话快照旧 clearance (K-001) 再放行重试
-            com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
+            val resolvedUa = jsUa.ifBlank { fallbackUa }
+            AppLog.info("CFDialog", "Interactive challenge passed for $url (uaLen=${resolvedUa.length})")
+            com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, resolvedUa)
             com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
             com.furflix.app.data.remote.CloudflareGate.resolve()
         }

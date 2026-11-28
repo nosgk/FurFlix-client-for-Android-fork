@@ -9,6 +9,7 @@ import com.furflix.app.data.local.GalleryPageStore
 import com.furflix.app.data.local.GalleryThumbnailPreheater
 import com.furflix.app.data.local.ListCacheStore
 import com.furflix.app.data.local.ThumbnailWarmingSpec
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.CachedGalleryPage
 import com.furflix.app.data.model.GalleryPagePayload
 import com.furflix.app.data.model.GalleryPaginationLogic
@@ -160,6 +161,7 @@ class GalleryPaginationController(
         if (!forceNetwork) {
             val cached = cache.getPage(ctxKey, targetPage)
             if (cached != null) {
+                AppLog.debug("GalleryPager", "Cache hit page=$targetPage ctx=${ctxKey.take(64)} items=${cached.submissions.size}")
                 activePage = targetPage
                 cache.setActivePage(ctxKey, targetPage)
                 isPageLoading = false
@@ -172,6 +174,10 @@ class GalleryPaginationController(
             reachedEndByPreload = false
         }
 
+        AppLog.info(
+            "GalleryPager",
+            "Fetching page=$targetPage mode=$currentMode forceNetwork=$forceNetwork ctx=${ctxKey.take(64)}"
+        )
         pageJob = scope.launch {
             isPageLoading = true
             isJumping = currentMode == GalleryPaginationMode.CURSOR && targetPage > 1
@@ -191,12 +197,17 @@ class GalleryPaginationController(
                 if (ctxKey != currentContextKey) return@launch
 
                 if (payload.page > 1 && payload.submissions.isEmpty() && preserveCurrentOnEmptyJump) {
+                    AppLog.warning("GalleryPager", "Empty jump landed at page=${payload.page}; preserving current page=$activePage")
                     preloadError = context.getString(R.string.gallery_pager_page_empty, payload.page)
                     emitState()
                     return@launch
                 }
 
                 activePage = payload.page
+                AppLog.info(
+                    "GalleryPager",
+                    "Page loaded page=${payload.page} items=${payload.submissions.size} hasNext=${payload.hasNext}"
+                )
                 cache.putVisitedPage(ctxKey, payload)
                 GalleryPageCache.persistAsync(context)
                 if (payload.page == 1) {
@@ -211,6 +222,7 @@ class GalleryPaginationController(
                 }
             } catch (e: TimeoutCancellationException) {
                 if (ctxKey == currentContextKey) {
+                    AppLog.warning("GalleryPager", "Page fetch timed out page=$targetPage ctx=${ctxKey.take(64)}")
                     lastFailedAction = FailedAction.LoadPage(targetPage, forceNetwork, preserveCurrentOnEmptyJump)
                     onPageLoadError(e)
                     preloadError = context.getString(R.string.gallery_preload_error_timeout)
@@ -219,6 +231,10 @@ class GalleryPaginationController(
                 throw e
             } catch (e: Exception) {
                 if (ctxKey == currentContextKey) {
+                    AppLog.warning(
+                        "GalleryPager",
+                        "Page fetch failed page=$targetPage: ${e.javaClass.simpleName}: ${e.message}"
+                    )
                     lastFailedAction = FailedAction.LoadPage(targetPage, forceNetwork, preserveCurrentOnEmptyJump)
                     onPageLoadError(e)
                     preloadError = formatError(e)
@@ -290,6 +306,10 @@ class GalleryPaginationController(
             return
         }
 
+        AppLog.info(
+            "GalleryPager",
+            "Starting background preload pages=${targetPages.joinToString(",")} ctx=${ctxKey.take(64)}"
+        )
         preloadJob = scope.launch {
             isPreloading = true
             preloadCompleted = 0
@@ -369,28 +389,36 @@ class GalleryPaginationController(
                     }
                     emitState()
                 }
-                if (ctxKey == currentContextKey && (preloadFailedPages > 0 || preloadFailedThumbs > 0)) {
-                    lastFailedAction = FailedAction.Preload(requestedCount)
-                    preloadError = when {
-                        preloadFailedPages > 0 && preloadFailedThumbs > 0 -> context.getString(
-                            R.string.gallery_preload_skipped_summary,
-                            preloadFailedPages,
-                            preloadFailedThumbs
-                        )
-                        preloadFailedPages > 0 -> lastFetchFailure ?: context.getString(
-                            R.string.gallery_preload_skipped_pages,
-                            preloadFailedPages
-                        )
-                        else -> context.getString(
-                            R.string.gallery_preload_skipped_thumbs,
-                            preloadFailedThumbs
-                        )
+                if (ctxKey == currentContextKey) {
+                    AppLog.info(
+                        "GalleryPager",
+                        "Preload finished completed=$preloadCompleted/$preloadTotal failedPages=$preloadFailedPages failedThumbs=$preloadFailedThumbs"
+                    )
+                    if (preloadFailedPages > 0 || preloadFailedThumbs > 0) {
+                        lastFailedAction = FailedAction.Preload(requestedCount)
+                        preloadError = when {
+                            preloadFailedPages > 0 && preloadFailedThumbs > 0 -> context.getString(
+                                R.string.gallery_preload_skipped_summary,
+                                preloadFailedPages,
+                                preloadFailedThumbs
+                            )
+                            preloadFailedPages > 0 -> lastFetchFailure ?: context.getString(
+                                R.string.gallery_preload_skipped_pages,
+                                preloadFailedPages
+                            )
+                            else -> context.getString(
+                                R.string.gallery_preload_skipped_thumbs,
+                                preloadFailedThumbs
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
+                AppLog.debug("GalleryPager", "Preload cancelled ($preloadCompleted/$preloadTotal completed)")
                 throw e
             } catch (e: Exception) {
                 if (ctxKey == currentContextKey) {
+                    AppLog.warning("GalleryPager", "Preload aborted: ${e.javaClass.simpleName}: ${e.message}")
                     lastFailedAction = FailedAction.Preload(requestedCount)
                     preloadError = formatError(e)
                 }

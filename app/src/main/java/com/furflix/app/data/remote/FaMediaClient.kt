@@ -1,5 +1,7 @@
 package com.furflix.app.data.remote
 
+import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.log.LogHttpSummary
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -34,8 +36,15 @@ object FaMediaClient {
                 val original = chain.request()
                 if (!isFaHost(original.url.host)) return@addInterceptor chain.proceed(original)
                 val startedAt = System.currentTimeMillis()
-                val response = chain.proceed(buildMediaRequest(original))
+                val req = buildMediaRequest(original)
+                val response = chain.proceed(req)
+                val elapsedMs = System.currentTimeMillis() - startedAt
+                val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (isCfChallengeResponse(response)) {
+                    AppLog.warning(
+                        "HttpMedia",
+                        "CF challenge ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                    )
                     response.close()
                     val passed = runBlocking {
                         CloudflareGate.acquireAndAwait(
@@ -46,8 +55,26 @@ object FaMediaClient {
                     }
                     if (passed) {
                         evictConnectionPool()
-                        return@addInterceptor chain.proceed(buildMediaRequest(original))
+                        val retryStart = System.currentTimeMillis()
+                        val retryResp = chain.proceed(buildMediaRequest(original))
+                        val retryMs = System.currentTimeMillis() - retryStart
+                        AppLog.info(
+                            "HttpMedia",
+                            "Media CF retry HTTP ${retryResp.code} (${retryMs}ms) ${original.url} headers=[${LogHttpSummary.formatResponseHeaders(retryResp)}]"
+                        )
+                        return@addInterceptor retryResp
                     }
+                    AppLog.warning("HttpMedia", "Media silent CF verification did not pass: ${original.url}")
+                } else if (!response.isSuccessful) {
+                    AppLog.warning(
+                        "HttpMedia",
+                        "HTTP ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                    )
+                } else {
+                    AppLog.debug(
+                        "HttpMedia",
+                        "HTTP ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
+                    )
                 }
                 response
             }
@@ -77,6 +104,7 @@ object FaMediaClient {
     /** CF 验证通过后驱逐媒体链路连接池。 */
     fun evictConnectionPool() {
         runCatching { httpClient.connectionPool.evictAll() }
+        AppLog.debug("HttpMedia", "Media connection pool evicted")
     }
 
     fun client(): OkHttpClient = httpClient

@@ -4,6 +4,7 @@ import android.content.Context
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.furflix.app.data.lifecycle.AppLifecycleTracker
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.ui.components.ImageLoaderFactory
@@ -78,7 +79,7 @@ object GalleryThumbnailPreheater {
         if (submissions.isEmpty()) return WarmBatchResult()
         val appContext = context.applicationContext
         val loader = ImageLoaderFactory.getInstance(appContext)
-        return warmWithBoundedPool(
+        val result = warmWithBoundedPool(
             submissions = submissions,
             maxConcurrent = MAX_CONCURRENT_THUMBNAILS,
             perItemTimeoutMs = perItemTimeoutMs,
@@ -104,6 +105,11 @@ object GalleryThumbnailPreheater {
             },
             onSubmissionWarmed = onSubmissionWarmed
         )
+        AppLog.debug(
+            "ThumbPreheater",
+            "Warmed ${result.warmedIds.size}/${submissions.size} thumbnails (failed=${result.failedCount})"
+        )
+        return result
     }
 
     internal data class ResolvedThumbnail(

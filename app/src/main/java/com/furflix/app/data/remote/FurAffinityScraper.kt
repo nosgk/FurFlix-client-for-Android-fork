@@ -3,6 +3,7 @@ package com.furflix.app.data.remote
 import android.content.Context
 import android.util.Log
 import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.log.LogHttpSummary
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.Comment
 import com.furflix.app.data.model.GalleryFolder
@@ -120,6 +121,7 @@ object FurAffinityScraper {
     fun evictConnectionPool() {
         try {
             httpClient.connectionPool.evictAll()
+            AppLog.debug("FurScraper", "Scraper connection pool evicted")
         } catch (_: Exception) {
         }
     }
@@ -181,25 +183,48 @@ object FurAffinityScraper {
                     reqBuilder.header("Cookie", cookieHeader)
                 }
 
+                val startedAt = System.currentTimeMillis()
                 httpClient.newCall(reqBuilder.build()).execute().use { response ->
                     val html = response.body.string()
+                    val elapsedMs = System.currentTimeMillis() - startedAt
                     val finalUrl = response.request.url.toString()
+                    val hdrs = LogHttpSummary.formatResponseHeaders(response)
 
                     if (finalUrl.contains("/login")) {
-                        AppLog.warning("FurScraper", "Redirected to /login (session missing or expired)")
+                        AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$finalUrl")
                     }
 
                     // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
                     when (classifyCloudflare(response.code, html, response.header("Cf-Mitigated"))) {
-                        CloudflareVerdict.CHALLENGE -> throw CloudflareChallengeException(finalUrl)
-                        CloudflareVerdict.BLOCK -> throw CloudflareBlockedException(finalUrl, response.code)
+                        CloudflareVerdict.CHALLENGE -> {
+                            AppLog.warning(
+                                "HttpScraper",
+                                "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                            )
+                            throw CloudflareChallengeException(finalUrl)
+                        }
+                        CloudflareVerdict.BLOCK -> {
+                            AppLog.error(
+                                "HttpScraper",
+                                "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                            )
+                            throw CloudflareBlockedException(finalUrl, response.code)
+                        }
                         CloudflareVerdict.NONE -> Unit
                     }
 
                     if (!response.isSuccessful) {
+                        AppLog.warning(
+                            "HttpScraper",
+                            "HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                        )
                         throw HttpStatusException(response.code, finalUrl)
                     }
 
+                    AppLog.debug(
+                        "HttpScraper",
+                        "HTTP ${response.code} (${elapsedMs}ms) bytes=${html.length} $finalUrl headers=[$hdrs]"
+                    )
                     Jsoup.parse(html, FA_BASE)
                 }
             }
@@ -214,17 +239,17 @@ object FurAffinityScraper {
         try {
             return block()
         } catch (e: CloudflareChallengeException) {
-            AppLog.warning("FurScraper", "CF challenge hit; waiting for single-flight verification")
+            AppLog.warning("FurScraper", "CF challenge hit for $url; waiting for single-flight verification")
             val passed = CloudflareGate.acquireAndAwait(
                 url = e.pageUrl.ifBlank { url },
                 requestStartedAtMs = startedAt,
                 allowInteractive = true
             )
             if (!passed) {
-                AppLog.warning("FurScraper", "CF verification aborted or in cooldown")
+                AppLog.warning("FurScraper", "CF verification aborted or in cooldown for $url")
                 throw e
             }
-            AppLog.info("FurScraper", "CF verification passed; evicting pool and retrying once")
+            AppLog.info("FurScraper", "CF verification passed; evicting pool and retrying once for $url")
             // 双保险:resolve 钩子已驱逐过一次,这里再确认(时序上钩子可能晚于等待者恢复)
             evictConnectionPool()
             return block()
@@ -410,8 +435,7 @@ object FurAffinityScraper {
     ): GalleryPagePayload = withContext(Dispatchers.IO) {
         try {
             val effectivePage = page.coerceAtLeast(1)
-            val browseParams = filters.toBrowseQueryMap().map { "${it.key}=${it.value}" }.joinToString("&")
-            val url = "$FA_BASE/browse/?$browseParams&per_page=${com.furflix.app.data.SEARCH_PAGE_SIZE}&page=$effectivePage"
+            val url = filters.toFaBrowseUrl(effectivePage)
 
             val forceNsfw = filters.ratingAdult || filters.ratingMature
             val doc = fetchDocument(url, forceNsfw)
@@ -563,7 +587,10 @@ object FurAffinityScraper {
                     FurHeaders.applyMediaHints(reqBuilder, sameSite = FaMediaClient.isSameSiteFaHost(urlHost))
                     val cookies = getCookiesString()
                     if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+                    val startedAt = System.currentTimeMillis()
                     httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                        val elapsedMs = System.currentTimeMillis() - startedAt
+                        val hdrs = LogHttpSummary.formatResponseHeaders(response)
                         val mitigated = response.header("Cf-Mitigated")
                         val contentType = response.header("Content-Type").orEmpty()
                         if (mitigated.equals("challenge", ignoreCase = true) ||
@@ -571,13 +598,36 @@ object FurAffinityScraper {
                                 !contentType.startsWith("image/", ignoreCase = true) &&
                                 isCloudflareChallenge(response.code, response.peekBody(16_384).string(), mitigated))
                         ) {
+                            AppLog.warning(
+                                "HttpScraper",
+                                "fetchBinary CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $url headers=[$hdrs]"
+                            )
                             throw CloudflareChallengeException("$FA_BASE/")
                         }
-                        if (!response.isSuccessful) return@withContext null
+                        if (!response.isSuccessful) {
+                            AppLog.warning(
+                                "HttpScraper",
+                                "fetchBinary HTTP ${response.code} (${elapsedMs}ms) $url headers=[$hdrs]"
+                            )
+                            return@withContext null
+                        }
                         val body = response.body
-                        if (body.contentLength() > maxBytes) return@withContext null
+                        val declaredLen = body.contentLength()
+                        if (declaredLen > maxBytes) {
+                            AppLog.warning("HttpScraper", "fetchBinary skipped: contentLength=$declaredLen > $maxBytes ($url)")
+                            return@withContext null
+                        }
                         val bytes = body.bytes()
-                        if (bytes.size > maxBytes) null else bytes
+                        if (bytes.size > maxBytes) {
+                            AppLog.warning("HttpScraper", "fetchBinary dropped: bytes=${bytes.size} > $maxBytes ($url)")
+                            null
+                        } else {
+                            AppLog.debug(
+                                "HttpScraper",
+                                "fetchBinary HTTP ${response.code} (${elapsedMs}ms) bytes=${bytes.size} $url headers=[$hdrs]"
+                            )
+                            bytes
+                        }
                     }
                 }
             }
@@ -1760,10 +1810,19 @@ object FurAffinityScraper {
             if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
             httpClient.newCall(reqBuilder.build()).execute().use { response ->
                 val body = response.body.string()
+                val finalUrl = response.request.url.toString()
+                val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
-                    throw CloudflareChallengeException(response.request.url.toString())
+                    AppLog.warning("HttpScraper", "toggleWatch CF CHALLENGE HTTP ${response.code} $finalUrl headers=[$hdrs]")
+                    throw CloudflareChallengeException(finalUrl)
                 }
-                response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+                val ok = response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+                if (ok) {
+                    AppLog.info("HttpScraper", "toggleWatch HTTP ${response.code} ok ($finalUrl) headers=[$hdrs]")
+                } else {
+                    AppLog.warning("HttpScraper", "toggleWatch failed HTTP ${response.code} finalUrl=$finalUrl headers=[$hdrs]")
+                }
+                ok
             }
         }
     }
@@ -1779,12 +1838,21 @@ object FurAffinityScraper {
             if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
             httpClient.newCall(reqBuilder.build()).execute().use { response ->
                 val body = response.body.string()
+                val finalUrl = response.request.url.toString()
+                val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
-                    throw CloudflareChallengeException(response.request.url.toString())
+                    AppLog.warning("HttpScraper", "toggleFavorite CF CHALLENGE HTTP ${response.code} $finalUrl headers=[$hdrs]")
+                    throw CloudflareChallengeException(finalUrl)
                 }
                 // 会话过期时 FA 会 302 到 /login/，OkHttp 跟随后状态码仍是 2xx——
                 // 必须复核最终落地 URL，否则收藏被静默判成"成功"
-                response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+                val ok = response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+                if (ok) {
+                    AppLog.info("HttpScraper", "toggleFavorite HTTP ${response.code} ok ($finalUrl) headers=[$hdrs]")
+                } else {
+                    AppLog.warning("HttpScraper", "toggleFavorite failed HTTP ${response.code} finalUrl=$finalUrl headers=[$hdrs]")
+                }
+                ok
             }
         }
     }
