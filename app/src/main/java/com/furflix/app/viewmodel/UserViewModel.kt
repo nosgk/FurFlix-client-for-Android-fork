@@ -175,21 +175,6 @@ class UserViewModel(
     fun clearGalleryPreloadError() = galleryPager.clearPreloadError()
     fun retryGalleryFailure() = galleryPager.retryLastFailure()
 
-    private fun hintTotalPagesFromProfile(profile: UserProfile? = _userProfile.value) {
-        val totalCount = when {
-            _currentTab.value == TAB_FAVORITES -> profile?.favoritesCount
-            _currentTab.value == TAB_GALLERY && _activeFolder.value != null -> _activeFolder.value?.count
-            _currentTab.value == TAB_GALLERY && _gallerySection.value == GALLERY_SECTION_MAIN -> profile?.galleryCount
-            else -> null
-        }
-        galleryPager.hintTotalPages(
-            com.furflix.app.data.model.GalleryPaginationLogic.computePageCount(
-                totalCount?.takeIf { it > 0 },
-                com.furflix.app.data.SEARCH_PAGE_SIZE
-            )
-        )
-    }
-
     init {
         loadProfile()
         // 首屏按构造时指定的 tab 加载，不再等 NSFW 首帧后无条件 loadGallery：
@@ -238,7 +223,6 @@ class UserViewModel(
         try {
             val profile = repository.getUserProfile(username)
             _userProfile.value = profile
-            hintTotalPagesFromProfile(profile)
             // 用户页真实到访才记入浏览历史的“用户”栏；自己的主页不计
             if (profile.username.isNotBlank() &&
                 !profile.username.equals(repository.getUsername(), ignoreCase = true)
@@ -329,13 +313,11 @@ class UserViewModel(
                 val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
                 if (snapshot != null) {
                     galleryPager.seedFromCacheStore(ctxKey, snapshot)
-                    hintTotalPagesFromProfile()
                     return@launch
                 }
             } else {
                 galleryPager.invalidateCurrentContext()
             }
-            hintTotalPagesFromProfile()
             galleryPager.loadPage(1, forceNetwork = true)
         }
     }
@@ -379,13 +361,11 @@ class UserViewModel(
                 val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
                 if (snapshot != null) {
                     galleryPager.seedFromCacheStore(ctxKey, snapshot)
-                    hintTotalPagesFromProfile()
                     return@launch
                 }
             } else {
                 galleryPager.invalidateCurrentContext()
             }
-            hintTotalPagesFromProfile()
             galleryPager.loadPage(1, forceNetwork = true)
         }
     }
@@ -487,7 +467,6 @@ class UserViewModel(
                 repository.getUserGalleryFolderWithPagination(username, folder, page)
             }
             galleryPager.invalidateCurrentContext()
-            hintTotalPagesFromProfile()
             galleryPager.loadPage(1, forceNetwork = true)
         }
     }

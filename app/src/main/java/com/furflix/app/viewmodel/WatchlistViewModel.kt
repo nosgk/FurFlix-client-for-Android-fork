@@ -194,16 +194,6 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     favoritesPager.invalidateCurrentContext()
                     favoritesPager.loadPage(1, forceNetwork = true)
-                    // 异步补充自身收藏总数，用于展示准确总页数（每页 72 条）
-                    launch {
-                        val total = runCatching { repository.getUserProfile(username)?.favoritesCount }.getOrNull()
-                        favoritesPager.hintTotalPages(
-                            com.furflix.app.data.model.GalleryPaginationLogic.computePageCount(
-                                total,
-                                com.furflix.app.data.SEARCH_PAGE_SIZE
-                            )
-                        )
-                    }
                 }
                 return
             }

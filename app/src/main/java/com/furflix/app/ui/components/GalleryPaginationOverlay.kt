@@ -244,20 +244,11 @@ private fun CollapsedPagerPill(
     state: GalleryPaginationState,
     onClick: () -> Unit
 ) {
-    val label = if (state.totalPages != null) {
-        stringResource(
-            R.string.gallery_pager_collapsed_known,
-            state.currentPage,
-            state.totalPages,
-            state.cachedWorksCount
-        )
-    } else {
-        stringResource(
-            R.string.gallery_pager_collapsed_unknown,
-            state.currentPage,
-            state.cachedWorksCount
-        )
-    }
+    val label = stringResource(
+        R.string.gallery_pager_collapsed_unknown,
+        state.currentPage,
+        state.cachedWorksCount
+    )
     Row(
         modifier = Modifier
             .clickable(onClick = onClick)
@@ -317,7 +308,7 @@ private fun ExpandedPagerCard(
     fun submitJump() {
         if (state.isPageLoading) return
         val parsed = jumpInput.trim().toIntOrNull()
-        val clamped = GalleryPaginationLogic.clampJumpPage(parsed, state.totalPages)
+        val clamped = GalleryPaginationLogic.clampJumpPage(parsed)
         jumpInput = clamped.toString()
         focusManager.clearFocus()
         keyboardController?.hide()
@@ -330,7 +321,7 @@ private fun ExpandedPagerCard(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // 第 1 行：拖动手柄 + 位于第 X 页 / 共 Y 页 + 一键折叠
+        // 第 1 行：拖动手柄 + 位于第 X 页 + 一键折叠
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -342,13 +333,8 @@ private fun ExpandedPagerCard(
                 modifier = Modifier.size(14.dp)
             )
             Spacer(Modifier.width(3.dp))
-            val pageText = if (state.totalPages != null) {
-                stringResource(R.string.gallery_pager_position, state.currentPage, state.totalPages)
-            } else {
-                stringResource(R.string.gallery_pager_position_unknown, state.currentPage)
-            }
             Text(
-                text = pageText,
+                text = stringResource(R.string.gallery_pager_position, state.currentPage),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -746,11 +732,7 @@ fun GalleryPageFooter(
                 color = MaterialTheme.colorScheme.primary
             )
         } else {
-            val badgeText = if (state.totalPages != null) {
-                stringResource(R.string.gallery_pager_page_badge, state.currentPage, state.totalPages)
-            } else {
-                stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
-            }
+            val badgeText = stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)

@@ -33,31 +33,31 @@ class FaGalleryPaginationParserTest {
             stats = SearchQueryStats(totalResults = 12_346L),
             rawItemCount = 72
         )
-        assertEquals(70, meta.totalPages)
         assertTrue(meta.hasNext)
         assertFalse(meta.hasPrev)
     }
 
     @Test
-    fun `parseSearchPagination falls back to capped query-stats when select is absent`() {
+    fun `parseSearchPagination reads disabled Next at end of search`() {
         val html = """
             <html><body>
-              <button type="submit" name="page" value="2">Next</button>
+              <button type="submit" name="page" value="1">Prev</button>
+              <button type="submit" name="page" value="2" disabled="disabled">Next</button>
             </body></html>
         """.trimIndent()
         val meta = FaGalleryPaginationParser.parseSearchPagination(
             doc = Jsoup.parse(html),
-            currentPage = 1,
+            currentPage = 2,
             perPage = 72,
-            stats = SearchQueryStats(totalResults = 9_999L),
-            rawItemCount = 72
+            stats = SearchQueryStats(totalResults = 100L),
+            rawItemCount = 28
         )
-        assertEquals(70, meta.totalPages)
-        assertTrue(meta.hasNext)
+        assertFalse(meta.hasNext)
+        assertTrue(meta.hasPrev)
     }
 
     @Test
-    fun `parseBrowsePagination supports blank form action and unknown total`() {
+    fun `parseBrowsePagination supports blank form action`() {
         val html = """
             <html><body>
               <div class="aligncenter">
@@ -72,7 +72,6 @@ class FaGalleryPaginationParserTest {
             currentPage = 2,
             rawItemCount = 72
         )
-        assertNull(meta.totalPages)
         assertTrue(meta.hasNext)
         assertTrue(meta.hasPrev)
         assertEquals("https://www.furaffinity.net/browse/", meta.nextUrl)
@@ -91,7 +90,6 @@ class FaGalleryPaginationParserTest {
             currentPage = 2,
             rawItemCount = 72
         )
-        assertNull(meta.totalPages)
         assertTrue(meta.hasNext)
         assertTrue(meta.hasPrev)
         assertEquals("https://www.furaffinity.net/msg/submissions/new~12345678@72/", meta.nextUrl)
@@ -112,7 +110,6 @@ class FaGalleryPaginationParserTest {
             currentPage = 2,
             rawItemCount = 72
         )
-        assertNull(galleryMeta.totalPages)
         assertTrue(galleryMeta.hasNext)
         assertTrue(galleryMeta.hasPrev)
         assertEquals("https://www.furaffinity.net/gallery/artist/3/", galleryMeta.nextUrl)
@@ -128,7 +125,6 @@ class FaGalleryPaginationParserTest {
             currentPage = 4,
             rawItemCount = 19
         )
-        assertEquals(4, favEndMeta.totalPages)
         assertFalse(favEndMeta.hasNext)
         assertTrue(favEndMeta.hasPrev)
         assertNull(favEndMeta.nextUrl)

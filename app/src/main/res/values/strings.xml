@@ -724,14 +724,10 @@
     <string name="playlist_now_playing_from">From %1$s</string>
 
     <!-- Gallery pagination & thumbnail preload overlay -->
-    <!-- %1$d = current page, %2$d = total pages -->
-    <string name="gallery_pager_position">Page %1$d / %2$d</string>
-    <!-- %1$d = current page (total unknown) -->
-    <string name="gallery_pager_position_unknown">Page %1$d / ?</string>
-    <!-- %1$d = current page, %2$d = total pages, %3$d = cached works count -->
-    <string name="gallery_pager_collapsed_known">%1$d/%2$d · %3$d cached</string>
+    <!-- %1$d = current page -->
+    <string name="gallery_pager_position">Page %1$d</string>
     <!-- %1$d = current page, %2$d = cached works count -->
-    <string name="gallery_pager_collapsed_unknown">%1$d/? · %2$d cached</string>
+    <string name="gallery_pager_collapsed_unknown">P.%1$d · %2$d cached</string>
     <!-- %1$d = deduplicated cached thumbnail count -->
     <string name="gallery_pager_cached_count">Cached %1$d works</string>
     <!-- %1$s = compact cached page range, e.g. 1-4 -->
@@ -740,8 +736,6 @@
     <string name="gallery_pager_jump_go">Go</string>
     <string name="gallery_pager_prev">Prev</string>
     <string name="gallery_pager_next">Next</string>
-    <!-- %1$d = current page, %2$d = total pages -->
-    <string name="gallery_pager_page_badge">Page %1$d / %2$d</string>
     <!-- %1$d = current page -->
     <string name="gallery_pager_page_badge_unknown">Page %1$d</string>
     <string name="gallery_pager_jump_unsupported">Cursor list: page jump unavailable</string>

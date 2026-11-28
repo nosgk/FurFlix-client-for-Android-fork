@@ -18,7 +18,6 @@ object FaGalleryPaginationParser {
     private const val FA_BASE = "https://www.furaffinity.net"
 
     data class ParsedPaginationMeta(
-        val totalPages: Int? = null,
         val hasNext: Boolean = false,
         val hasPrev: Boolean = false,
         val nextUrl: String? = null,
@@ -35,31 +34,11 @@ object FaGalleryPaginationParser {
         val pageButtons = doc.select("button[name=page]")
         val nextBtn = pageButtons.firstOrNull { it.text().contains("Next", ignoreCase = true) }
         val prevBtn = pageButtons.firstOrNull { it.text().contains("Prev", ignoreCase = true) }
-        val lastBtnPage = pageButtons.firstOrNull {
-            it.text().contains("Last", ignoreCase = true)
-        }?.attr("value")?.trim()?.toIntOrNull()
-
-        val maxSelectPage = doc.select("select[name=page] option")
-            .mapNotNull { opt ->
-                opt.attr("value").trim().toIntOrNull()
-                    ?: Regex("\\d+").find(opt.text())?.value?.toIntOrNull()
-            }
-            .maxOrNull()
 
         val hasNext = nextBtn != null && !nextBtn.hasAttr("disabled")
         val hasPrev = (prevBtn != null && !prevBtn.hasAttr("disabled")) || currentPage > 1
 
-        val domTotal = listOfNotNull(lastBtnPage, maxSelectPage).maxOrNull()
-        val statsTotal = GalleryPaginationLogic.computeCappedTotalPages(stats?.totalResults, perPage)
-        val totalPages = when {
-            domTotal != null && domTotal >= 1 -> domTotal
-            statsTotal != null -> statsTotal
-            !hasNext && (currentPage == 1 || rawItemCount > 0) -> currentPage
-            else -> null
-        }
-
         return ParsedPaginationMeta(
-            totalPages = totalPages,
             hasNext = hasNext,
             hasPrev = hasPrev
         )
@@ -75,9 +54,7 @@ object FaGalleryPaginationParser {
         val prevUrl = findFormOrAnchorTarget(doc, "/browse/", listOf("Back", "Prev"), allowBlankAction = true)
         val hasNext = nextUrl != null
         val hasPrev = prevUrl != null || currentPage > 1
-        val totalPages = if (!hasNext && (currentPage == 1 || rawItemCount > 0)) currentPage else null
         return ParsedPaginationMeta(
-            totalPages = totalPages,
             hasNext = hasNext,
             hasPrev = hasPrev,
             nextUrl = nextUrl,
@@ -103,9 +80,7 @@ object FaGalleryPaginationParser {
         val prevUrl = prevA?.attr("href")?.takeIf { it.isNotBlank() }?.let(::absoluteFaUrl)
         val hasNext = nextUrl != null
         val hasPrev = prevUrl != null || currentPage > 1
-        val totalPages = if (!hasNext && (currentPage == 1 || rawItemCount > 0)) currentPage else null
         return ParsedPaginationMeta(
-            totalPages = totalPages,
             hasNext = hasNext,
             hasPrev = hasPrev,
             nextUrl = nextUrl,
@@ -123,9 +98,7 @@ object FaGalleryPaginationParser {
         val prevUrl = findFormOrAnchorTarget(doc, pathPrefix, listOf("Prev", "Back"))
         val hasNext = nextUrl != null
         val hasPrev = prevUrl != null || currentPage > 1
-        val totalPages = if (!hasNext && (currentPage == 1 || rawItemCount > 0)) currentPage else null
         return ParsedPaginationMeta(
-            totalPages = totalPages,
             hasNext = hasNext,
             hasPrev = hasPrev,
             nextUrl = nextUrl,

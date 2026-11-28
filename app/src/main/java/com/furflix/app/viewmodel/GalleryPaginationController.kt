@@ -92,12 +92,6 @@ class GalleryPaginationController(
         warmingSpec = spec
     }
 
-    fun hintTotalPages(totalPages: Int?) {
-        val ctxKey = currentContextKey
-        if (ctxKey.isEmpty() || totalPages == null || totalPages < 1) return
-        cache.updateKnownTotalPages(ctxKey, totalPages)
-    }
-
     fun configureContext(
         contextKey: String,
         mode: GalleryPaginationMode,
@@ -134,7 +128,6 @@ class GalleryPaginationController(
                 page = 1,
                 submissions = snapshot.items,
                 rawCount = snapshot.items.size,
-                totalPages = if (!snapshot.hasNext) 1 else null,
                 hasNext = snapshot.hasNext,
                 hasPrev = false,
                 nextUrl = snapshot.nextUrl
@@ -162,8 +155,7 @@ class GalleryPaginationController(
         pageJob?.cancel()
         preloadError = null
 
-        val knownTotal = cache.getKnownTotalPages(ctxKey)
-        val targetPage = GalleryPaginationLogic.clampJumpPage(page, knownTotal)
+        val targetPage = GalleryPaginationLogic.clampJumpPage(page)
 
         if (!forceNetwork) {
             val cached = cache.getPage(ctxKey, targetPage)
@@ -247,7 +239,6 @@ class GalleryPaginationController(
     fun nextPage() {
         val st = _state.value
         if (st.isPageLoading) return
-        if (st.totalPages != null && st.currentPage >= st.totalPages) return
         if (!st.hasNext && cache.getPage(currentContextKey, st.currentPage + 1) == null) return
         loadPage(st.currentPage + 1, forceNetwork = false, preserveCurrentOnEmptyJump = true)
     }
@@ -259,8 +250,7 @@ class GalleryPaginationController(
     }
 
     fun jumpToPage(requestedPage: Int) {
-        val st = _state.value
-        val target = GalleryPaginationLogic.clampJumpPage(requestedPage, st.totalPages)
+        val target = GalleryPaginationLogic.clampJumpPage(requestedPage)
         loadPage(target, forceNetwork = false, preserveCurrentOnEmptyJump = true)
     }
 
@@ -287,12 +277,10 @@ class GalleryPaginationController(
 
         val clampedCount = GalleryPaginationLogic.clampPreloadPageCount(requestedCount)
         val cachedSet = cache.getCachedPageNumbersSet(ctxKey)
-        val knownTotal = cache.getKnownTotalPages(ctxKey)
         val targetPages = GalleryPaginationLogic.computeNextPreloadPages(
             currentPage = activePage,
             count = clampedCount,
-            cachedPages = cachedSet,
-            totalPages = knownTotal
+            cachedPages = cachedSet
         )
 
         if (targetPages.isEmpty()) {
@@ -490,7 +478,6 @@ class GalleryPaginationController(
                 page = fetched.page,
                 submissions = fetched.submissions,
                 rawCount = fetched.rawCount,
-                totalPages = fetched.totalPages,
                 hasNext = fetched.hasNext,
                 hasPrev = fetched.hasPrev,
                 nextUrl = fetched.nextUrl,
@@ -528,19 +515,13 @@ class GalleryPaginationController(
         val currentEntry = if (ctxKey.isNotEmpty()) cache.getPage(ctxKey, activePage) else null
         val cachedPages = if (ctxKey.isNotEmpty()) cache.getCachedPageNumbers(ctxKey) else emptyList()
         val cachedCount = if (ctxKey.isNotEmpty()) cache.getCachedWorksCount(ctxKey) else 0
-        val totalPages = if (ctxKey.isNotEmpty()) cache.getKnownTotalPages(ctxKey) else null
-        val hasNext = when {
-            currentEntry != null -> currentEntry.hasNext
-            totalPages != null -> activePage < totalPages
-            else -> false
-        }
+        val hasNext = currentEntry?.hasNext ?: false
         val hasPrev = activePage > 1
 
         _state.value = GalleryPaginationState(
             contextKey = ctxKey,
             paginationMode = currentMode,
             currentPage = activePage,
-            totalPages = totalPages,
             hasNext = hasNext,
             hasPrev = hasPrev,
             isPageLoading = isPageLoading,
@@ -563,7 +544,6 @@ class GalleryPaginationController(
         page = page,
         submissions = submissions,
         rawCount = rawCount,
-        totalPages = totalPages,
         hasNext = hasNext,
         hasPrev = hasPrev,
         nextUrl = nextUrl,

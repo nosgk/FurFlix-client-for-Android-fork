@@ -31,7 +31,6 @@ class GalleryPageStore(
 ) {
     private class ContextBucket {
         val pages = TreeMap<Int, CachedGalleryPage>()
-        var knownTotalPages: Int? = null
         var activePage: Int = 1
     }
 
@@ -78,23 +77,6 @@ class GalleryPageStore(
             ?.value
     }
 
-    fun getKnownTotalPages(contextKey: String): Int? = synchronized(lock) {
-        buckets[contextKey]?.knownTotalPages
-    }
-
-    fun updateKnownTotalPages(contextKey: String, totalPages: Int?) {
-        if (contextKey.isEmpty() || totalPages == null || totalPages < 1) return
-        var changed = false
-        synchronized(lock) {
-            val bucket = touchLocked(contextKey)
-            if (bucket.knownTotalPages == null) {
-                bucket.knownTotalPages = totalPages
-                changed = true
-            }
-        }
-        if (changed) bumpRevision()
-    }
-
     fun getCachedPageNumbers(contextKey: String): List<Int> = synchronized(lock) {
         val bucket = buckets[contextKey] ?: return@synchronized emptyList()
         bucket.pages.values
@@ -137,7 +119,6 @@ class GalleryPageStore(
                 page = payload.page,
                 submissions = payload.submissions,
                 rawCount = payload.rawCount,
-                totalPages = payload.totalPages,
                 hasNext = payload.hasNext,
                 hasPrev = payload.hasPrev,
                 nextUrl = payload.nextUrl ?: prev?.nextUrl,
@@ -147,7 +128,6 @@ class GalleryPageStore(
                 warmedThumbIds = prev?.warmedThumbIds.orEmpty(),
                 preheatCompleted = prev?.preheatCompleted ?: false
             )
-            updateKnownTotalPagesLocked(bucket, payload)
             evictExcessPagesLocked(bucket)
         }
         bumpRevision()
@@ -161,7 +141,6 @@ class GalleryPageStore(
                 page = payload.page,
                 submissions = payload.submissions,
                 rawCount = payload.rawCount,
-                totalPages = payload.totalPages,
                 hasNext = payload.hasNext,
                 hasPrev = payload.hasPrev,
                 nextUrl = payload.nextUrl ?: prev?.nextUrl,
@@ -171,7 +150,6 @@ class GalleryPageStore(
                 warmedThumbIds = prev?.warmedThumbIds.orEmpty(),
                 preheatCompleted = prev?.preheatCompleted ?: false
             )
-            updateKnownTotalPagesLocked(bucket, payload)
             evictExcessPagesLocked(bucket)
         }
         bumpRevision()
@@ -221,7 +199,6 @@ class GalleryPageStore(
         val page: Int,
         val submissions: List<Submission> = emptyList(),
         val rawCount: Int = 0,
-        val totalPages: Int? = null,
         val hasNext: Boolean = false,
         val hasPrev: Boolean = false,
         val nextUrl: String? = null,
@@ -233,7 +210,6 @@ class GalleryPageStore(
 
     @Serializable
     internal data class DiskBucketEntry(
-        val knownTotalPages: Int? = null,
         val pages: List<DiskPageEntry> = emptyList()
     )
 
@@ -250,7 +226,6 @@ class GalleryPageStore(
                             page = p.page,
                             submissions = p.submissions,
                             rawCount = p.rawCount,
-                            totalPages = p.totalPages,
                             hasNext = p.hasNext,
                             hasPrev = p.hasPrev,
                             nextUrl = p.nextUrl,
@@ -262,7 +237,6 @@ class GalleryPageStore(
                     }
                 if (pages.isNotEmpty()) {
                     result[ctxKey] = DiskBucketEntry(
-                        knownTotalPages = bucket.knownTotalPages,
                         pages = pages
                     )
                 }
@@ -278,15 +252,11 @@ class GalleryPageStore(
                 val existing = buckets[ctxKey]
                 if (existing != null && existing.pages.isNotEmpty()) continue
                 val bucket = touchLocked(ctxKey)
-                if (diskBucket.knownTotalPages != null && bucket.knownTotalPages == null) {
-                    bucket.knownTotalPages = diskBucket.knownTotalPages
-                }
                 for (dp in diskBucket.pages) {
                     bucket.pages[dp.page] = CachedGalleryPage(
                         page = dp.page,
                         submissions = dp.submissions,
                         rawCount = dp.rawCount,
-                        totalPages = dp.totalPages,
                         hasNext = dp.hasNext,
                         hasPrev = dp.hasPrev,
                         nextUrl = dp.nextUrl,
@@ -300,15 +270,6 @@ class GalleryPageStore(
             }
         }
         if (restoredAny) bumpRevision()
-    }
-
-    private fun updateKnownTotalPagesLocked(bucket: ContextBucket, payload: GalleryPagePayload) {
-        val incomingTotal = payload.totalPages
-        if (incomingTotal != null && incomingTotal >= 1) {
-            bucket.knownTotalPages = incomingTotal
-        } else if (!payload.hasNext && (payload.page == 1 || payload.rawCount > 0)) {
-            bucket.knownTotalPages = payload.page
-        }
     }
 
     companion object {

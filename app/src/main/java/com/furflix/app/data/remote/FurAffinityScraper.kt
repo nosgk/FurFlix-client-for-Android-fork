@@ -355,7 +355,6 @@ object FurAffinityScraper {
                 page = page.coerceAtLeast(1),
                 submissions = items,
                 rawCount = items.size,
-                totalPages = meta.totalPages,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,
@@ -395,7 +394,6 @@ object FurAffinityScraper {
                 page = effectivePage,
                 submissions = items,
                 rawCount = items.size,
-                totalPages = meta.totalPages,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,
@@ -478,7 +476,6 @@ object FurAffinityScraper {
             page = effectivePage,
             submissions = items,
             rawCount = items.size,
-            totalPages = meta.totalPages,
             hasNext = meta.hasNext,
             hasPrev = meta.hasPrev,
             searchStats = stats
@@ -592,10 +589,6 @@ object FurAffinityScraper {
 
             val items = parseSearchResults(doc)
             val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
-            val estimatedTotal = meta.totalPages ?: com.furflix.app.data.model.GalleryPaginationLogic.computePageCount(
-                folder.count.takeIf { it > 0 },
-                com.furflix.app.data.SEARCH_PAGE_SIZE
-            )
             val key = "$username:${folder.id}"
             if (meta.nextUrl != null) {
                 folderNextUrls[key] = meta.nextUrl
@@ -606,7 +599,6 @@ object FurAffinityScraper {
                 page = effectivePage,
                 submissions = items,
                 rawCount = items.size,
-                totalPages = estimatedTotal,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,
@@ -657,7 +649,6 @@ object FurAffinityScraper {
                 page = effectivePage,
                 submissions = items,
                 rawCount = items.size,
-                totalPages = meta.totalPages,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,
@@ -721,7 +712,6 @@ object FurAffinityScraper {
                 page = effectivePage,
                 submissions = items,
                 rawCount = items.size,
-                totalPages = meta.totalPages,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,
@@ -968,7 +958,6 @@ object FurAffinityScraper {
                 page = effectivePage,
                 submissions = results,
                 rawCount = results.size,
-                totalPages = meta.totalPages,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,

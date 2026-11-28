@@ -25,7 +25,6 @@ class GalleryPageStoreTest {
             GalleryPagePayload(
                 page = 1,
                 submissions = listOf(sub("101"), sub("102"), sub("103")),
-                totalPages = 5,
                 hasNext = true,
                 hasPrev = false
             )
@@ -39,7 +38,6 @@ class GalleryPageStoreTest {
             GalleryPagePayload(
                 page = 2,
                 submissions = listOf(sub("103"), sub("104"), sub("105")),
-                totalPages = 5,
                 hasNext = true,
                 hasPrev = true
             )
@@ -90,7 +88,7 @@ class GalleryPageStoreTest {
     }
 
     @Test
-    fun `updateKnownTotalPages and highestCachedPageBefore support cursor jump and disk snapshot`() {
+    fun `highestCachedPageBefore supports cursor jump and disk snapshot`() {
         val store = GalleryPageStore()
         val ctx = "user:exter512|favorites|nsfw=true"
 
@@ -98,15 +96,12 @@ class GalleryPageStoreTest {
         store.putPreloadedPage(ctx, GalleryPagePayload(page = 2, submissions = listOf(sub("2")), hasNext = true, nextUrl = "https://www.furaffinity.net/favorites/exter512/90/next"))
         store.markThumbWarmed(ctx, 2, "2")
         store.markPagePreheatCompleted(ctx, 2)
-        store.updateKnownTotalPages(ctx, 203)
 
-        assertEquals(203, store.getKnownTotalPages(ctx))
         assertEquals(2, store.getHighestCachedPageBefore(ctx, 5)?.page)
 
         val snap = store.snapshotForDisk()
         val restored = GalleryPageStore()
         restored.restoreFromDiskSnapshot(snap)
-        assertEquals(203, restored.getKnownTotalPages(ctx))
         assertEquals(2, restored.getCachedWorksCount(ctx))
         assertEquals(listOf(1, 2), restored.getCachedPageNumbers(ctx))
     }

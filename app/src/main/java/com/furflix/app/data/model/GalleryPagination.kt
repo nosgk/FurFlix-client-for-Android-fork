@@ -19,7 +19,6 @@ data class GalleryPagePayload(
     val page: Int,
     val submissions: List<Submission>,
     val rawCount: Int = submissions.size,
-    val totalPages: Int? = null,
     val hasNext: Boolean = false,
     val hasPrev: Boolean = page > 1,
     val nextUrl: String? = null,
@@ -34,7 +33,6 @@ data class CachedGalleryPage(
     val page: Int,
     val submissions: List<Submission>,
     val rawCount: Int,
-    val totalPages: Int? = null,
     val hasNext: Boolean = false,
     val hasPrev: Boolean = page > 1,
     val nextUrl: String? = null,
@@ -53,7 +51,6 @@ data class GalleryPaginationState(
     val contextKey: String = "",
     val paginationMode: GalleryPaginationMode = GalleryPaginationMode.PAGE_NUMBERED,
     val currentPage: Int = 1,
-    val totalPages: Int? = null,
     val hasNext: Boolean = false,
     val hasPrev: Boolean = false,
     val isPageLoading: Boolean = false,
@@ -80,72 +77,38 @@ object GalleryPaginationLogic {
     const val MIN_PRELOAD_PAGES = 1
     const val MAX_PRELOAD_PAGES = 20
 
-    /** FA /search/ 实测服务端最大匹配数上限（offset + perpage <= 5000）。 */
-    const val FA_SEARCH_MAX_MATCHES = 5_000L
-
     fun clampPreloadPageCount(count: Int): Int =
         count.coerceIn(MIN_PRELOAD_PAGES, MAX_PRELOAD_PAGES)
 
     /**
-     * 跳页目标校验：仅允许正整数；< 1 修正为 1；已知总页数且 > totalPages 时修正为末页。
+     * 跳页目标校验：仅允许正整数；< 1 修正为 1。
      */
-    fun clampJumpPage(requestedPage: Int?, totalPages: Int?): Int {
-        val positive = (requestedPage ?: 1).coerceAtLeast(1)
-        return if (totalPages != null && totalPages >= 1) {
-            positive.coerceAtMost(totalPages)
-        } else {
-            positive
-        }
-    }
+    fun clampJumpPage(requestedPage: Int?): Int =
+        (requestedPage ?: 1).coerceAtLeast(1)
 
     /**
      * 计算本次点击「预加载下 X 页」应抓取的目标页码列表：
-     * 从当前页起跨过连续已缓存区间，顺次选取最多 [count] 个尚未缓存的页码；
-     * 若触达已知 [totalPages] 则提前截断。
+     * 从当前页起跨过连续已缓存区间，顺次选取最多 [count] 个尚未缓存的页码。
      */
     fun computeNextPreloadPages(
         currentPage: Int,
         count: Int,
-        cachedPages: Set<Int>,
-        totalPages: Int?
+        cachedPages: Set<Int>
     ): List<Int> {
         val targetCount = count.coerceAtLeast(0)
         if (targetCount == 0) return emptyList()
         var cursor = currentPage.coerceAtLeast(1)
         while (cursor in cachedPages) {
-            if (totalPages != null && cursor >= totalPages) return emptyList()
             cursor++
         }
         val result = ArrayList<Int>(targetCount)
         while (result.size < targetCount) {
-            if (totalPages != null && cursor > totalPages) break
             if (cursor !in cachedPages) {
                 result.add(cursor)
             }
-            if (totalPages != null && cursor >= totalPages) break
             cursor++
         }
         return result
-    }
-
-    /**
-     * 根据服务端命中的总结果数与 perpage 推算总页数（Search 遵守 5000 上限）。
-     */
-    fun computeCappedTotalPages(
-        totalResults: Long?,
-        perPage: Int,
-        maxMatches: Long = FA_SEARCH_MAX_MATCHES
-    ): Int? {
-        if (totalResults == null || totalResults < 0L || perPage <= 0) return null
-        if (totalResults == 0L) return 1
-        val effectiveTotal = minOf(totalResults, maxMatches)
-        return ((effectiveTotal + perPage - 1L) / perPage).toInt().coerceAtLeast(1)
-    }
-
-    /** 根据作品总数与单页条目数计算已知总页数（用户画廊/文件夹/收藏夹均按 72 条/页）。 */
-    fun computePageCount(totalSubmissions: Int?, perPage: Int = 72): Int? {
-        if (totalSubmissions == null || totalSubmissions <= 0 || perPage <= 0) return null
-        return ((totalSubmissions + perPage - 1) / perPage).coerceAtLeast(1)
     }
 
     /**
