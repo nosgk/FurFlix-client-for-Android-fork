@@ -130,7 +130,7 @@ class FaLinksTest {
     fun `browse filters round trip via toFaBrowseUrl`() {
         val filters = SearchFilters(
             perpage = 48,
-            category = 1,
+            category = 2,
             genders = listOf("male"),
             ratingGeneral = true,
             ratingMature = true,
@@ -140,7 +140,7 @@ class FaLinksTest {
         val link = parseFaLink(url) as? FaLink.Browse ?: error("expected Browse for: $url")
         assertEquals(3, link.page)
         assertEquals(48, link.filters.perpage)
-        assertEquals(1, link.filters.category)
+        assertEquals(2, link.filters.category)
         assertEquals(listOf("male"), link.filters.genders)
         assertTrue(link.filters.ratingGeneral && link.filters.ratingMature && !link.filters.ratingAdult)
     }

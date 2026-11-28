@@ -51,8 +51,8 @@ class GalleryPaginationUrlPreservationTest {
         val filters = SearchFilters(
             category = 4,
             artType = 2,
-            species = 10,
-            genders = listOf("2"),
+            species = 6075,
+            genders = listOf("male"),
             ratingGeneral = true,
             ratingMature = false,
             ratingAdult = true
@@ -61,8 +61,8 @@ class GalleryPaginationUrlPreservationTest {
         val browseMap = filters.toBrowseQueryMap()
         assertEquals("4", browseMap["cat"])
         assertEquals("2", browseMap["atype"])
-        assertEquals("10", browseMap["species"])
-        assertEquals("2", browseMap["gender"])
+        assertEquals("6075", browseMap["species"])
+        assertEquals("male", browseMap["gender"])
         assertEquals("1", browseMap["rating_general"])
         assertEquals("0", browseMap["rating_mature"])
         assertEquals("1", browseMap["rating_adult"])

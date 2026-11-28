@@ -142,10 +142,9 @@ class CloudflareChallengeTest {
 
     @Test
     fun `localized interstitial title is CHALLENGE`() {
-        val cnInterstitial = """
-            <html><head><title>\u8bf7\u7a0d\u5019...</title></head>
-            <body><p>${"x".repeat(250)}</p></body></html>
-        """.trimIndent()
+        val cnInterstitial =
+            "<html><head><title>\u8bf7\u7a0d\u5019...</title></head>" +
+                "<body><p>${"x".repeat(250)}</p></body></html>"
         assertEquals(CloudflareVerdict.CHALLENGE, classifyCloudflare(403, cnInterstitial))
     }
 
