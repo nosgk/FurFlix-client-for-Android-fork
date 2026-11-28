@@ -167,6 +167,7 @@ class CloudflareChallengeTest {
             CloudflareGate.resolve()
             assertTrue(first.await())
             assertTrue(second.await())
+            assertEquals(1, CloudflareGate.clearanceEpoch.value)
         } finally {
             CloudflareGate.resetForTest()
         }

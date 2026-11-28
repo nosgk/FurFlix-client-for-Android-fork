@@ -10,6 +10,14 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,11 +27,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.remote.CloudflareGate
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.SubtleGray
+import kotlinx.coroutines.delay
 
 /**
  * 圆形头像(D-003 公共件):远程图片 + 加载中/失败/无图时的图标占位,两态共用同一圆形容器。
@@ -48,6 +59,15 @@ fun UserAvatar(
         Modifier
     }
     val innerSize = (size - 2.dp).coerceAtLeast(16.dp)
+    val clearanceEpoch by CloudflareGate.clearanceEpoch.collectAsState()
+    var transientRetry by remember(url, clearanceEpoch) { mutableIntStateOf(0) }
+    var scheduleTransientRetry by remember(url, clearanceEpoch) { mutableStateOf(false) }
+    LaunchedEffect(scheduleTransientRetry) {
+        if (scheduleTransientRetry && transientRetry == 0) {
+            delay(900L)
+            transientRetry = 1
+        }
+    }
 
     Box(
         modifier = modifier
@@ -56,29 +76,47 @@ fun UserAvatar(
         contentAlignment = Alignment.Center
     ) {
         if (url.isNotEmpty()) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(url)
-                    .crossfade(200)
-                    .build(),
-                imageLoader = ImageLoaderFactory.getInstance(context),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                loading = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
-                error = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
-                onError = { errorState ->
-                    val errDesc = describeError(errorState.result.throwable)
-                    if (errDesc.contains("404")) {
-                        AppLog.debug("UserAvatar", "No custom avatar on CDN (404)")
-                    } else {
-                        AppLog.warning("UserAvatar", "Avatar load failed ($errDesc)")
-                    }
-                },
-                modifier = Modifier
-                    .size(innerSize)
-                    .clip(CircleShape)
-                    .background(DarkSurfaceVariant)
-            )
+            key(url, clearanceEpoch, transientRetry) {
+                val bypassCache = clearanceEpoch > 0 || transientRetry > 0
+                val cacheKey = "avatar:${url.substringBefore('#')}"
+                val request = remember(url, clearanceEpoch, transientRetry) {
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .memoryCacheKey(cacheKey)
+                        .diskCacheKey(cacheKey)
+                        .apply {
+                            if (bypassCache) {
+                                memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                                diskCachePolicy(CachePolicy.WRITE_ONLY)
+                            }
+                        }
+                        .crossfade(200)
+                        .build()
+                }
+                SubcomposeAsyncImage(
+                    model = request,
+                    imageLoader = ImageLoaderFactory.getInstance(context),
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    loading = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
+                    error = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
+                    onError = { errorState ->
+                        val errDesc = describeError(errorState.result.throwable)
+                        if (errDesc.contains("404")) {
+                            AppLog.debug("UserAvatar", "No custom avatar on CDN (404)")
+                        } else {
+                            AppLog.warning("UserAvatar", "Avatar load failed ($errDesc)")
+                            if (transientRetry == 0 && !errDesc.contains("401") && !errDesc.contains("410")) {
+                                scheduleTransientRetry = true
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .size(innerSize)
+                        .clip(CircleShape)
+                        .background(DarkSurfaceVariant)
+                )
+            }
         } else {
             AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder)
         }

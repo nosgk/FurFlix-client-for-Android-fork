@@ -90,12 +90,14 @@ object DownloadManager {
 
     private fun buildDownloadRequest(workUrl: String): Request {
         val ext = workUrl.substringBefore('?').substringAfterLast('.', "").lowercase()
+        val host = runCatching { java.net.URI(workUrl).host.orEmpty() }.getOrDefault("")
+        val sameSite = com.furflix.app.data.remote.FaMediaClient.isSameSiteFaHost(host)
         val requestBuilder = Request.Builder().url(workUrl)
             .header("User-Agent", com.furflix.app.data.remote.UserAgent.current())
             .header("Referer", REFERER)
         when {
-            ext in AUDIO_EXTS -> com.furflix.app.data.remote.FurHeaders.applyMediaHints(requestBuilder)
-            ext in IMAGE_EXTS -> com.furflix.app.data.remote.FurHeaders.applyImageHints(requestBuilder)
+            ext in AUDIO_EXTS -> com.furflix.app.data.remote.FurHeaders.applyMediaHints(requestBuilder, sameSite)
+            ext in IMAGE_EXTS -> com.furflix.app.data.remote.FurHeaders.applyImageHints(requestBuilder, sameSite)
             else -> requestBuilder.header("Accept", "*/*")
         }
         // K-002:d.furaffinity.net 的原件直链对无会话请求返回 403。
@@ -113,7 +115,7 @@ object DownloadManager {
         if (mitigated.equals("challenge", ignoreCase = true)) return true
         if (response.code !in listOf(403, 503)) return false
         val ct = response.header("Content-Type").orEmpty()
-        if (!ct.contains("text/html", ignoreCase = true)) return false
+        if (ct.startsWith("image/", ignoreCase = true)) return false
         val snippet = runCatching { response.peekBody(16_384).string() }.getOrDefault("")
         return com.furflix.app.data.remote.isCloudflareChallenge(response.code, snippet, mitigated)
     }

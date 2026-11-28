@@ -54,12 +54,13 @@ object ImageLoaderFactory {
     }
 
     private fun buildFaImageRequest(original: Request): Request {
+        val host = original.url.host
         val builder = original.newBuilder()
             .header("User-Agent", UserAgent.current())
             .header("Referer", "https://www.furaffinity.net/")
-        // 图片端 Fetch Metadata 拟真：跨站 CDN 请求的 sec-fetch-*/client hints
-        // 与 UA 同源自洽，压低 CF 对图片链路的 bot 评分
-        FurHeaders.applyImageHints(builder)
+        // 图片端 Fetch Metadata 拟真：*.furaffinity.net 为 same-site，其余域为 cross-site，
+        // 与 UA 同源自洽，避免矛盾的 Fetch Metadata 触发 Cloudflare/CDN 拦截
+        FurHeaders.applyImageHints(builder, sameSite = FaMediaClient.isSameSiteFaHost(host))
         val cookiesStr = runCatching { FurAffinityScraper.getCookiesString() }.getOrDefault("")
         if (cookiesStr.isNotEmpty()) {
             builder.header("Cookie", cookiesStr)
@@ -72,7 +73,7 @@ object ImageLoaderFactory {
         if (mitigated.equals("challenge", ignoreCase = true)) return true
         if (response.code !in listOf(403, 503)) return false
         val contentType = response.header("Content-Type").orEmpty()
-        if (!contentType.contains("text/html", ignoreCase = true)) return false
+        if (contentType.startsWith("image/", ignoreCase = true)) return false
         val snippet = runCatching { response.peekBody(16_384).string() }.getOrDefault("")
         return isCloudflareChallenge(response.code, snippet, mitigated)
     }
@@ -109,7 +110,7 @@ object ImageLoaderFactory {
                     response.close()
                     val passed = runBlocking {
                         CloudflareGate.acquireAndAwait(
-                            url = "https://www.furaffinity.net/",
+                            url = original.url.toString(),
                             requestStartedAtMs = startedAt,
                             allowInteractive = false
                         )

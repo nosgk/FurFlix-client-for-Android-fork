@@ -689,6 +689,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loginWithCookies(cookies: String, webViewUsername: String = "") {
         FurAffinityScraper.setCookiesFromWebView(cookies)
+        com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(getApplication())
+        FurAffinityScraper.evictConnectionPool()
+        com.furflix.app.ui.components.ImageLoaderFactory.evictConnectionPool()
         viewModelScope.launch {
             var name = webViewUsername
             if (name.isEmpty() || name == "Logged in") {

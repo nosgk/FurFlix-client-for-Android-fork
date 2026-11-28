@@ -443,11 +443,28 @@ object FurAffinityScraper {
     suspend fun fetchSiteBannerUrl(): String? = withContext(Dispatchers.IO) {
         try {
             val doc = fetchDocument("$FA_BASE/")
-            val src = doc.selectFirst("site-banner img")?.attr("src")
-                ?: doc.selectFirst("img[usemap*=banner-map]")?.attr("src")
-            src?.takeIf { it.isNotBlank() }?.let { if (it.startsWith("//")) "https:$it" else it }
+            val el = doc.select("site-banner picture img, site-banner img, img[usemap*=banner-map]")
+                .firstOrNull { candidate ->
+                    val raw = candidate.attr("src").trim()
+                    !raw.contains("/themes/", ignoreCase = true)
+                }
+            val src = el?.let { img ->
+                img.attr("src").trim().ifEmpty { img.attr("data-src").trim() }.ifEmpty {
+                    img.parent()?.selectFirst("source[srcset]")?.attr("srcset")
+                        ?.substringBefore(" ")?.substringBefore(",")?.trim().orEmpty()
+                }
+            }
+            src?.takeIf { it.isNotBlank() }?.let {
+                when {
+                    it.startsWith("http", ignoreCase = true) -> it
+                    it.startsWith("//") -> "https:$it"
+                    else -> "$FA_BASE/${it.trimStart('/')}"
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e("FurScraper", "fetchSiteBannerUrl error: ${e.message}")
+            AppLog.warning("FurScraper", "fetchSiteBannerUrl error: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -538,18 +555,20 @@ object FurAffinityScraper {
         try {
             withCfGuard(url) {
                 withContext(Dispatchers.IO) {
+                    val urlHost = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
                     val reqBuilder = Request.Builder()
                         .url(url)
                         .header("User-Agent", USER_AGENT)
                         .header("Referer", "$FA_BASE/")
-                    FurHeaders.applyMediaHints(reqBuilder)
+                    FurHeaders.applyMediaHints(reqBuilder, sameSite = FaMediaClient.isSameSiteFaHost(urlHost))
                     val cookies = getCookiesString()
                     if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
                     httpClient.newCall(reqBuilder.build()).execute().use { response ->
                         val mitigated = response.header("Cf-Mitigated")
+                        val contentType = response.header("Content-Type").orEmpty()
                         if (mitigated.equals("challenge", ignoreCase = true) ||
                             (response.code in listOf(403, 503) &&
-                                response.header("Content-Type")?.contains("text/html", true) == true &&
+                                !contentType.startsWith("image/", ignoreCase = true) &&
                                 isCloudflareChallenge(response.code, response.peekBody(16_384).string(), mitigated))
                         ) {
                             throw CloudflareChallengeException("$FA_BASE/")
@@ -1513,29 +1532,65 @@ object FurAffinityScraper {
         val isWatching = watchUrlAttr.startsWith("/unwatch/")
 
         // 真实头像从 <userpage-nav-avatar img> 读取（带时间戳防缓存且遵循实际扩展名）；
-        // 日期占位(//a.furaffinity.net/YYYYMMDD/<user>.gif，实测 404)视作无自定义头像返回空串。
-        val rawAvatar = doc.selectFirst(
-            "userpage-nav-avatar img, img.user-nav-avatar, .userpage-avatars img, img.avatar"
-        )?.attr("src")
+        // 兼容 src/data-src 与旧版头像容器；日期占位(//a.furaffinity.net/YYYYMMDD/<user>.gif，404)返回空串走图标占位。
+        val avatarEl = doc.selectFirst(
+            "userpage-nav-avatar img, userpage-nav-header img[src*=\"a.furaffinity.net\"], " +
+                "img.user-nav-avatar, .userpage-avatars img, img.avatar, #userpage-header img[src*=\"a.furaffinity.net\"]"
+        )
+        val rawAvatar = avatarEl?.attr("src")?.trim()?.ifEmpty { avatarEl.attr("data-src").trim() }
         val avatarUrl = resolveAvatarUrl(rawAvatar, cleanUsername)
 
-        // 用户个人页横幅：2026-11 浏览器实测位于 <site-banner><picture><img></picture></site-banner>；
-        // 排除全站每日推广横幅（含 usemap="#banner-map" 或 /media/banners/ 路径），防止无横幅用户误显示站点广告图。
-        val bannerEl = doc.select("site-banner picture img, site-banner img, #header a img, img.sitebanner")
-            .firstOrNull { el ->
-                val raw = el.attr("src").trim()
+        fun normalizeBannerSrc(raw: String): String {
+            val s = raw.trim()
+            if (s.isEmpty()) return ""
+            return when {
+                s.startsWith("http", ignoreCase = true) -> s
+                s.startsWith("//") -> "https:$s"
+                else -> "$FA_BASE/${s.trimStart('/')}"
+            }
+        }
+        fun extractBannerFromEl(el: org.jsoup.nodes.Element): String {
+            val direct = el.attr("src").trim().ifEmpty { el.attr("data-src").trim() }
+            if (direct.isNotEmpty()) return direct
+            return el.parent()?.selectFirst("source[srcset]")?.attr("srcset")
+                ?.substringBefore(" ")?.substringBefore(",")?.trim().orEmpty()
+        }
+        // 用户自定义个人页横幅（排除站点推广 map / /media/banners/ / /themes/）；
+        // 若用户未设置个人横幅，另提取 <site-banner> 非 theme 图作 fallbackBannerUrl，
+        // 避免用户主页头部只剩纯渐变（同时保持关注列表卡片只认个人横幅/最新作品）。
+        val bannerCandidates = doc.select("site-banner picture img, site-banner img, #header a img, img.sitebanner")
+        val customBannerEl = bannerCandidates.firstOrNull { el ->
+            val raw = extractBannerFromEl(el)
+            raw.isNotEmpty() &&
                 !el.hasAttr("usemap") &&
-                    !raw.contains("/media/banners/", ignoreCase = true) &&
-                    !raw.contains("/themes/", ignoreCase = true)
-            }
-        var bannerUrl = bannerEl?.let { el ->
-            el.attr("src").trim().ifEmpty {
-                el.parent()?.selectFirst("source[srcset]")?.attr("srcset")
-                    ?.substringBefore(" ")?.substringBefore(",")?.trim().orEmpty()
-            }
-        }.orEmpty()
-        if (bannerUrl.isNotEmpty() && !bannerUrl.startsWith("http", ignoreCase = true)) {
-            bannerUrl = if (bannerUrl.startsWith("//")) "https:$bannerUrl" else "$FA_BASE/${bannerUrl.trimStart('/')}"
+                !raw.contains("/media/banners/", ignoreCase = true) &&
+                !raw.contains("/themes/", ignoreCase = true)
+        }
+        var bannerUrl = customBannerEl?.let { normalizeBannerSrc(extractBannerFromEl(it)) }.orEmpty()
+        if (bannerUrl.isEmpty()) {
+            val bgRaw = doc.select("site-banner, #header, userpage-nav-header")
+                .mapNotNull { el ->
+                    val st = el.attr("style")
+                    Regex("""background-image\s*:\s*url\(['"]?([^'")]+)['"]?\)""", RegexOption.IGNORE_CASE)
+                        .find(st)?.groupValues?.get(1)?.trim()
+                }
+                .firstOrNull { raw ->
+                    raw.isNotEmpty() &&
+                        !raw.contains("/media/banners/", ignoreCase = true) &&
+                        !raw.contains("/themes/", ignoreCase = true)
+                }
+            if (!bgRaw.isNullOrEmpty()) bannerUrl = normalizeBannerSrc(bgRaw)
+        }
+        val siteFallbackEl = bannerCandidates.firstOrNull { el ->
+            val raw = extractBannerFromEl(el)
+            raw.isNotEmpty() &&
+                !el.hasAttr("usemap") &&
+                !raw.contains("/themes/", ignoreCase = true)
+        }
+        val fallbackBannerUrl = if (bannerUrl.isNotEmpty()) {
+            ""
+        } else {
+            siteFallbackEl?.let { normalizeBannerSrc(extractBannerFromEl(it)) }.orEmpty()
         }
 
         // Display name: iOS uses c-usernameBlock a.c-usernameBlock__displayName
@@ -1671,6 +1726,7 @@ object FurAffinityScraper {
             displayName = displayName,
             avatarUrl = avatarUrl,
             bannerUrl = bannerUrl,
+            fallbackBannerUrl = fallbackBannerUrl,
             isWatching = isWatching,
             watchUrl = watchUrl,
             profileText = profileText,

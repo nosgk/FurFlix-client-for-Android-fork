@@ -111,9 +111,12 @@ const val CF_PASS_CHECK_JS =
         "if(document.readyState==='loading'||location.protocol==='about:')return'CHALLENGE';" +
         "var h=(document.body?document.body.innerHTML:'');" +
         "if(t.indexOf('just a moment')>=0||t.indexOf('checking')>=0||" +
+        "t.indexOf('attention required')>=0||t.indexOf('security check')>=0||" +
         "t.indexOf('please wait')>=0||t.indexOf('un instant')>=0||" +
+        "t.indexOf('einen moment')>=0||t.indexOf('ddos-guard')>=0||" +
         "t.indexOf('\\u8bf7\\u7a0d\\u5019')>=0||" +
-        "h.indexOf('_cf_chl_opt')>=0||h.indexOf('challenge-error-title')>=0)return'CHALLENGE';" +
+        "h.indexOf('_cf_chl_opt')>=0||h.indexOf('challenge-error-title')>=0||" +
+        "h.indexOf('cf-challenge-running')>=0||h.indexOf('__cf_chl_rt_tk')>=0)return'CHALLENGE';" +
         "return'OK';})();"
 
 /**
@@ -237,6 +240,11 @@ object CloudflareGate {
     /** 当前验证相位（UI 只对 Interactive 弹对话框；Silent 阶段用户无感） */
     val phase: StateFlow<CloudflareGatePhase> = _phase.asStateFlow()
 
+    private val _clearanceEpoch = MutableStateFlow(0)
+
+    /** CF 验证每次通过自增，驱动此前失败的头像/横幅等图片自动重拉 */
+    val clearanceEpoch: StateFlow<Int> = _clearanceEpoch.asStateFlow()
+
     private var activeDeferred: CompletableDeferred<Boolean>? = null
     private var currentFlightAllowInteractive = false
 
@@ -267,6 +275,7 @@ object CloudflareGate {
             consecutiveFailures = 0
             cooldownUntilMs = 0L
             _phase.value = CloudflareGatePhase.Idle
+            _clearanceEpoch.value = 0
         }
         clockMs = { System.currentTimeMillis() }
         silentLauncher = null
@@ -417,6 +426,7 @@ object CloudflareGate {
             cooldownUntilMs = 0L
             resolutionSeq++
             _phase.value = CloudflareGatePhase.Idle
+            _clearanceEpoch.value = _clearanceEpoch.value + 1
             activeDeferred?.complete(true)
             activeDeferred = null
         }

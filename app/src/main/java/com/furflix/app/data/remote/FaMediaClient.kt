@@ -58,7 +58,7 @@ object FaMediaClient {
         val builder = original.newBuilder()
             .header("User-Agent", UserAgent.current())
             .header("Referer", "https://www.furaffinity.net/")
-        FurHeaders.applyMediaHints(builder)
+        FurHeaders.applyMediaHints(builder, sameSite = isSameSiteFaHost(original.url.host))
         val cookies = runCatching { FurAffinityScraper.getCookiesString() }.getOrDefault("")
         if (cookies.isNotEmpty()) builder.header("Cookie", cookies)
         return builder.build()
@@ -88,4 +88,7 @@ object FaMediaClient {
         val h = host.lowercase()
         return h.endsWith("furaffinity.net") || h.endsWith("facdn.net")
     }
+
+    internal fun isSameSiteFaHost(host: String): Boolean =
+        host.lowercase().endsWith("furaffinity.net")
 }

@@ -33,14 +33,14 @@ object FurHeaders {
             .header("origin", FurAffinityScraper.FA_BASE)
     }
 
-    /** 图片请求（Coil 图片端，跨站到 CDN） */
-    fun applyImageHints(builder: Request.Builder) {
+    /** 图片请求（Coil 图片端，FA 子域为 same-site，第三方外域为 cross-site） */
+    fun applyImageHints(builder: Request.Builder, sameSite: Boolean = true) {
         builder.header("sec-ch-ua", UserAgent.secChUa())
             .header("sec-ch-ua-mobile", "?1")
             .header("sec-ch-ua-platform", "\"Android\"")
             .header("sec-fetch-dest", "image")
             .header("sec-fetch-mode", "no-cors")
-            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-site", if (sameSite) "same-site" else "cross-site")
             .header(
                 "accept",
                 "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
@@ -52,13 +52,13 @@ object FurHeaders {
      * 不能复用 [applyImageHints]——对 mp3 声明图片类 accept 语义不符，
      * 可能被 CDN/CF 判为异常流量。
      */
-    fun applyMediaHints(builder: Request.Builder) {
+    fun applyMediaHints(builder: Request.Builder, sameSite: Boolean = true) {
         builder.header("sec-ch-ua", UserAgent.secChUa())
             .header("sec-ch-ua-mobile", "?1")
             .header("sec-ch-ua-platform", "\"Android\"")
             .header("sec-fetch-dest", "audio")
             .header("sec-fetch-mode", "no-cors")
-            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-site", if (sameSite) "same-site" else "cross-site")
             .header("accept", "*/*")
     }
 }

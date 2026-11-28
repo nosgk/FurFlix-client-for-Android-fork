@@ -429,19 +429,38 @@ private fun HybridLoginWebView(
 
         if (!isOnLoginPage && hasAuthCookie) {
             hasDetected = true
-            view?.evaluateJavascript(
-                """
-                (function() {
-                    var el = document.querySelector('.classic-header a[href*="/user/"], .user-nav a[href*="/user/"], a[href*="/~"]');
-                    if (el) return el.textContent.trim();
-                    var el2 = document.querySelector('a[href*="/user/"]');
-                    if (el2) return el2.textContent.trim();
-                    return '';
-                })();
-                """.trimIndent()
-            ) { result ->
-                val uname = result?.removeSurrounding("\"")?.trim() ?: ""
-                onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+            val appCtx = view?.context?.applicationContext
+            val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
+            if (view != null) {
+                view.evaluateJavascript(
+                    """
+                    (function() {
+                        var u = '';
+                        var el = document.querySelector('.classic-header a[href*="/user/"], .user-nav a[href*="/user/"], a[href*="/~"]');
+                        if (el) u = el.textContent.trim();
+                        else {
+                            var el2 = document.querySelector('a[href*="/user/"]');
+                            if (el2) u = el2.textContent.trim();
+                        }
+                        return encodeURIComponent(u) + '|' + encodeURIComponent(navigator.userAgent || '');
+                    })();
+                    """.trimIndent()
+                ) { result ->
+                    val parts = result?.removeSurrounding("\"")?.split("|", limit = 2).orEmpty()
+                    val uname = runCatching {
+                        java.net.URLDecoder.decode(parts.getOrElse(0) { "" }, "UTF-8")
+                    }.getOrDefault("").trim()
+                    val jsUa = runCatching {
+                        java.net.URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
+                    }.getOrDefault("").trim()
+                    if (appCtx != null) {
+                        com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
+                        com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
+                    }
+                    onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+                }
+            } else {
+                onDetectRef.value(allCookies, "Logged in")
             }
         }
     }
@@ -750,9 +769,27 @@ private fun FaLoginWebView(
                             val allCookies = listOf(c1, c2).filter { it.isNotEmpty() }.joinToString("; ")
                             if (allCookies.split(";").any { p -> p.trim().startsWith("a=") && p.trim().length > 3 }) {
                                 hasDetected = true
-                                view?.evaluateJavascript("(function(){var el=document.querySelector('a[href*=\"/user/\"]');return el?el.textContent.trim():'';})();") { result ->
-                                    val uname = result?.removeSurrounding("\"")?.trim() ?: ""
-                                    onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+                                val appCtx = view?.context?.applicationContext
+                                val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
+                                if (view != null) {
+                                    view.evaluateJavascript(
+                                        "(function(){var el=document.querySelector('a[href*=\"/user/\"]');var u=el?el.textContent.trim():'';return encodeURIComponent(u)+'|'+encodeURIComponent(navigator.userAgent||'');})();"
+                                    ) { result ->
+                                        val parts = result?.removeSurrounding("\"")?.split("|", limit = 2).orEmpty()
+                                        val uname = runCatching {
+                                            java.net.URLDecoder.decode(parts.getOrElse(0) { "" }, "UTF-8")
+                                        }.getOrDefault("").trim()
+                                        val jsUa = runCatching {
+                                            java.net.URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
+                                        }.getOrDefault("").trim()
+                                        if (appCtx != null) {
+                                            com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
+                                            com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
+                                        }
+                                        onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+                                    }
+                                } else {
+                                    onDetectRef.value(allCookies, "Logged in")
                                 }
                             }
                         }

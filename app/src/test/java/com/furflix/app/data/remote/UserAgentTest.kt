@@ -31,4 +31,19 @@ class UserAgentTest {
         assertTrue("品牌版本须与 UA 自洽: $hints", hints.contains("\"Chromium\";v=\"$version\""))
         assertTrue("WebView 品牌须与 UA 自洽: $hints", hints.contains("\"Android WebView\";v=\"$version\""))
     }
+
+    @Test
+    fun imageHintsUseSameSiteForFaSubdomains() {
+        assertTrue(FaMediaClient.isSameSiteFaHost("a.furaffinity.net"))
+        assertTrue(FaMediaClient.isSameSiteFaHost("d.furaffinity.net"))
+        assertFalse(FaMediaClient.isSameSiteFaHost("d.facdn.net"))
+
+        val sameSiteReq = okhttp3.Request.Builder().url("https://a.furaffinity.net/sarvak.gif")
+        FurHeaders.applyImageHints(sameSiteReq, sameSite = FaMediaClient.isSameSiteFaHost("a.furaffinity.net"))
+        assertEquals("same-site", sameSiteReq.build().header("sec-fetch-site"))
+
+        val crossSiteReq = okhttp3.Request.Builder().url("https://d.facdn.net/test.jpg")
+        FurHeaders.applyImageHints(crossSiteReq, sameSite = FaMediaClient.isSameSiteFaHost("d.facdn.net"))
+        assertEquals("cross-site", crossSiteReq.build().header("sec-fetch-site"))
+    }
 }

@@ -31,5 +31,6 @@ data class UserProfile(
     val acceptingCommissions: String = "",
     val species: String = "",
     val contactLinks: List<ContactLink> = emptyList(),
-    val folders: List<GalleryFolder> = emptyList()
+    val folders: List<GalleryFolder> = emptyList(),
+    val fallbackBannerUrl: String = ""
 )

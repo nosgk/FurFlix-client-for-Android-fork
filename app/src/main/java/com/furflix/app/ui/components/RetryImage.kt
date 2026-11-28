@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -106,9 +107,19 @@ internal fun isNonRetryableImageError(t: Throwable?): Boolean {
 fun rememberRetryImageState(url: String, maxRetries: Int = 1): RetryImageState =
     remember(url, maxRetries) { RetryImageState(url, maxRetries) }
 
-/** 失败后的自动退避重试循环；成功/重试耗尽时静默。 */
+/** 失败后的自动退避重试循环；成功/重试耗尽时静默；CF 通行证签发后自动再拉一次。 */
 @Composable
 fun RetryEffect(state: RetryImageState) {
+    val clearanceEpoch by com.furflix.app.data.remote.CloudflareGate.clearanceEpoch.collectAsState()
+    var lastClearanceEpoch by remember(state) { mutableIntStateOf(clearanceEpoch) }
+    LaunchedEffect(clearanceEpoch) {
+        if (clearanceEpoch > lastClearanceEpoch) {
+            lastClearanceEpoch = clearanceEpoch
+            if (state.lastError != null) {
+                state.retry()
+            }
+        }
+    }
     LaunchedEffect(state.lastError, state.attempt) {
         if (state.lastError == null || state.exhausted) return@LaunchedEffect
         delay(300L shl state.attempt.coerceIn(0, 2))

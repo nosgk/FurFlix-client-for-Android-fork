@@ -503,7 +503,16 @@ fun UserProfileScreen(
                             } else {
                                 null
                             }
-                            ProfileHeader(profile, bannerOverride = favThumb)
+                            val galleryThumbFallback = if (selectedTab == UserViewModel.TAB_GALLERY) {
+                                submissions.firstOrNull()?.thumbnailUrl?.takeIf { it.isNotEmpty() }
+                            } else {
+                                null
+                            }
+                            ProfileHeader(
+                                profile = profile,
+                                bannerOverride = favThumb,
+                                fallbackThumb = galleryThumbFallback
+                            )
                         } else {
                             HeaderSkeleton()
                         }
@@ -1211,10 +1220,15 @@ private fun CollectFavoritesCard(collected: Boolean, onClick: () -> Unit) {
 // -----------------------------------------------------------------------------------------
 
 @Composable
-private fun ProfileHeader(profile: UserProfile, bannerOverride: String? = null) {
+private fun ProfileHeader(
+    profile: UserProfile,
+    bannerOverride: String? = null,
+    fallbackThumb: String? = null
+) {
     val context = LocalContext.current
-    // 背景优先用调用方给的覆盖图（收藏 tab = 最新收藏作品的缩略图），否则资料页横幅。
-    val rawBanner = bannerOverride?.takeIf { it.isNotEmpty() } ?: profile.bannerUrl
+    // 背景优先级：收藏 tab 最新收藏覆盖图 > 用户自定义资料横幅 > 站点 <site-banner> > 画廊最新作品缩略图
+    val rawBanner = bannerOverride?.takeIf { it.isNotEmpty() }
+        ?: profile.bannerUrl.ifEmpty { profile.fallbackBannerUrl }.ifEmpty { fallbackThumb.orEmpty() }
     val bannerModel = remember(rawBanner) {
         if (rawBanner.isEmpty()) {
             rawBanner
@@ -1222,9 +1236,18 @@ private fun ProfileHeader(profile: UserProfile, bannerOverride: String? = null) 
             com.furflix.app.data.remote.DynamicThumbnail(rawBanner).bestThumbnailUrl(1200f, 400f)
         }
     }
+    val clearanceEpoch by com.furflix.app.data.remote.CloudflareGate.clearanceEpoch.collectAsState()
+    var transientRetry by remember(bannerModel, clearanceEpoch) { mutableIntStateOf(0) }
+    var scheduleTransientRetry by remember(bannerModel, clearanceEpoch) { mutableStateOf(false) }
+    LaunchedEffect(scheduleTransientRetry) {
+        if (scheduleTransientRetry && transientRetry == 0) {
+            kotlinx.coroutines.delay(900L)
+            transientRetry = 1
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Banner（底层始终垫主题渐变，图片加载走全局 ImageLoaderFactory 带走 FA/CF 凭证，失败有日志并降级渐变）
+            // Banner（底层始终垫主题渐变，图片加载走全局 ImageLoaderFactory 带走 FA/CF 凭证，CF 通过后自动重载）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1240,23 +1263,41 @@ private fun ProfileHeader(profile: UserProfile, bannerOverride: String? = null) 
                     )
             ) {
                 if (bannerModel.isNotEmpty()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(bannerModel)
-                            .crossfade(250)
-                            .build(),
-                        imageLoader = ImageLoaderFactory.getInstance(context),
-                        contentDescription = stringResource(R.string.cd_banner),
-                        contentScale = ContentScale.Crop,
-                        error = { /* 底层已有渐变兜底，不再留白 */ },
-                        onError = { errorState ->
-                            val msg = describeError(errorState.result.throwable)
-                            if (!msg.contains("404")) {
-                                AppLog.warning("UserBanner", "Profile banner load failed ($msg)")
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    key(bannerModel, clearanceEpoch, transientRetry) {
+                        val bypassCache = clearanceEpoch > 0 || transientRetry > 0
+                        val cacheKey = "banner:${bannerModel.substringBefore('#')}"
+                        val request = remember(bannerModel, clearanceEpoch, transientRetry) {
+                            ImageRequest.Builder(context)
+                                .data(bannerModel)
+                                .memoryCacheKey(cacheKey)
+                                .diskCacheKey(cacheKey)
+                                .apply {
+                                    if (bypassCache) {
+                                        memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                                        diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                                    }
+                                }
+                                .crossfade(250)
+                                .build()
+                        }
+                        SubcomposeAsyncImage(
+                            model = request,
+                            imageLoader = ImageLoaderFactory.getInstance(context),
+                            contentDescription = stringResource(R.string.cd_banner),
+                            contentScale = ContentScale.Crop,
+                            error = { /* 底层已有渐变兜底，不再留白 */ },
+                            onError = { errorState ->
+                                val msg = describeError(errorState.result.throwable)
+                                if (!msg.contains("404")) {
+                                    AppLog.warning("UserBanner", "Profile banner load failed ($msg)")
+                                    if (transientRetry == 0 && !msg.contains("401") && !msg.contains("410")) {
+                                        scheduleTransientRetry = true
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 // Fade into the background
                 Box(
