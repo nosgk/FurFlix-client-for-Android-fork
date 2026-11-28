@@ -5,6 +5,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -257,4 +260,88 @@ fun UserNoteDialog(
             }
         }
     )
+}
+
+/** 关注/粉丝单行骨架：与 [WatchlistItem] 同构（左强调条 + 50dp 头像 + 两行标题） */
+@Composable
+fun WatchlistRowSkeleton(modifier: Modifier = Modifier) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(DarkSurface)
+            .padding(start = 0.dp, end = 14.dp, top = 11.dp, bottom = 11.dp)
+    ) {
+        SkeletonBlock(
+            modifier = Modifier
+                .width(3.dp)
+                .height(50.dp),
+            shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        SkeletonBlock(modifier = Modifier.size(50.dp), shape = CircleShape)
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SkeletonLine(widthFraction = 0.45f, height = 13.dp)
+            SkeletonLine(widthFraction = 0.28f, height = 10.dp)
+        }
+    }
+}
+
+/** 关注/粉丝网格骨架卡：与 [WatchlistGridItem] 同构（圆角卡片 + 64dp 居中头像 + 昵称条） */
+@Composable
+fun WatchlistGridCardSkeleton(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(DarkSurface)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            SkeletonBlock(modifier = Modifier.size(64.dp), shape = CircleShape)
+            Spacer(Modifier.height(12.dp))
+            SkeletonLine(widthFraction = 0.65f, height = 12.dp)
+            Spacer(Modifier.height(6.dp))
+            SkeletonLine(widthFraction = 0.42f, height = 9.dp)
+        }
+    }
+}
+
+/** 关注列表双形态同构骨架（2 列卡片网格 / 单列行卡）。 */
+@Composable
+fun WatchlistSkeleton(
+    isGrid: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (isGrid) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            userScrollEnabled = false
+        ) {
+            items(8) {
+                WatchlistGridCardSkeleton()
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            userScrollEnabled = false
+        ) {
+            items(8) {
+                WatchlistRowSkeleton()
+            }
+        }
+    }
 }

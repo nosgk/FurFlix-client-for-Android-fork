@@ -181,4 +181,34 @@ class SearchUrlContractTest {
         assertEquals("date", back!!.orderBy)
         assertEquals("desc", back.orderDirection)
     }
+
+    @Test
+    fun `toFaSearchUrl and toSearchQueryMap normalize invalid params and preserve page`() {
+        val raw = SearchFilters(
+            orderBy = "bogus",
+            orderDirection = "sideways",
+            mode = "invalid",
+            range = "1week",
+            category = 999999,
+            artType = 999999,
+            species = 999999,
+            perpage = 12
+        )
+        val url = raw.toFaSearchUrl("fox", page = 4)
+        assertTrue(url.contains("page=4"))
+        assertTrue(url.contains("perpage=24"))
+        assertTrue(url.contains("order-by=date"))
+        assertTrue(url.contains("order-direction=desc"))
+        assertTrue(url.contains("mode=extended"))
+        assertTrue(url.contains("range=7days"))
+        assertTrue(!url.contains("category=999999"))
+        assertTrue(!url.contains("arttype=999999"))
+        assertTrue(!url.contains("species=999999"))
+
+        val parsed = parseFaLink(url) as? FaLink.Search ?: error("expected Search")
+        assertEquals("fox", parsed.query)
+        assertEquals(4, parsed.page)
+        assertEquals(24, parsed.filters.perpage)
+        assertEquals("7days", parsed.filters.range)
+    }
 }

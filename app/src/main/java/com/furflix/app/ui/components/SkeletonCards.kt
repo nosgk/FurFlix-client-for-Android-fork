@@ -48,7 +48,7 @@ private object SkeletonDefaults {
 }
 
 @Composable
-private fun PulsingBlock(modifier: Modifier, shape: Shape) {
+fun SkeletonBlock(modifier: Modifier, shape: Shape = RoundedCornerShape(8.dp)) {
     val transition = rememberInfiniteTransition(label = "skeleton")
     val alpha by transition.animateFloat(
         // 0.05→0.11 在近黑卡片底上几乎看不出脉动（实测视觉上像静态灰块），
@@ -76,7 +76,7 @@ fun SkeletonCard(
     showText: Boolean = false
 ) {
     Column(modifier = modifier) {
-        PulsingBlock(
+        SkeletonBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(ratio),
@@ -84,14 +84,14 @@ fun SkeletonCard(
         )
         if (showText) {
             Spacer(modifier = Modifier.height(6.dp))
-            PulsingBlock(
+            SkeletonBlock(
                 modifier = Modifier
                     .fillMaxWidth(0.82f)
                     .height(10.dp),
                 shape = RoundedCornerShape(3.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
-            PulsingBlock(
+            SkeletonBlock(
                 modifier = Modifier
                     .fillMaxWidth(0.5f)
                     .height(9.dp),
@@ -108,7 +108,7 @@ fun SkeletonLine(
     height: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
-    PulsingBlock(
+    SkeletonBlock(
         modifier = modifier
             .fillMaxWidth(widthFraction)
             .height(height),
@@ -116,13 +116,14 @@ fun SkeletonLine(
     )
 }
 
-/** 紧凑/大图网格骨架：与 LazyVerticalGrid 同列数、同间距 */
+/** 紧凑/大图网格骨架：与 LazyVerticalGrid 同列数、同间距、等高比例 */
 @Composable
 fun SkeletonGrid(
     columns: GridCells,
     modifier: Modifier = Modifier,
     itemCount: Int = 12,
-    showTitle: Boolean = false
+    showTitle: Boolean = false,
+    itemRatio: Float = 1f
 ) {
     LazyVerticalGrid(
         columns = columns,
@@ -132,9 +133,9 @@ fun SkeletonGrid(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         userScrollEnabled = false
     ) {
-        items((0 until itemCount).toList()) { index ->
+        items((0 until itemCount).toList()) {
             SkeletonCard(
-                ratio = SkeletonDefaults.ratios[index % SkeletonDefaults.ratios.size],
+                ratio = itemRatio,
                 showText = showTitle
             )
         }
@@ -216,7 +217,7 @@ fun SearchSkeletonPlaceholder(
             SkeletonMasonry(masonryGridCells(gridColumnsPref), modifier)
         com.furflix.app.data.model.SearchResultView.LIST -> SkeletonList(modifier)
         com.furflix.app.data.model.SearchResultView.LARGE ->
-            SkeletonGrid(GridCells.Fixed(2), modifier, showTitle = true)
+            SkeletonGrid(GridCells.Fixed(2), modifier, showTitle = true, itemRatio = 4f / 3f)
         else -> SkeletonGrid(galleryGridCells(0), modifier)
     }
 }

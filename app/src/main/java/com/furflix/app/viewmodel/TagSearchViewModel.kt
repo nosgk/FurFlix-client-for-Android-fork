@@ -106,9 +106,14 @@ class TagSearchViewModel(
         loadSearch()
     }
 
-    fun loadSearch(newQuery: String = _searchQuery.value, filters: com.furflix.app.data.model.SearchFilters? = null) {
-        if (filters != null) _searchFilters.value = filters
+    fun loadSearch(
+        newQuery: String = _searchQuery.value,
+        filters: com.furflix.app.data.model.SearchFilters? = null,
+        initialPage: Int = 1
+    ) {
+        if (filters != null) _searchFilters.value = filters.normalized()
         if (newQuery != _searchQuery.value) _searchQuery.value = newQuery
+        val safePage = initialPage.coerceAtLeast(1)
         _errorMessage.value = null
         _isLoading.value = true
         val trimmed = newQuery.trim()
@@ -117,7 +122,7 @@ class TagSearchViewModel(
                 repository.addRecentSearch(trimmed)
             }
         }
-        currentPage = 1
+        currentPage = safePage
         hasMore = true
 
         searchJob?.cancel()
@@ -125,7 +130,7 @@ class TagSearchViewModel(
         galleryPager.cancelPreload()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
-            executeSearch(newQuery, _searchFilters.value, gen)
+            executeSearch(newQuery, _searchFilters.value, gen, safePage)
         }
     }
 
@@ -136,25 +141,28 @@ class TagSearchViewModel(
 
     /** 筛选变更触发的重搜：防抖合并连续调整。 */
     fun updateSearchFilters(filters: com.furflix.app.data.model.SearchFilters) {
-        _searchFilters.value = filters
+        val norm = filters.normalized()
+        _searchFilters.value = norm
         searchJob?.cancel()
         loadMoreJob?.cancel()
         galleryPager.cancelPreload()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
             delay(SEARCH_RELOAD_DEBOUNCE_MS)
-            executeSearch(_searchQuery.value, filters, gen)
+            executeSearch(_searchQuery.value, norm, gen)
         }
     }
 
     private suspend fun executeSearch(
         query: String,
         filters: com.furflix.app.data.model.SearchFilters,
-        gen: Int
+        gen: Int,
+        initialPage: Int = 1
     ) {
         val nsfw = repository.nsfwEnabledFlow.first()
         if (gen != searchGeneration) return
         val norm = filters.normalized()
+        val safePage = initialPage.coerceAtLeast(1)
         val ctxKey = GalleryPaginationController.searchContextKey(query, norm, nsfw)
         galleryPager.configureContext(
             contextKey = ctxKey,
@@ -166,7 +174,7 @@ class TagSearchViewModel(
         _queryStats.value = null
         _scrollResetEpoch.update { it + 1 }
         galleryPager.invalidateCurrentContext()
-        galleryPager.loadPage(1, forceNetwork = true)
+        galleryPager.loadPage(safePage, forceNetwork = true)
     }
 
     fun loadMore() {

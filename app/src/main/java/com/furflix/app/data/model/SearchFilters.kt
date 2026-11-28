@@ -44,29 +44,30 @@ data class SearchFilters(
     val mode: String = "extended"
 ) {
     fun toSearchQueryMap(): Map<String, String> {
+        val n = normalized()
         val map = mutableMapOf<String, String>()
-        map["order-by"] = orderBy
-        map["order-direction"] = orderDirection
-        if (ratingGeneral) map["rating-general"] = "1"
-        if (ratingMature) map["rating-mature"] = "1"
-        if (ratingAdult) map["rating-adult"] = "1"
-        if (typeArt) map["type-art"] = "1"
-        if (typeFlash) map["type-flash"] = "1"
-        if (typePhoto) map["type-photo"] = "1"
-        if (typeMusic) map["type-music"] = "1"
-        if (typeStory) map["type-story"] = "1"
-        if (typePoetry) map["type-poetry"] = "1"
-        if (typeVideo) map["type-video"] = "1"
-        // FA 只认原生枚举：旧版存过 "1week"/"1month"，投递前归一化
-        map["range"] = normalizedRange
-        if (normalizedRange == "manual") {
-            if (rangeFrom.isNotEmpty()) map["range_from"] = rangeFrom
-            if (rangeTo.isNotEmpty()) map["range_to"] = rangeTo
+        map["order-by"] = n.orderBy
+        map["order-direction"] = n.orderDirection
+        if (n.ratingGeneral) map["rating-general"] = "1"
+        if (n.ratingMature) map["rating-mature"] = "1"
+        if (n.ratingAdult) map["rating-adult"] = "1"
+        if (n.typeArt) map["type-art"] = "1"
+        if (n.typeFlash) map["type-flash"] = "1"
+        if (n.typePhoto) map["type-photo"] = "1"
+        if (n.typeMusic) map["type-music"] = "1"
+        if (n.typeStory) map["type-story"] = "1"
+        if (n.typePoetry) map["type-poetry"] = "1"
+        if (n.typeVideo) map["type-video"] = "1"
+        // FA 只认原生枚举：normalized() 已将其收敛到站点合法集合
+        map["range"] = n.range
+        if (n.range == "manual") {
+            if (n.rangeFrom.isNotEmpty()) map["range_from"] = n.rangeFrom
+            if (n.rangeTo.isNotEmpty()) map["range_to"] = n.rangeTo
         }
-        map["mode"] = mode
-        if (category != 0) map["category"] = category.toString()
-        if (artType != 0) map["arttype"] = artType.toString()
-        if (species != 0) map["species"] = species.toString()
+        map["mode"] = n.mode
+        if (n.category != 0) map["category"] = n.category.toString()
+        if (n.artType != 0) map["arttype"] = n.artType.toString()
+        if (n.species != 0) map["species"] = n.species.toString()
         return map
     }
 
@@ -159,10 +160,11 @@ data class SearchFilters(
      * unit test can assert the output verbatim.
      */
     fun buildSearchForm(query: String, page: Int): List<Pair<String, String>> = buildList {
-        add("q" to buildKeywordQuery(query))
-        add("page" to page.toString())
-        add("perpage" to perpage.coerceIn(PERPAGE_MIN, PERPAGE_MAX).toString())
-        toSearchQueryMap().forEach { (key, value) -> add(key to value) }
+        val n = normalized()
+        add("q" to n.buildKeywordQuery(query))
+        add("page" to page.coerceAtLeast(1).toString())
+        add("perpage" to n.perpage.toString())
+        n.toSearchQueryMap().forEach { (key, value) -> add(key to value) }
     }
 
     /**
@@ -171,14 +173,8 @@ data class SearchFilters(
      * 与 FaLinks.parseSearchFilters 互为镜像：布尔组按表单成功控件语义输出
      * （勾选才发键；全组取消时 URL 缺省=不过滤，属可接受的极限情形）。
      */
-    fun toFaSearchUrl(query: String): String {
-        val params = buildList {
-            add("q" to buildKeywordQuery(query))
-            add("page" to "1")
-            add("perpage" to perpage.coerceIn(PERPAGE_MIN, PERPAGE_MAX).toString())
-            toSearchQueryMap().forEach { (key, value) -> add(key to value) }
-        }
-        val qs = params.joinToString("&") { (key, value) ->
+    fun toFaSearchUrl(query: String, page: Int = 1): String {
+        val qs = buildSearchForm(query, page).joinToString("&") { (key, value) ->
             "${java.net.URLEncoder.encode(key, "UTF-8")}=${java.net.URLEncoder.encode(value, "UTF-8")}"
         }
         return "https://www.furaffinity.net/search/?$qs"

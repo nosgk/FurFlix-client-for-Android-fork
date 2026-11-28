@@ -1431,9 +1431,9 @@ private fun WatchlistContent(
         PawPullRefreshBox(isRefreshing = isLoading, onRefresh = onRefresh) {
         when {
             isLoading && currentData.isEmpty() -> {
-                // 首屏骨架（与用户卡网格同构）：替换裸转圈，消除加载态跳变
-                com.furflix.app.ui.components.SkeletonGrid(
-                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
+                // 首屏骨架（与当前列表/双列卡片视图同构）：避免列表模式显示三列方块的版式跳变
+                com.furflix.app.ui.components.WatchlistSkeleton(
+                    isGrid = isGrid,
                     modifier = Modifier.fillMaxSize()
                 )
             }

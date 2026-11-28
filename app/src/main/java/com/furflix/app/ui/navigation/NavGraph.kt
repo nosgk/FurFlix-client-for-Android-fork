@@ -115,7 +115,7 @@ fun FurFlixNavGraph(
                     navController.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } }
                 }
                 mainViewModel.setSelectedTab(MainViewModel.TAB_SEARCH)
-                mainViewModel.loadSearch(link.query, link.filters)
+                mainViewModel.loadSearch(link.query, link.filters, link.page)
             }
             null -> Unit
         }

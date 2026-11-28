@@ -37,7 +37,11 @@ sealed class FaLink {
      * 入参白名单钳制见 [parseSearchFilters]：非法枚举丢弃、数值钳制到合法档位，
      * 保证深链进来的筛选与站内发起的同等"合法可控"。
      */
-    data class Search(val query: String, val filters: com.furflix.app.data.model.SearchFilters) : FaLink()
+    data class Search(
+        val query: String,
+        val filters: com.furflix.app.data.model.SearchFilters,
+        val page: Int = 1
+    ) : FaLink()
 }
 
 private val FA_HOSTS = setOf("furaffinity.net", "www.furaffinity.net")
@@ -141,7 +145,8 @@ private fun parseSearchDeepLink(query: String): FaLink.Search? {
         filters = filters.copy(keywords = keywords, genders = genders)
     }
     if (q.isEmpty() && !filters.hasKeywords) return null
-    return FaLink.Search(q, filters)
+    val page = queryParam(query, "page")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    return FaLink.Search(q, filters, page)
 }
 
 /**

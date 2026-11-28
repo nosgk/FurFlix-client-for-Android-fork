@@ -660,7 +660,11 @@ fun UserProfileScreen(
                                         contentType = { "skeleton" }
                                     ) { index ->
                                         SkeletonCard(
-                                            ratio = SKELETON_RATIOS[index % SKELETON_RATIOS.size],
+                                            ratio = if (mode == GalleryViewMode.GRID) {
+                                                1f
+                                            } else {
+                                                SKELETON_RATIOS[index % SKELETON_RATIOS.size]
+                                            },
                                             modifier = Modifier.padding(2.dp)
                                         )
                                     }
@@ -751,6 +755,28 @@ fun UserProfileScreen(
                                     onRetry = { viewModel.refresh() }
                                 ) }
                             }
+                            if (watchingList.isEmpty() && isLoading && errorMessage == null) {
+                                if (mode == GalleryViewMode.LIST) {
+                                    items(
+                                        count = 6,
+                                        key = { "watching_skeleton_$it" },
+                                        span = { StaggeredGridItemSpan.FullLine },
+                                        contentType = { "skeleton" }
+                                    ) {
+                                        Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                            WatchlistRowSkeleton()
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        count = 6,
+                                        key = { "watching_skeleton_$it" },
+                                        contentType = { "skeleton" }
+                                    ) {
+                                        WatchlistGridCardSkeleton()
+                                    }
+                                }
+                            }
                             if (watchingList.isEmpty() && !isLoading && errorMessage == null) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) { EmptyState(message = stringResource(R.string.empty_watching), icon = Icons.Default.Group) }
                             }
@@ -795,6 +821,28 @@ fun UserProfileScreen(
                                     onRetry = { viewModel.refresh() }
                                 ) }
                             }
+                            if (watchersList.isEmpty() && isLoading && errorMessage == null) {
+                                if (mode == GalleryViewMode.LIST) {
+                                    items(
+                                        count = 6,
+                                        key = { "watchers_skeleton_$it" },
+                                        span = { StaggeredGridItemSpan.FullLine },
+                                        contentType = { "skeleton" }
+                                    ) {
+                                        Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                            WatchlistRowSkeleton()
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        count = 6,
+                                        key = { "watchers_skeleton_$it" },
+                                        contentType = { "skeleton" }
+                                    ) {
+                                        WatchlistGridCardSkeleton()
+                                    }
+                                }
+                            }
                             if (watchersList.isEmpty() && !isLoading && errorMessage == null) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) { EmptyState(message = stringResource(R.string.empty_watchers), icon = Icons.Default.Group) }
                             }
@@ -838,6 +886,18 @@ fun UserProfileScreen(
                                     retryLabel = stringResource(R.string.action_retry),
                                     onRetry = { viewModel.refresh() }
                                 ) }
+                            }
+                            if (journals.isEmpty() && isLoading && errorMessage == null) {
+                                items(
+                                    count = 4,
+                                    key = { "journal_skeleton_$it" },
+                                    span = { StaggeredGridItemSpan.FullLine },
+                                    contentType = { "skeleton" }
+                                ) {
+                                    Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        JournalSkeletonCard()
+                                    }
+                                }
                             }
                             if (journals.isEmpty() && !isLoading && errorMessage == null) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) { EmptyState(message = stringResource(R.string.empty_journals), icon = Icons.AutoMirrored.Filled.MenuBook) }
@@ -2075,6 +2135,28 @@ private fun HeaderSkeleton() {
 // -----------------------------------------------------------------------------------------
 // Journal card (user journals tab) — title bilingual-translatable, tap opens journal detail
 // -----------------------------------------------------------------------------------------
+
+@Composable
+private fun JournalSkeletonCard() {
+    Surface(
+        color = DarkSurface,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            SkeletonLine(widthFraction = 0.72f, height = 16.dp)
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SkeletonBlock(modifier = Modifier.width(48.dp).height(11.dp), shape = RoundedCornerShape(3.dp))
+                SkeletonBlock(modifier = Modifier.width(86.dp).height(11.dp), shape = RoundedCornerShape(3.dp))
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            SkeletonLine(widthFraction = 0.94f, height = 11.dp)
+            Spacer(modifier = Modifier.height(5.dp))
+            SkeletonLine(widthFraction = 0.68f, height = 11.dp)
+        }
+    }
+}
 
 @Composable
 private fun JournalCard(

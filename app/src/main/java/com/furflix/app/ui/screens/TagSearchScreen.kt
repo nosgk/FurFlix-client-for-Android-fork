@@ -166,8 +166,7 @@ fun TagSearchScreen(
                                         onBack()
                                     }
                                     is com.furflix.app.data.remote.FaLink.Search -> {
-                                        viewModel.updateSearchFilters(draftFilters)
-                                        viewModel.loadSearch(link.query, link.filters)
+                                        viewModel.loadSearch(link.query, link.filters, link.page)
                                         showFilters = false
                                     }
                                     null -> {

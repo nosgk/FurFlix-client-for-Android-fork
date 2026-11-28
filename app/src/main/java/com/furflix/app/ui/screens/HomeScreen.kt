@@ -1030,7 +1030,7 @@ fun HomeScreen(
                                             }
                                             is com.furflix.app.data.remote.FaLink.Search -> {
                                                 focusManager.clearFocus()
-                                                viewModel.loadSearch(link.query, link.filters)
+                                                viewModel.loadSearch(link.query, link.filters, link.page)
                                                 showFilters = false
                                             }
                                             null -> {
