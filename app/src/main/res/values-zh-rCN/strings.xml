@@ -737,14 +737,10 @@
     <string name="playlist_now_playing_from">来自 %1$s</string>
 
     <!-- 画廊右上角分页状态与后台缩略图预加载浮窗 -->
-    <!-- %1$d = 当前页码, %2$d = 总页数 -->
-    <string name="gallery_pager_position">位于第 %1$d 页 / 共 %2$d 页</string>
-    <!-- %1$d = 当前页码（总页数未知） -->
-    <string name="gallery_pager_position_unknown">位于第 %1$d 页 / 共 ? 页</string>
-    <!-- %1$d = 当前页码, %2$d = 总页数, %3$d = 已缓存作品数 -->
-    <string name="gallery_pager_collapsed_known">第%1$d/%2$d页 · %3$d件</string>
+    <!-- %1$d = 当前页码 -->
+    <string name="gallery_pager_position">位于第 %1$d 页</string>
     <!-- %1$d = 当前页码, %2$d = 已缓存作品数 -->
-    <string name="gallery_pager_collapsed_unknown">第%1$d/?页 · %2$d件</string>
+    <string name="gallery_pager_collapsed_unknown">第%1$d页 · %2$d件</string>
     <!-- %1$d = 当前上下文去重后已缓存略缩图作品总数 -->
     <string name="gallery_pager_cached_count">已缓存 %1$d 件作品</string>
     <!-- %1$s = 已缓存页码范围，如 1–4 -->
@@ -753,8 +749,6 @@
     <string name="gallery_pager_jump_go">跳转</string>
     <string name="gallery_pager_prev">上一页</string>
     <string name="gallery_pager_next">下一页</string>
-    <!-- %1$d = 当前页码, %2$d = 总页数 -->
-    <string name="gallery_pager_page_badge">第 %1$d / %2$d 页</string>
     <!-- %1$d = 当前页码 -->
     <string name="gallery_pager_page_badge_unknown">第 %1$d 页</string>
     <string name="gallery_pager_jump_unsupported">当前列表不支持跳页</string>
