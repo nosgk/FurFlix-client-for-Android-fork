@@ -18,12 +18,14 @@ import com.furflix.app.data.model.SearchFilters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
  * 全画廊复用的分页、页码跳转与后台缩略图预加载控制器：
@@ -51,15 +53,32 @@ class GalleryPaginationController(
     private var preloadJob: Job? = null
     private var warmingSpec: ThumbnailWarmingSpec = ThumbnailWarmingSpec()
 
+    private sealed interface FailedAction {
+        data class LoadPage(
+            val page: Int,
+            val forceNetwork: Boolean,
+            val preserveCurrentOnEmptyJump: Boolean
+        ) : FailedAction
+
+        data class Preload(val count: Int) : FailedAction
+    }
+
     private var activePage = 1
     private var isPageLoading = false
+    private var isJumping = false
+    private var jumpCurrentStep = 0
+    private var jumpTotalSteps = 0
     private var isPreloading = false
     private var preloadCompleted = 0
     private var preloadTotal = 0
+    private var preloadFailedPages = 0
+    private var preloadFailedThumbs = 0
     private var reachedEndByPreload = false
     private var preloadError: String? = null
+    private var lastFailedAction: FailedAction? = null
 
     init {
+        GalleryPageCache.ensureLoaded(context)
         scope.launch {
             cache.revision.collect {
                 if (currentContextKey.isNotEmpty()) {
@@ -71,6 +90,12 @@ class GalleryPaginationController(
 
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) {
         warmingSpec = spec
+    }
+
+    fun hintTotalPages(totalPages: Int?) {
+        val ctxKey = currentContextKey
+        if (ctxKey.isEmpty() || totalPages == null || totalPages < 1) return
+        cache.updateKnownTotalPages(ctxKey, totalPages)
     }
 
     fun configureContext(
@@ -88,8 +113,14 @@ class GalleryPaginationController(
         currentMode = mode
         activePage = 1
         isPageLoading = false
+        isJumping = false
+        jumpCurrentStep = 0
+        jumpTotalSteps = 0
+        preloadFailedPages = 0
+        preloadFailedThumbs = 0
         reachedEndByPreload = false
         preloadError = null
+        lastFailedAction = null
         emitState()
     }
 
@@ -151,48 +182,61 @@ class GalleryPaginationController(
 
         pageJob = scope.launch {
             isPageLoading = true
+            isJumping = currentMode == GalleryPaginationMode.CURSOR && targetPage > 1
+            jumpCurrentStep = 0
+            jumpTotalSteps = 0
+            lastFailedAction = null
             onLoadingChanged(true)
             emitState()
             try {
-                val cursorUrl = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
-                    resolveCursorForPage(ctxKey, targetPage, fetcher)
+                val payload = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
+                    walkCursorToTargetPage(ctxKey, targetPage, fetcher)
                 } else {
-                    null
+                    withTimeout(PAGE_FETCH_TIMEOUT_MS) {
+                        fetcher.invoke(targetPage, null)
+                    }
                 }
-                if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1 && cursorUrl == null) {
-                    reachedEndByPreload = true
-                    emitState()
-                    return@launch
-                }
-
-                val payload = fetcher.invoke(targetPage, cursorUrl)
                 if (ctxKey != currentContextKey) return@launch
 
-                if (targetPage > 1 && payload.submissions.isEmpty() && preserveCurrentOnEmptyJump) {
-                    preloadError = context.getString(R.string.gallery_pager_page_empty, targetPage)
+                if (payload.page > 1 && payload.submissions.isEmpty() && preserveCurrentOnEmptyJump) {
+                    preloadError = context.getString(R.string.gallery_pager_page_empty, payload.page)
                     emitState()
                     return@launch
                 }
 
-                activePage = targetPage
+                activePage = payload.page
                 cache.putVisitedPage(ctxKey, payload)
-                if (targetPage == 1) {
+                GalleryPageCache.persistAsync(context)
+                if (payload.page == 1) {
                     onFirstPageFetchedFromNetwork?.invoke(payload)
                 }
                 onPageApplied(payload)
-                if (!payload.hasNext && cache.getCachedPageNumbersSet(ctxKey).containsAll((1..targetPage).toList())) {
+                if (!payload.hasNext && cache.getCachedPageNumbersSet(ctxKey).containsAll((1..payload.page).toList())) {
                     reachedEndByPreload = true
+                }
+                if (currentMode == GalleryPaginationMode.CURSOR && payload.page < targetPage && !payload.hasNext) {
+                    preloadError = context.getString(R.string.gallery_pager_end_reached_at, payload.page)
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (ctxKey == currentContextKey) {
+                    lastFailedAction = FailedAction.LoadPage(targetPage, forceNetwork, preserveCurrentOnEmptyJump)
+                    onPageLoadError(e)
+                    preloadError = context.getString(R.string.gallery_preload_error_timeout)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (ctxKey == currentContextKey) {
+                    lastFailedAction = FailedAction.LoadPage(targetPage, forceNetwork, preserveCurrentOnEmptyJump)
                     onPageLoadError(e)
                     preloadError = formatError(e)
                 }
             } finally {
                 if (ctxKey == currentContextKey) {
                     isPageLoading = false
+                    isJumping = false
+                    jumpCurrentStep = 0
+                    jumpTotalSteps = 0
                     onLoadingChanged(false)
                     emitState()
                 }
@@ -215,10 +259,21 @@ class GalleryPaginationController(
     }
 
     fun jumpToPage(requestedPage: Int) {
-        if (currentMode == GalleryPaginationMode.CURSOR) return
         val st = _state.value
         val target = GalleryPaginationLogic.clampJumpPage(requestedPage, st.totalPages)
         loadPage(target, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+    }
+
+    fun retryLastFailure() {
+        when (val action = lastFailedAction) {
+            is FailedAction.LoadPage -> loadPage(
+                action.page,
+                forceNetwork = action.forceNetwork,
+                preserveCurrentOnEmptyJump = action.preserveCurrentOnEmptyJump
+            )
+            is FailedAction.Preload -> preloadNextPages(action.count)
+            null -> loadPage(activePage, forceNetwork = true)
+        }
     }
 
     fun preloadNextPages(requestedCount: Int) {
@@ -251,10 +306,14 @@ class GalleryPaginationController(
             isPreloading = true
             preloadCompleted = 0
             preloadTotal = targetPages.size
+            preloadFailedPages = 0
+            preloadFailedThumbs = 0
             preloadError = null
+            lastFailedAction = null
             reachedEndByPreload = false
             emitState()
 
+            var lastFetchFailure: String? = null
             try {
                 for ((index, targetPage) in targetPages.withIndex()) {
                     if (!isActive || ctxKey != currentContextKey) break
@@ -274,7 +333,27 @@ class GalleryPaginationController(
                         break
                     }
 
-                    val payload = fetcher.invoke(targetPage, cursorUrl)
+                    val payload = try {
+                        withTimeout(PAGE_FETCH_TIMEOUT_MS) {
+                            fetcher.invoke(targetPage, cursorUrl)
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        preloadFailedPages++
+                        preloadCompleted = index + 1
+                        lastFetchFailure = context.getString(R.string.gallery_preload_error_timeout)
+                        if (currentMode == GalleryPaginationMode.CURSOR) break
+                        emitState()
+                        continue
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        preloadFailedPages++
+                        preloadCompleted = index + 1
+                        lastFetchFailure = formatError(e)
+                        if (currentMode == GalleryPaginationMode.CURSOR) break
+                        emitState()
+                        continue
+                    }
                     if (ctxKey != currentContextKey) break
 
                     if (payload.submissions.isEmpty() && !payload.hasNext) {
@@ -283,15 +362,17 @@ class GalleryPaginationController(
                     }
 
                     cache.putPreloadedPage(ctxKey, payload)
-                    GalleryThumbnailPreheater.warmPageThumbnails(
+                    val warmResult = GalleryThumbnailPreheater.warmPageThumbnails(
                         context = context,
                         submissions = payload.submissions,
                         spec = warmingSpec
                     ) { subId ->
                         cache.markThumbWarmed(ctxKey, targetPage, subId)
                     }
+                    preloadFailedThumbs += warmResult.failedCount
                     if (ctxKey != currentContextKey) break
                     cache.markPagePreheatCompleted(ctxKey, targetPage)
+                    GalleryPageCache.persistAsync(context)
                     preloadCompleted = index + 1
                     if (!payload.hasNext) {
                         reachedEndByPreload = true
@@ -300,10 +381,29 @@ class GalleryPaginationController(
                     }
                     emitState()
                 }
+                if (ctxKey == currentContextKey && (preloadFailedPages > 0 || preloadFailedThumbs > 0)) {
+                    lastFailedAction = FailedAction.Preload(requestedCount)
+                    preloadError = when {
+                        preloadFailedPages > 0 && preloadFailedThumbs > 0 -> context.getString(
+                            R.string.gallery_preload_skipped_summary,
+                            preloadFailedPages,
+                            preloadFailedThumbs
+                        )
+                        preloadFailedPages > 0 -> lastFetchFailure ?: context.getString(
+                            R.string.gallery_preload_skipped_pages,
+                            preloadFailedPages
+                        )
+                        else -> context.getString(
+                            R.string.gallery_preload_skipped_thumbs,
+                            preloadFailedThumbs
+                        )
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (ctxKey == currentContextKey) {
+                    lastFailedAction = FailedAction.Preload(requestedCount)
                     preloadError = formatError(e)
                 }
             } finally {
@@ -345,6 +445,63 @@ class GalleryPaginationController(
         preloadTotal = 0
     }
 
+    private suspend fun walkCursorToTargetPage(
+        ctxKey: String,
+        targetPage: Int,
+        fetcher: suspend (page: Int, cursorUrl: String?) -> GalleryPagePayload
+    ): GalleryPagePayload {
+        var anchor = cache.getHighestCachedPageBefore(ctxKey, targetPage)
+        var startPayload: GalleryPagePayload? = null
+        if (anchor == null) {
+            val first = withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(1, null) }
+            cache.putVisitedPage(ctxKey, first)
+            anchor = cache.getPage(ctxKey, 1)
+            startPayload = first
+        } else if (anchor.page == 1 && anchor.nextUrl == null && anchor.hasNext) {
+            val refreshed = withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(1, null) }
+            cache.putVisitedPage(ctxKey, refreshed)
+            anchor = cache.getPage(ctxKey, 1)
+            startPayload = refreshed
+        }
+
+        var current = anchor ?: return startPayload ?: GalleryPagePayload(1, emptyList())
+        if (!current.hasNext || current.nextUrl == null || current.page >= targetPage) {
+            return current.toPayload()
+        }
+
+        val steps = (targetPage - current.page).coerceAtLeast(1)
+        jumpTotalSteps = steps
+        jumpCurrentStep = 0
+        emitState()
+
+        while (current.page < targetPage && current.hasNext && current.nextUrl != null) {
+            val nextPageNum = current.page + 1
+            delay(CURSOR_STEP_THROTTLE_MS)
+            val fetched = withTimeout(PAGE_FETCH_TIMEOUT_MS) {
+                fetcher.invoke(nextPageNum, current.nextUrl)
+            }
+            if (ctxKey != currentContextKey) return fetched
+            jumpCurrentStep++
+            if (nextPageNum < targetPage) {
+                cache.putPreloadedPage(ctxKey, fetched)
+            }
+            emitState()
+            current = CachedGalleryPage(
+                page = fetched.page,
+                submissions = fetched.submissions,
+                rawCount = fetched.rawCount,
+                totalPages = fetched.totalPages,
+                hasNext = fetched.hasNext,
+                hasPrev = fetched.hasPrev,
+                nextUrl = fetched.nextUrl,
+                prevUrl = fetched.prevUrl,
+                searchStats = fetched.searchStats
+            )
+            if (!fetched.hasNext) break
+        }
+        return current.toPayload()
+    }
+
     private suspend fun resolveCursorForPage(
         ctxKey: String,
         targetPage: Int,
@@ -357,7 +514,7 @@ class GalleryPaginationController(
             if (!prev.hasNext) return null
             // 冷启动 ListCacheStore 恢复的旧第 1 页快照可能未带 nextUrl：静默补取一次第 1 页拿游标
             if (prev.page == 1) {
-                val refreshed = fetcher.invoke(1, null)
+                val refreshed = withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(1, null) }
                 cache.putVisitedPage(ctxKey, refreshed)
                 return refreshed.nextUrl
             }
@@ -387,11 +544,16 @@ class GalleryPaginationController(
             hasNext = hasNext,
             hasPrev = hasPrev,
             isPageLoading = isPageLoading,
+            isJumping = isJumping,
+            jumpCurrentStep = jumpCurrentStep,
+            jumpTotalSteps = jumpTotalSteps,
             cachedWorksCount = cachedCount,
             cachedPageNumbers = cachedPages,
             isPreloading = isPreloading,
             preloadCompletedPages = preloadCompleted,
             preloadTotalPages = preloadTotal,
+            preloadFailedPages = preloadFailedPages,
+            preloadFailedThumbs = preloadFailedThumbs,
             reachedEndByPreload = reachedEndByPreload,
             preloadError = preloadError
         )
@@ -427,6 +589,8 @@ class GalleryPaginationController(
 
     companion object {
         private const val PRELOAD_PAGE_THROTTLE_MS = 400L
+        private const val CURSOR_STEP_THROTTLE_MS = 180L
+        private const val PAGE_FETCH_TIMEOUT_MS = 18_000L
 
         fun browseContextKey(filters: SearchFilters, nsfw: Boolean): String {
             val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }

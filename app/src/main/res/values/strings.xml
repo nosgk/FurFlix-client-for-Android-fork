@@ -765,5 +765,16 @@
     <string name="gallery_preload_error_guest">Sign in required to load more</string>
     <!-- %1$s = error detail -->
     <string name="gallery_preload_error_generic">Preload error: %1$s</string>
+    <string name="gallery_pager_drag_handle">Drag floating panel</string>
+    <!-- %1$d = current cursor step, %2$d = total steps -->
+    <string name="gallery_pager_jumping">Jumping %1$d/%2$d…</string>
+    <!-- %1$d = actual last page reached -->
+    <string name="gallery_pager_end_reached_at">Reached last page (%1$d)</string>
+    <!-- %1$d = skipped pages count, %2$d = skipped thumbnails count -->
+    <string name="gallery_preload_skipped_summary">Skipped failed: %1$d pages, %2$d thumbs</string>
+    <!-- %1$d = skipped thumbnails count -->
+    <string name="gallery_preload_skipped_thumbs">Preloaded (skipped %1$d timed-out/failed thumbs)</string>
+    <!-- %1$d = skipped pages count -->
+    <string name="gallery_preload_skipped_pages">Preloaded (skipped %1$d failed/timed-out pages)</string>
 
 </resources>

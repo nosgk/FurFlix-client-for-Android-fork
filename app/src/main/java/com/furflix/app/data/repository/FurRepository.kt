@@ -129,6 +129,8 @@ class FurRepository(private val context: Context) {
     private val IMAGE_CACHE_LIMIT_KEY = longPreferencesKey("image_cache_limit_bytes")
     private val PRELOAD_PAGE_COUNT_KEY = intPreferencesKey("gallery_preload_page_count")
     private val GALLERY_PAGER_COLLAPSED_KEY = booleanPreferencesKey("gallery_pager_collapsed")
+    private val GALLERY_PAGER_OFFSET_X_KEY = floatPreferencesKey("gallery_pager_offset_x_dp")
+    private val GALLERY_PAGER_OFFSET_Y_KEY = floatPreferencesKey("gallery_pager_offset_y_dp")
     private val SPLASH_BANNER_REFRESH_KEY = booleanPreferencesKey("splash_banner_refresh")
     private val SPLASH_BANNER_LANDSCAPE_TOP_KEY = booleanPreferencesKey("splash_banner_landscape_top")
     private val SPLASH_BANNER_PORTRAIT_RIGHT_KEY = booleanPreferencesKey("splash_banner_portrait_right")
@@ -910,6 +912,19 @@ class FurRepository(private val context: Context) {
 
     suspend fun saveGalleryPagerCollapsed(collapsed: Boolean) {
         context.dataStore.edit { prefs -> prefs[GALLERY_PAGER_COLLAPSED_KEY] = collapsed }
+    }
+
+    val galleryPagerOffsetFlow: kotlinx.coroutines.flow.Flow<Pair<Float, Float>> = context.dataStore.data.map { prefs ->
+        val x = prefs[GALLERY_PAGER_OFFSET_X_KEY] ?: -12f
+        val y = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 68f
+        x to y
+    }
+
+    suspend fun saveGalleryPagerOffset(xDp: Float, yDp: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[GALLERY_PAGER_OFFSET_X_KEY] = xDp
+            prefs[GALLERY_PAGER_OFFSET_Y_KEY] = yDp
+        }
     }
 
     // --- 站点今日横幅（启动页展示；URL 当日有效，隔日重取） ---

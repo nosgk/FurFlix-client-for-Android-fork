@@ -59,8 +59,8 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.furflix.app.ui.components.CustomTabRow
 import com.furflix.app.ui.components.EmptyState
+import com.furflix.app.ui.components.ErrorState
 import com.furflix.app.ui.components.GalleryPageFooter
-import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.LiveScrollSourceEffect
 import com.furflix.app.ui.components.LoadingMoreFooter
 import com.furflix.app.ui.components.PawPullRefreshBox
@@ -112,6 +112,7 @@ fun ProfileScreen(
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
     /** 顶底栏是否可见（由外层随滚动显隐状态驱动）；本页自有的页签行跟随它一起收起 */
     barsVisible: Boolean = true,
+    onMyFavoritesActiveChanged: (Boolean) -> Unit = {},
     viewModel: WatchlistViewModel = viewModel()
 ) {
     val followingList by viewModel.followingList.collectAsState()
@@ -217,6 +218,9 @@ fun ProfileScreen(
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage != 0) {
+            onMyFavoritesActiveChanged(false)
+        }
         when (pagerState.currentPage) {
             0 -> viewModel.setTab(WatchlistViewModel.TAB_FAVORITES)
             1 -> {
@@ -338,7 +342,9 @@ fun ProfileScreen(
                         }
                     },
                     onCancelPreload = { viewModel.cancelFavoritesPreload() },
-                    onDismissPreloadError = { viewModel.clearFavoritesPreloadError() },
+                    onMyFavoritesSubTabChanged = { active ->
+                        onMyFavoritesActiveChanged(pagerState.currentPage == 0 && active)
+                    },
                     onOpenCollectedFavorites = onOpenCollectedFavorites,
                     onRemoveCollectedFavorites = { username ->
                         coroutineScope.launch { collectedFavStore.remove(username) }
@@ -432,7 +438,7 @@ private fun FavoritesContent(
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
     onCancelPreload: () -> Unit,
-    onDismissPreloadError: () -> Unit,
+    onMyFavoritesSubTabChanged: (Boolean) -> Unit = {},
     onOpenCollectedFavorites: (String) -> Unit,
     onRemoveCollectedFavorites: (String) -> Unit,
     onNavigateToPost: (String) -> Unit,
@@ -443,6 +449,7 @@ private fun FavoritesContent(
 ) {
     var favSubTab by remember { mutableIntStateOf(0) }
     LaunchedEffect(favSubTab) {
+        onMyFavoritesSubTabChanged(favSubTab == 0)
         if (favSubTab != 0) onCancelPreload()
     }
     // 检索筛选只作用于"我的收藏"子栏目；筛选/排序均在已加载列表上做（FA 收藏夹
@@ -495,15 +502,8 @@ private fun FavoritesContent(
                     selectionActive = selectionActive,
                     selectedIds = selectedIds,
                     paginationState = paginationState,
-                    preloadCount = preloadCount,
-                    pagerCollapsed = pagerCollapsed,
-                    onTogglePagerCollapse = onTogglePagerCollapse,
                     onPrevPage = onPrevPage,
                     onNextPage = onNextPage,
-                    onJumpToPage = onJumpToPage,
-                    onPreloadCountChange = onPreloadCountChange,
-                    onPreloadClick = onPreloadClick,
-                    onDismissPreloadError = onDismissPreloadError,
                     onNavigateToPost = onNavigateToPost,
                     onNavigateToUser = onNavigateToUser,
                     onRefresh = onRefresh,
@@ -530,15 +530,8 @@ private fun MyFavoritesContent(
     selectionActive: Boolean,
     selectedIds: Set<String>,
     paginationState: GalleryPaginationState,
-    preloadCount: Int,
-    pagerCollapsed: Boolean,
-    onTogglePagerCollapse: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
-    onJumpToPage: (Int) -> Unit,
-    onPreloadCountChange: (Int) -> Unit,
-    onPreloadClick: () -> Unit,
-    onDismissPreloadError: () -> Unit,
     onNavigateToPost: (String) -> Unit,
     onNavigateToUser: (String) -> Unit,
     onRefresh: () -> Unit = {},
@@ -557,7 +550,12 @@ private fun MyFavoritesContent(
             )
         }
         errorMessage != null && submissions.isEmpty() -> {
-            EmptyState(message = errorMessage, icon = Icons.Default.ErrorOutline)
+            ErrorState(
+                message = errorMessage,
+                retryLabel = stringResource(R.string.action_retry),
+                onRetry = onRefresh,
+                modifier = Modifier.fillMaxSize()
+            )
         }
         submissions.isEmpty() && !isLoadingMore -> {
             EmptyState(message = stringResource(R.string.profile_no_favorites), icon = Icons.Default.FavoriteBorder)
@@ -767,24 +765,6 @@ private fun MyFavoritesContent(
                 }
             }
         }
-    }
-    if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
-        GalleryPaginationOverlay(
-            state = paginationState,
-            preloadCount = preloadCount,
-            collapsed = pagerCollapsed,
-            onToggleCollapse = onTogglePagerCollapse,
-            onPrevPage = onPrevPage,
-            onNextPage = onNextPage,
-            onJumpToPage = onJumpToPage,
-            onPreloadCountChange = onPreloadCountChange,
-            onPreloadClick = onPreloadClick,
-            onDismissError = onDismissPreloadError,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .zIndex(3f)
-                .padding(top = 8.dp, end = 22.dp)
-        )
     }
     }
     }

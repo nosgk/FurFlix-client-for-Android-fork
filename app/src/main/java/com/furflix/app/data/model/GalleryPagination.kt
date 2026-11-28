@@ -57,11 +57,16 @@ data class GalleryPaginationState(
     val hasNext: Boolean = false,
     val hasPrev: Boolean = false,
     val isPageLoading: Boolean = false,
+    val isJumping: Boolean = false,
+    val jumpCurrentStep: Int = 0,
+    val jumpTotalSteps: Int = 0,
     val cachedWorksCount: Int = 0,
     val cachedPageNumbers: List<Int> = emptyList(),
     val isPreloading: Boolean = false,
     val preloadCompletedPages: Int = 0,
     val preloadTotalPages: Int = 0,
+    val preloadFailedPages: Int = 0,
+    val preloadFailedThumbs: Int = 0,
     val reachedEndByPreload: Boolean = false,
     val preloadError: String? = null
 )
@@ -135,6 +140,12 @@ object GalleryPaginationLogic {
         if (totalResults == 0L) return 1
         val effectiveTotal = minOf(totalResults, maxMatches)
         return ((effectiveTotal + perPage - 1L) / perPage).toInt().coerceAtLeast(1)
+    }
+
+    /** 根据作品总数与单页条目数计算已知总页数（用户画廊/文件夹/收藏夹均按 72 条/页）。 */
+    fun computePageCount(totalSubmissions: Int?, perPage: Int = 72): Int? {
+        if (totalSubmissions == null || totalSubmissions <= 0 || perPage <= 0) return null
+        return ((totalSubmissions + perPage - 1) / perPage).coerceAtLeast(1)
     }
 
     /**

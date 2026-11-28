@@ -97,4 +97,13 @@ class GalleryPaginationLogicTest {
         assertEquals("1–4", GalleryPaginationLogic.formatCachedPageRanges(listOf(4, 2, 1, 3, 2)))
         assertEquals("1–3, 5, 7–8", GalleryPaginationLogic.formatCachedPageRanges(listOf(1, 2, 3, 5, 7, 8)))
     }
+
+    @Test
+    fun `computePageCount derives exact pages from submission counts`() {
+        assertNull(GalleryPaginationLogic.computePageCount(null, 72))
+        assertNull(GalleryPaginationLogic.computePageCount(0, 72))
+        assertEquals(1, GalleryPaginationLogic.computePageCount(72, 72))
+        assertEquals(2, GalleryPaginationLogic.computePageCount(73, 72))
+        assertEquals(203, GalleryPaginationLogic.computePageCount(14555, 72))
+    }
 }

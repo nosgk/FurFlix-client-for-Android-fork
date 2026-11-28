@@ -277,6 +277,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryTabFailure(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.retryLastFailure()
+            TAB_LATEST -> latestPager.retryLastFailure()
+            TAB_SEARCH -> searchPager.retryLastFailure()
+        }
+    }
+
     fun cancelAllGalleryPreloads() {
         browsePager.cancelPreload()
         latestPager.cancelPreload()
@@ -702,6 +710,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadBrowse(allowCacheRestore: Boolean = false) {
         browsePage = 1
         browseHasMore = true
+        _errorMessage.value = null
         // 浏览 tab 的筛选快照：一次会话内用同一份，搜索 tab 的筛选调整不再静默改写进行中的浏览会话
         browseActiveFilters = _searchFilters.value
         val activeFilters = browseActiveFilters
@@ -722,6 +731,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
             }
+            _isLoading.value = true
             browsePager.invalidateCurrentContext()
             browsePager.loadPage(1, forceNetwork = true)
         }
@@ -731,6 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadLatest(allowCacheRestore: Boolean = false) {
         latestPage = 1
         latestHasMore = true
+        _errorMessage.value = null
         val nsfw = _nsfwEnabled.value
         val ctxKey = GalleryPaginationController.latestContextKey(nsfw)
         latestPager.configureContext(
@@ -748,6 +759,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
             }
+            _isLoading.value = true
             latestPager.invalidateCurrentContext()
             latestPager.loadPage(1, forceNetwork = true)
         }
@@ -944,15 +956,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * searchOnce 自身会置 _isLoading=true 并清 errorMessage，UI 骨架随即出现。
      */
     fun retrySearch() {
-        if (_searchQuery.value.isBlank() && !_searchFilters.value.hasKeywords) return
+        val f = _searchFilters.value
+        if (_searchQuery.value.isBlank() && !f.hasKeywords && !f.hasBrowseFilters && !_hasSearched.value) return
         _hasSearched.value = true
+        _errorMessage.value = null
+        _isLoading.value = true
         searchPage = 1
         searchHasMore = true
         searchJob?.cancel()
         loadMoreJob?.cancel()
         val gen = ++searchGeneration
         searchJob = viewModelScope.launch {
-            searchOnce(_searchQuery.value, _searchFilters.value, gen)
+            searchOnce(_searchQuery.value, f, gen)
         }
     }
 
@@ -1044,7 +1059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logout() {
         viewModelScope.launch {
             cancelAllGalleryPreloads()
-            GalleryPageCache.store.clearAll()
+            GalleryPageCache.clearAll(getApplication())
             repository.logout()
             _isLoggedIn.value = false
             _username.value = ""
@@ -1086,7 +1101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 // Clear memory + disk cache via factory reset
                 com.furflix.app.ui.components.ImageLoaderFactory.reset()
-                GalleryPageCache.store.clearAll()
+                GalleryPageCache.clearAll(getApplication())
                 GalleryThumbnailPreheater.clear()
 
                 // Delete the cache directory entirely

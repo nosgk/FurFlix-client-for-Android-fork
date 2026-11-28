@@ -6,14 +6,18 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
@@ -41,8 +46,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +64,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -67,14 +77,16 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.R
 import com.furflix.app.data.local.ThumbnailWarmingSpec
 import com.furflix.app.data.model.GalleryPaginationLogic
-import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /**
  * 根据当前屏宽、列数设置与视图模式，算出与 [SubmissionCard] 同口径的缩略图预热参数，
@@ -128,46 +140,101 @@ fun GalleryPaginationOverlay(
     state: GalleryPaginationState,
     preloadCount: Int,
     collapsed: Boolean,
+    offsetDp: Pair<Float, Float> = -12f to 68f,
+    onOffsetChange: (Float, Float) -> Unit = { _, _ -> },
     onToggleCollapse: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
     onJumpToPage: (Int) -> Unit,
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
+    onRetryError: () -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (state.contextKey.isEmpty()) return
 
+    val density = LocalDensity.current
     val colorScheme = MaterialTheme.colorScheme
-    val surfaceColor = colorScheme.surface.copy(alpha = 0.94f)
-    val borderColor = colorScheme.outlineVariant.copy(alpha = 0.65f)
+    // 高透明度磨砂观感：保证悬浮时仍可透视下方缩略图与控件
+    val surfaceColor = colorScheme.surface.copy(alpha = if (collapsed) 0.54f else 0.62f)
+    val borderColor = colorScheme.outlineVariant.copy(alpha = 0.44f)
 
-    Surface(
-        modifier = modifier.animateContentSize(animationSpec = tween(180)),
-        shape = RoundedCornerShape(14.dp),
-        color = surfaceColor,
-        border = BorderStroke(1.dp, borderColor),
-        shadowElevation = 6.dp,
-        tonalElevation = 3.dp
-    ) {
-        if (collapsed) {
-            CollapsedPagerPill(
-                state = state,
-                onClick = onToggleCollapse
-            )
-        } else {
-            ExpandedPagerCard(
-                state = state,
-                preloadCount = preloadCount,
-                onCollapse = onToggleCollapse,
-                onPrevPage = onPrevPage,
-                onNextPage = onNextPage,
-                onJumpToPage = onJumpToPage,
-                onPreloadCountChange = onPreloadCountChange,
-                onPreloadClick = onPreloadClick,
-                onDismissError = onDismissError
-            )
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val maxW = constraints.maxWidth.toFloat()
+        val maxH = constraints.maxHeight.toFloat()
+        var cardSize by remember { mutableStateOf(IntSize.Zero) }
+        var dragging by remember { mutableStateOf(false) }
+
+        val minX = -(maxW - cardSize.width.toFloat()).coerceAtLeast(0f)
+        val maxX = 0f
+        val minY = 0f
+        val maxY = (maxH - cardSize.height.toFloat()).coerceAtLeast(0f)
+
+        var posX by remember { mutableFloatStateOf(with(density) { offsetDp.first.dp.toPx() }) }
+        var posY by remember { mutableFloatStateOf(with(density) { offsetDp.second.dp.toPx() }) }
+
+        LaunchedEffect(offsetDp, maxW, maxH, cardSize) {
+            if (!dragging) {
+                posX = with(density) { offsetDp.first.dp.toPx() }.coerceIn(minX, maxX)
+                posY = with(density) { offsetDp.second.dp.toPx() }.coerceIn(minY, maxY)
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .onSizeChanged { cardSize = it }
+                .offset {
+                    IntOffset(
+                        posX.coerceIn(minX, maxX).roundToInt(),
+                        posY.coerceIn(minY, maxY).roundToInt()
+                    )
+                }
+                .pointerInput(minX, maxX, minY, maxY, density.density) {
+                    detectDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = {
+                            dragging = false
+                            val clampedX = posX.coerceIn(minX, maxX)
+                            val clampedY = posY.coerceIn(minY, maxY)
+                            posX = clampedX
+                            posY = clampedY
+                            onOffsetChange(clampedX / density.density, clampedY / density.density)
+                        },
+                        onDragCancel = { dragging = false }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        posX = (posX + dragAmount.x).coerceIn(minX, maxX)
+                        posY = (posY + dragAmount.y).coerceIn(minY, maxY)
+                    }
+                }
+                .animateContentSize(animationSpec = tween(180)),
+            shape = RoundedCornerShape(14.dp),
+            color = surfaceColor,
+            border = BorderStroke(1.dp, borderColor),
+            shadowElevation = 2.dp,
+            tonalElevation = 0.dp
+        ) {
+            if (collapsed) {
+                CollapsedPagerPill(
+                    state = state,
+                    onClick = onToggleCollapse
+                )
+            } else {
+                ExpandedPagerCard(
+                    state = state,
+                    preloadCount = preloadCount,
+                    onCollapse = onToggleCollapse,
+                    onPrevPage = onPrevPage,
+                    onNextPage = onNextPage,
+                    onJumpToPage = onJumpToPage,
+                    onPreloadCountChange = onPreloadCountChange,
+                    onPreloadClick = onPreloadClick,
+                    onRetryError = onRetryError,
+                    onDismissError = onDismissError
+                )
+            }
         }
     }
 }
@@ -238,6 +305,7 @@ private fun ExpandedPagerCard(
     onJumpToPage: (Int) -> Unit,
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
+    onRetryError: () -> Unit,
     onDismissError: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -245,10 +313,9 @@ private fun ExpandedPagerCard(
     var jumpInput by rememberSaveable(state.contextKey, state.currentPage) {
         mutableStateOf(state.currentPage.toString())
     }
-    val cursorMode = state.paginationMode == GalleryPaginationMode.CURSOR
 
     fun submitJump() {
-        if (cursorMode || state.isPageLoading) return
+        if (state.isPageLoading) return
         val parsed = jumpInput.trim().toIntOrNull()
         val clamped = GalleryPaginationLogic.clampJumpPage(parsed, state.totalPages)
         jumpInput = clamped.toString()
@@ -259,15 +326,22 @@ private fun ExpandedPagerCard(
 
     Column(
         modifier = Modifier
-            .widthIn(min = 216.dp, max = 252.dp)
+            .widthIn(min = 220.dp, max = 258.dp)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // 第 1 行：位于第 X 页 / 共 Y 页 + 一键折叠
+        // 第 1 行：拖动手柄 + 位于第 X 页 / 共 Y 页 + 一键折叠
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Icon(
+                imageVector = Icons.Default.DragIndicator,
+                contentDescription = stringResource(R.string.gallery_pager_drag_handle),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(3.dp))
             val pageText = if (state.totalPages != null) {
                 stringResource(R.string.gallery_pager_position, state.currentPage, state.totalPages)
             } else {
@@ -355,16 +429,12 @@ private fun ExpandedPagerCard(
                 onClick = onNextPage
             )
 
-            val fieldBg = MaterialTheme.colorScheme.surfaceVariant.copy(
-                alpha = if (cursorMode) 0.25f else 0.65f
-            )
-            val fieldBorder = MaterialTheme.colorScheme.outlineVariant.copy(
-                alpha = if (cursorMode) 0.25f else 0.7f
-            )
+            val fieldBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
+            val fieldBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.58f)
             Box(
                 modifier = Modifier
-                    .width(48.dp)
-                    .height(28.dp)
+                    .width(54.dp)
+                    .height(30.dp)
                     .clip(RoundedCornerShape(7.dp))
                     .background(fieldBg)
                     .border(1.dp, fieldBorder, RoundedCornerShape(7.dp))
@@ -374,20 +444,14 @@ private fun ExpandedPagerCard(
                 BasicTextField(
                     value = jumpInput,
                     onValueChange = { raw ->
-                        if (!cursorMode) {
-                            jumpInput = raw.filter { it.isDigit() }.take(6)
-                        }
+                        jumpInput = raw.filter { it.isDigit() }.take(6)
                     },
-                    enabled = !cursorMode && !state.isPageLoading,
+                    enabled = !state.isPageLoading,
                     singleLine = true,
                     textStyle = TextStyle(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (cursorMode) {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -413,7 +477,7 @@ private fun ExpandedPagerCard(
                             Text(
                                 text = stringResource(R.string.gallery_pager_jump_hint),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -425,12 +489,12 @@ private fun ExpandedPagerCard(
 
             FilledTonalButton(
                 onClick = { submitJump() },
-                enabled = !cursorMode && !state.isPageLoading,
+                enabled = !state.isPageLoading,
                 shape = RoundedCornerShape(7.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(28.dp)
+                    .height(30.dp)
             ) {
                 Text(
                     text = stringResource(R.string.gallery_pager_jump_go),
@@ -441,11 +505,15 @@ private fun ExpandedPagerCard(
             }
         }
 
-        if (cursorMode) {
+        if (state.isJumping && state.jumpTotalSteps > 0) {
             Text(
-                text = stringResource(R.string.gallery_pager_jump_unsupported),
+                text = stringResource(
+                    R.string.gallery_pager_jumping,
+                    state.jumpCurrentStep,
+                    state.jumpTotalSteps
+                ),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -558,16 +626,17 @@ private fun ExpandedPagerCard(
             }
         }
 
-        // 第 5 行：非阻塞错误提示（保留已完成进度，支持关闭或直接点击预加载重试）
+        // 第 5 行：非阻塞错误/跳过提示（保留已完成进度，支持直接重试与关闭）
         state.preloadError?.let { err ->
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(start = 7.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = err,
@@ -577,6 +646,18 @@ private fun ExpandedPagerCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    TextButton(
+                        onClick = onRetryError,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(24.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_retry),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
                     IconButton(
                         onClick = onDismissError,
                         modifier = Modifier.size(18.dp)

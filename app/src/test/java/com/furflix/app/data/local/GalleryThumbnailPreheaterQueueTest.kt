@@ -27,9 +27,10 @@ class GalleryThumbnailPreheaterQueueTest {
         val warmedIds = ConcurrentHashMap.newKeySet<String>()
         val warmedKeys = ConcurrentHashMap.newKeySet<String>()
 
-        GalleryThumbnailPreheater.warmWithBoundedPool(
+        val result = GalleryThumbnailPreheater.warmWithBoundedPool(
             submissions = items,
             maxConcurrent = GalleryThumbnailPreheater.MAX_CONCURRENT_THUMBNAILS,
+            perItemTimeoutMs = 500L,
             warmedKeys = warmedKeys,
             keyResolver = { s ->
                 GalleryThumbnailPreheater.ResolvedThumbnail(
@@ -57,8 +58,39 @@ class GalleryThumbnailPreheaterQueueTest {
 
         assertTrue("Expected bounded concurrency <= 5, got ${peak.get()}", peak.get() in 1..5)
         assertEquals(14, warmedIds.size)
+        assertEquals(2, result.failedCount)
         assertTrue("4" !in warmedIds)
         assertTrue("9" !in warmedIds)
+    }
+
+    @Test
+    fun `warmWithBoundedPool skips hung thumbnails after timeout without blocking batch`() = runBlocking {
+        val items = listOf(sub("1"), sub("2"), sub("3"), sub("4"))
+        val warmedKeys = ConcurrentHashMap.newKeySet<String>()
+        val result = GalleryThumbnailPreheater.warmWithBoundedPool(
+            submissions = items,
+            maxConcurrent = 2,
+            perItemTimeoutMs = 60L,
+            warmedKeys = warmedKeys,
+            keyResolver = { s ->
+                GalleryThumbnailPreheater.ResolvedThumbnail(
+                    dedupeKey = "${s.thumbnailUrl}|f=false",
+                    url = s.thumbnailUrl,
+                    widthPx = 300,
+                    heightPx = 200
+                )
+            },
+            executor = { item ->
+                if (item.url.contains("/2@")) {
+                    delay(5_000L)
+                }
+                true
+            },
+            onSubmissionWarmed = {}
+        )
+
+        assertEquals(setOf("1", "3", "4"), result.warmedIds)
+        assertEquals(1, result.failedCount)
     }
 
     @Test

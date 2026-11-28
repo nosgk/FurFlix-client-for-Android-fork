@@ -53,11 +53,17 @@ class RetryImageState internal constructor(
 ) {
     var attempt by mutableIntStateOf(0)
         private set
+    var manualRound by mutableIntStateOf(0)
+        private set
     var lastError by mutableStateOf<Throwable?>(null)
         private set
 
     val effectiveUrl: String
-        get() = if (attempt == 0) url else "${url.substringBefore('#')}#r$attempt"
+        get() = if (attempt == 0 && manualRound == 0) {
+            url
+        } else {
+            "${url.substringBefore('#')}#r${manualRound}_$attempt"
+        }
 
     val exhausted: Boolean
         get() = lastError != null && attempt >= maxRetries
@@ -73,6 +79,11 @@ class RetryImageState internal constructor(
     fun retry() {
         if (attempt < maxRetries) {
             attempt++
+            lastError = null
+        } else {
+            // 手动重试突破自动退避次数上限：开启新一轮 r{round}_0 请求，保证「重试」按钮真实有效
+            manualRound++
+            attempt = 0
             lastError = null
         }
     }

@@ -96,6 +96,7 @@ class TagSearchViewModel(
     fun preloadNextPages(count: Int) = galleryPager.preloadNextPages(count)
     fun cancelPreload() = galleryPager.cancelPreload()
     fun clearPreloadError() = galleryPager.clearPreloadError()
+    fun retryFailure() = galleryPager.retryLastFailure()
 
     init {
         loadSearch()
@@ -104,6 +105,8 @@ class TagSearchViewModel(
     fun loadSearch(newQuery: String = _searchQuery.value, filters: com.furflix.app.data.model.SearchFilters? = null) {
         if (filters != null) _searchFilters.value = filters
         if (newQuery != _searchQuery.value) _searchQuery.value = newQuery
+        _errorMessage.value = null
+        _isLoading.value = true
         val trimmed = newQuery.trim()
         if (trimmed.isNotEmpty()) {
             viewModelScope.launch {

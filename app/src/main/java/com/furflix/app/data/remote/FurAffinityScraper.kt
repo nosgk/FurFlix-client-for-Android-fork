@@ -592,6 +592,10 @@ object FurAffinityScraper {
 
             val items = parseSearchResults(doc)
             val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
+            val estimatedTotal = meta.totalPages ?: GalleryPaginationLogic.computePageCount(
+                folder.count.takeIf { it > 0 },
+                com.furflix.app.data.SEARCH_PAGE_SIZE
+            )
             val key = "$username:${folder.id}"
             if (meta.nextUrl != null) {
                 folderNextUrls[key] = meta.nextUrl
@@ -602,7 +606,7 @@ object FurAffinityScraper {
                 page = effectivePage,
                 submissions = items,
                 rawCount = items.size,
-                totalPages = meta.totalPages,
+                totalPages = estimatedTotal,
                 hasNext = meta.hasNext,
                 hasPrev = meta.hasPrev,
                 nextUrl = meta.nextUrl,

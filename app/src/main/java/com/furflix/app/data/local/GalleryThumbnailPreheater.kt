@@ -13,7 +13,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 画廊缩略图预热配置：与 [com.furflix.app.ui.components.SubmissionCard] 保持同一套
@@ -37,6 +39,12 @@ data class ThumbnailWarmingSpec(
 object GalleryThumbnailPreheater {
 
     const val MAX_CONCURRENT_THUMBNAILS = 5
+    const val THUMBNAIL_WARM_TIMEOUT_MS = 6_000L
+
+    data class WarmBatchResult(
+        val warmedIds: Set<String> = emptySet(),
+        val failedCount: Int = 0
+    )
 
     private val warmedUrlKeys = ConcurrentHashMap.newKeySet<String>()
 
@@ -64,14 +72,16 @@ object GalleryThumbnailPreheater {
         context: Context,
         submissions: List<Submission>,
         spec: ThumbnailWarmingSpec,
+        perItemTimeoutMs: Long = THUMBNAIL_WARM_TIMEOUT_MS,
         onSubmissionWarmed: (String) -> Unit
-    ) {
-        if (submissions.isEmpty()) return
+    ): WarmBatchResult {
+        if (submissions.isEmpty()) return WarmBatchResult()
         val appContext = context.applicationContext
         val loader = ImageLoaderFactory.getInstance(appContext)
-        warmWithBoundedPool(
+        return warmWithBoundedPool(
             submissions = submissions,
             maxConcurrent = MAX_CONCURRENT_THUMBNAILS,
+            perItemTimeoutMs = perItemTimeoutMs,
             warmedKeys = warmedUrlKeys,
             keyResolver = { submission ->
                 resolveThumbnailRequestSpec(submission, spec)?.let { (url, widthPx, heightPx) ->
@@ -106,36 +116,55 @@ object GalleryThumbnailPreheater {
     internal suspend fun warmWithBoundedPool(
         submissions: List<Submission>,
         maxConcurrent: Int = MAX_CONCURRENT_THUMBNAILS,
+        perItemTimeoutMs: Long = THUMBNAIL_WARM_TIMEOUT_MS,
         warmedKeys: MutableSet<String> = warmedUrlKeys,
         keyResolver: (Submission) -> ResolvedThumbnail?,
         executor: suspend (ResolvedThumbnail) -> Boolean,
         onSubmissionWarmed: (String) -> Unit
-    ) {
-        if (submissions.isEmpty()) return
+    ): WarmBatchResult {
+        if (submissions.isEmpty()) return WarmBatchResult()
         val semaphore = Semaphore(maxConcurrent.coerceAtLeast(1))
+        val warmedIds = ConcurrentHashMap.newKeySet<String>()
+        val failedCount = AtomicInteger(0)
         coroutineScope {
             for (submission in submissions) {
-                val resolved = keyResolver(submission) ?: continue
+                val resolved = keyResolver(submission)
+                if (resolved == null) {
+                    failedCount.incrementAndGet()
+                    continue
+                }
                 if (warmedKeys.contains(resolved.dedupeKey)) {
+                    warmedIds.add(submission.id)
                     onSubmissionWarmed(submission.id)
                     continue
                 }
                 launch {
                     semaphore.withPermit {
-                        try {
-                            if (executor(resolved)) {
-                                warmedKeys.add(resolved.dedupeKey)
-                                onSubmissionWarmed(submission.id)
-                            }
+                        val succeeded = try {
+                            withTimeoutOrNull(perItemTimeoutMs.coerceAtLeast(1L)) {
+                                executor(resolved)
+                            } == true
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
                             // 单张缩略图加载失败不阻塞整页预热流程
+                            false
+                        }
+                        if (succeeded) {
+                            warmedKeys.add(resolved.dedupeKey)
+                            warmedIds.add(submission.id)
+                            onSubmissionWarmed(submission.id)
+                        } else {
+                            failedCount.incrementAndGet()
                         }
                     }
                 }
             }
         }
+        return WarmBatchResult(
+            warmedIds = warmedIds.toSet(),
+            failedCount = failedCount.get()
+        )
     }
 
     fun clear() {

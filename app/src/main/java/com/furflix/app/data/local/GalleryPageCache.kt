@@ -1,10 +1,22 @@
 package com.furflix.app.data.local
 
+import android.content.Context
 import com.furflix.app.data.model.CachedGalleryPage
 import com.furflix.app.data.model.GalleryPagePayload
+import com.furflix.app.data.model.SearchQueryStats
+import com.furflix.app.data.model.Submission
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.TreeMap
 
 /**
@@ -58,8 +70,29 @@ class GalleryPageStore(
         buckets[contextKey]?.pages?.get(page)
     }
 
+    fun getHighestCachedPageBefore(contextKey: String, targetPage: Int): CachedGalleryPage? = synchronized(lock) {
+        val bucket = buckets[contextKey] ?: return@synchronized null
+        bucket.pages.entries
+            .filter { it.key < targetPage }
+            .maxByOrNull { it.key }
+            ?.value
+    }
+
     fun getKnownTotalPages(contextKey: String): Int? = synchronized(lock) {
         buckets[contextKey]?.knownTotalPages
+    }
+
+    fun updateKnownTotalPages(contextKey: String, totalPages: Int?) {
+        if (contextKey.isEmpty() || totalPages == null || totalPages < 1) return
+        var changed = false
+        synchronized(lock) {
+            val bucket = touchLocked(contextKey)
+            if (bucket.knownTotalPages == null) {
+                bucket.knownTotalPages = totalPages
+                changed = true
+            }
+        }
+        if (changed) bumpRevision()
     }
 
     fun getCachedPageNumbers(contextKey: String): List<Int> = synchronized(lock) {
@@ -183,6 +216,92 @@ class GalleryPageStore(
         bumpRevision()
     }
 
+    @Serializable
+    internal data class DiskPageEntry(
+        val page: Int,
+        val submissions: List<Submission> = emptyList(),
+        val rawCount: Int = 0,
+        val totalPages: Int? = null,
+        val hasNext: Boolean = false,
+        val hasPrev: Boolean = false,
+        val nextUrl: String? = null,
+        val prevUrl: String? = null,
+        val visited: Boolean = false,
+        val warmedThumbIds: List<String> = emptyList(),
+        val preheatCompleted: Boolean = false
+    )
+
+    @Serializable
+    internal data class DiskBucketEntry(
+        val knownTotalPages: Int? = null,
+        val pages: List<DiskPageEntry> = emptyList()
+    )
+
+    internal fun snapshotForDisk(maxContexts: Int = 12, maxPagesPerCtx: Int = 12): Map<String, DiskBucketEntry> =
+        synchronized(lock) {
+            val entries = buckets.entries.toList().takeLast(maxContexts)
+            val result = LinkedHashMap<String, DiskBucketEntry>(entries.size)
+            for ((ctxKey, bucket) in entries) {
+                val pages = bucket.pages.values
+                    .filter { it.visited || it.preheatCompleted || it.warmedThumbIds.isNotEmpty() }
+                    .take(maxPagesPerCtx)
+                    .map { p ->
+                        DiskPageEntry(
+                            page = p.page,
+                            submissions = p.submissions,
+                            rawCount = p.rawCount,
+                            totalPages = p.totalPages,
+                            hasNext = p.hasNext,
+                            hasPrev = p.hasPrev,
+                            nextUrl = p.nextUrl,
+                            prevUrl = p.prevUrl,
+                            visited = p.visited,
+                            warmedThumbIds = p.warmedThumbIds.toList(),
+                            preheatCompleted = p.preheatCompleted
+                        )
+                    }
+                if (pages.isNotEmpty()) {
+                    result[ctxKey] = DiskBucketEntry(
+                        knownTotalPages = bucket.knownTotalPages,
+                        pages = pages
+                    )
+                }
+            }
+            result
+        }
+
+    internal fun restoreFromDiskSnapshot(snapshot: Map<String, DiskBucketEntry>) {
+        if (snapshot.isEmpty()) return
+        var restoredAny = false
+        synchronized(lock) {
+            for ((ctxKey, diskBucket) in snapshot) {
+                val existing = buckets[ctxKey]
+                if (existing != null && existing.pages.isNotEmpty()) continue
+                val bucket = touchLocked(ctxKey)
+                if (diskBucket.knownTotalPages != null && bucket.knownTotalPages == null) {
+                    bucket.knownTotalPages = diskBucket.knownTotalPages
+                }
+                for (dp in diskBucket.pages) {
+                    bucket.pages[dp.page] = CachedGalleryPage(
+                        page = dp.page,
+                        submissions = dp.submissions,
+                        rawCount = dp.rawCount,
+                        totalPages = dp.totalPages,
+                        hasNext = dp.hasNext,
+                        hasPrev = dp.hasPrev,
+                        nextUrl = dp.nextUrl,
+                        prevUrl = dp.prevUrl,
+                        visited = dp.visited,
+                        warmedThumbIds = dp.warmedThumbIds.toSet(),
+                        preheatCompleted = dp.preheatCompleted
+                    )
+                    restoredAny = true
+                }
+            }
+        }
+        if (restoredAny) bumpRevision()
+    }
+
     private fun updateKnownTotalPagesLocked(bucket: ContextBucket, payload: GalleryPagePayload) {
         val incomingTotal = payload.totalPages
         if (incomingTotal != null && incomingTotal >= 1) {
@@ -217,7 +336,56 @@ class GalleryPageStore(
     }
 }
 
-/** 进程级共享画廊分页缓存单例。 */
+/** 进程级共享画廊分页缓存单例 + 磁盘略缩图预热索引持久层。 */
 object GalleryPageCache {
     val store = GalleryPageStore()
+
+    private val diskScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val json = Json { ignoreUnknownKeys = true }
+    private val diskSerializer = MapSerializer(
+        String.serializer(),
+        GalleryPageStore.DiskBucketEntry.serializer()
+    )
+
+    @Volatile
+    private var cacheFile: File? = null
+
+    @Volatile
+    private var loadedFromDisk = false
+
+    fun ensureLoaded(context: Context) {
+        val target = cacheFile ?: File(context.applicationContext.cacheDir, "gallery_page_cache_v1.json")
+            .also { cacheFile = it }
+        if (loadedFromDisk) return
+        loadedFromDisk = true
+        runCatching {
+            if (target.exists()) {
+                val raw = target.readText(Charsets.UTF_8)
+                if (raw.isNotBlank()) {
+                    val decoded = json.decodeFromString(diskSerializer, raw)
+                    store.restoreFromDiskSnapshot(decoded)
+                }
+            }
+        }
+    }
+
+    fun persistAsync(context: Context) {
+        val target = cacheFile ?: File(context.applicationContext.cacheDir, "gallery_page_cache_v1.json")
+            .also { cacheFile = it }
+        diskScope.launch {
+            runCatching {
+                val snap = store.snapshotForDisk()
+                val encoded = json.encodeToString(diskSerializer, snap)
+                target.writeText(encoded, Charsets.UTF_8)
+            }
+        }
+    }
+
+    fun clearAll(context: Context? = null) {
+        store.clearAll()
+        val target = cacheFile ?: context?.let {
+            File(it.applicationContext.cacheDir, "gallery_page_cache_v1.json")
+        }
+        runCatching { target?.delete() }
+    }
 }

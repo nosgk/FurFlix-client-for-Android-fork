@@ -169,6 +169,7 @@ fun UserProfileScreen(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
     )
     val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val pagerOffsetDp by repository.galleryPagerOffsetFlow.collectAsState(initial = -12f to 68f)
     val warmingSpec = rememberThumbnailWarmingSpec(
         columnsPref = gridColumnsPref,
         compact = viewMode != GalleryViewMode.LIST,
@@ -852,34 +853,6 @@ fun UserProfileScreen(
                             nodes = galleryTimelineNodes,
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
-                        if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
-                            GalleryPaginationOverlay(
-                                state = paginationState,
-                                preloadCount = preloadPageCount,
-                                collapsed = pagerCollapsed,
-                                onToggleCollapse = {
-                                    screenScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
-                                },
-                                onPrevPage = { viewModel.prevGalleryPage() },
-                                onNextPage = { viewModel.nextGalleryPage() },
-                                onJumpToPage = { page -> viewModel.jumpToGalleryPage(page) },
-                                onPreloadCountChange = { count ->
-                                    screenScope.launch { repository.savePreloadPageCount(count) }
-                                },
-                                onPreloadClick = {
-                                    if (paginationState.isPreloading) {
-                                        viewModel.cancelGalleryPreload()
-                                    } else {
-                                        viewModel.preloadNextGalleryPages(preloadPageCount)
-                                    }
-                                },
-                                onDismissError = { viewModel.clearGalleryPreloadError() },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .zIndex(3f)
-                                    .padding(top = 8.dp, end = 22.dp)
-                            )
-                        }
                     }
                 } // close scrubber overlay Box
                 }
@@ -905,6 +878,43 @@ fun UserProfileScreen(
                 selectedIndex = selectedTab,
                 hazeState = hazeState,
                 onTabSelected = { selectTab(it, fromBottom = true) }
+            )
+        }
+        if ((selectedTab == UserViewModel.TAB_GALLERY ||
+                selectedTab == UserViewModel.TAB_FAVORITES) &&
+            paginationState.contextKey.isNotEmpty() &&
+            !(isLoading && submissions.isEmpty())
+        ) {
+            GalleryPaginationOverlay(
+                state = paginationState,
+                preloadCount = preloadPageCount,
+                collapsed = pagerCollapsed,
+                offsetDp = pagerOffsetDp,
+                onOffsetChange = { xDp, yDp ->
+                    screenScope.launch { repository.saveGalleryPagerOffset(xDp, yDp) }
+                },
+                onToggleCollapse = {
+                    screenScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                },
+                onPrevPage = { viewModel.prevGalleryPage() },
+                onNextPage = { viewModel.nextGalleryPage() },
+                onJumpToPage = { page -> viewModel.jumpToGalleryPage(page) },
+                onPreloadCountChange = { count ->
+                    screenScope.launch { repository.savePreloadPageCount(count) }
+                },
+                onPreloadClick = {
+                    if (paginationState.isPreloading) {
+                        viewModel.cancelGalleryPreload()
+                    } else {
+                        viewModel.preloadNextGalleryPages(preloadPageCount)
+                    }
+                },
+                onRetryError = { viewModel.retryGalleryFailure() },
+                onDismissError = { viewModel.clearGalleryPreloadError() },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .zIndex(10f)
             )
         }
     }

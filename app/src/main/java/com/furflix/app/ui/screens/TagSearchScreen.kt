@@ -84,6 +84,7 @@ fun TagSearchScreen(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
     )
     val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val pagerOffsetDp by repository.galleryPagerOffsetFlow.collectAsState(initial = -12f to 68f)
     // 搜索结果视图与首页搜索 tab 共用同一偏好（紧凑/瀑布流/大图/列表）
     val searchView by repository.searchViewModeFlow.collectAsState(
         initial = com.furflix.app.data.model.SearchResultView.MASONRY
@@ -126,6 +127,7 @@ fun TagSearchScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold { paddingValues ->
         Box(
             modifier = Modifier
@@ -476,36 +478,43 @@ fun TagSearchScreen(
                     }
                 }
             }
-            if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
-                    GalleryPaginationOverlay(
-                        state = paginationState,
-                        preloadCount = preloadPageCount,
-                        collapsed = pagerCollapsed,
-                        onToggleCollapse = {
-                            coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
-                        },
-                        onPrevPage = { viewModel.prevPage() },
-                        onNextPage = { viewModel.nextPage() },
-                        onJumpToPage = { page -> viewModel.jumpToPage(page) },
-                        onPreloadCountChange = { count ->
-                            coroutineScope.launch { repository.savePreloadPageCount(count) }
-                        },
-                        onPreloadClick = {
-                            if (paginationState.isPreloading) {
-                                viewModel.cancelPreload()
-                            } else {
-                                viewModel.preloadNextPages(preloadPageCount)
-                            }
-                        },
-                        onDismissError = { viewModel.clearPreloadError() },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .zIndex(3f)
-                            .padding(top = 8.dp, end = 22.dp)
-                    )
-                }
             }
         }
+    }
+    }
+    if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
+        GalleryPaginationOverlay(
+            state = paginationState,
+            preloadCount = preloadPageCount,
+            collapsed = pagerCollapsed,
+            offsetDp = pagerOffsetDp,
+            onOffsetChange = { xDp, yDp ->
+                coroutineScope.launch { repository.saveGalleryPagerOffset(xDp, yDp) }
+            },
+            onToggleCollapse = {
+                coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+            },
+            onPrevPage = { viewModel.prevPage() },
+            onNextPage = { viewModel.nextPage() },
+            onJumpToPage = { page -> viewModel.jumpToPage(page) },
+            onPreloadCountChange = { count ->
+                coroutineScope.launch { repository.savePreloadPageCount(count) }
+            },
+            onPreloadClick = {
+                if (paginationState.isPreloading) {
+                    viewModel.cancelPreload()
+                } else {
+                    viewModel.preloadNextPages(preloadPageCount)
+                }
+            },
+            onRetryError = { viewModel.retryFailure() },
+            onDismissError = { viewModel.clearPreloadError() },
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .zIndex(10f)
+        )
     }
 }
 }

@@ -154,6 +154,8 @@ fun HomeScreen(
     val browsePagination by viewModel.browsePagination.collectAsState()
     val latestPagination by viewModel.latestPagination.collectAsState()
     val searchPagination by viewModel.searchPagination.collectAsState()
+    val favoritesPagination by watchlistViewModel.favoritesPagination.collectAsState()
+    val favoritesList by watchlistViewModel.favoritesList.collectAsState()
     // 收藏夹页(page 3)的下拉刷新走 WatchlistViewModel,复位条件要一并看它的加载态
     val watchlistIsLoading by watchlistViewModel.isLoading.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -214,6 +216,8 @@ fun HomeScreen(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
     )
     val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val pagerOffsetDp by repository.galleryPagerOffsetFlow.collectAsState(initial = -12f to 68f)
+    var profileFavoritesActive by remember { mutableStateOf(true) }
     val homeWarmingSpec = rememberThumbnailWarmingSpec(
         columnsPref = gridColumnsPref,
         compact = viewMode != GalleryViewMode.LIST,
@@ -286,6 +290,7 @@ fun HomeScreen(
     var profileScrollToTopTrigger by remember { mutableIntStateOf(0) }
 
     val focusManager = LocalFocusManager.current
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         modifier = Modifier.pointerInput(Unit) {
             detectTapGestures(onTap = {
@@ -869,37 +874,6 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        if (!(page == 1 && !isLoggedIn) &&
-                            !(isLoading && submissions.isEmpty()) &&
-                            pagePagination.contextKey.isNotEmpty()
-                        ) {
-                            GalleryPaginationOverlay(
-                                state = pagePagination,
-                                preloadCount = preloadPageCount,
-                                collapsed = pagerCollapsed,
-                                onToggleCollapse = {
-                                    coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
-                                },
-                                onPrevPage = { viewModel.prevPageForTab(page) },
-                                onNextPage = { viewModel.nextPageForTab(page) },
-                                onJumpToPage = { targetPage -> viewModel.jumpToPageForTab(page, targetPage) },
-                                onPreloadCountChange = { count ->
-                                    coroutineScope.launch { repository.savePreloadPageCount(count) }
-                                },
-                                onPreloadClick = {
-                                    if (pagePagination.isPreloading) {
-                                        viewModel.cancelPreloadForTab(page)
-                                    } else {
-                                        viewModel.preloadNextPagesForTab(page, preloadPageCount)
-                                    }
-                                },
-                                onDismissError = { viewModel.clearPreloadErrorForTab(page) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .zIndex(3f)
-                                    .padding(top = 8.dp, end = 22.dp)
-                            )
-                        }
                         }
                     }
                     2 -> {
@@ -1446,37 +1420,6 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        if (hasSearched &&
-                            searchPagination.contextKey.isNotEmpty() &&
-                            !(isLoading && searchSubmissions.isEmpty())
-                        ) {
-                            GalleryPaginationOverlay(
-                                state = searchPagination,
-                                preloadCount = preloadPageCount,
-                                collapsed = pagerCollapsed,
-                                onToggleCollapse = {
-                                    coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
-                                },
-                                onPrevPage = { viewModel.prevPageForTab(2) },
-                                onNextPage = { viewModel.nextPageForTab(2) },
-                                onJumpToPage = { targetPage -> viewModel.jumpToPageForTab(2, targetPage) },
-                                onPreloadCountChange = { count ->
-                                    coroutineScope.launch { repository.savePreloadPageCount(count) }
-                                },
-                                onPreloadClick = {
-                                    if (searchPagination.isPreloading) {
-                                        viewModel.cancelPreloadForTab(2)
-                                    } else {
-                                        viewModel.preloadNextPagesForTab(2, preloadPageCount)
-                                    }
-                                },
-                                onDismissError = { viewModel.clearPreloadErrorForTab(2) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .zIndex(3f)
-                                    .padding(top = 8.dp, end = 22.dp)
-                            )
-                        }
                         }
                         }
                     }
@@ -1507,6 +1450,7 @@ fun HomeScreen(
                             scrollToTopTrigger = profileScrollToTopTrigger,
                             onRegisterScrollSource = { source -> registerScrollSource(3, source) },
                             barsVisible = barsVisible,
+                            onMyFavoritesActiveChanged = { profileFavoritesActive = it },
                             viewModel = watchlistViewModel
                         )
                     }
@@ -1578,6 +1522,67 @@ fun HomeScreen(
                 )
             }
         }
+    }
+
+    val activeTab = pagerState.currentPage
+    val activePaginationState = when (activeTab) {
+        0 -> if (browsePagination.contextKey.isNotEmpty() && !(isLoading && browseSubmissions.isEmpty())) browsePagination else null
+        1 -> if (isLoggedIn && latestPagination.contextKey.isNotEmpty() && !(isLoading && latestSubmissions.isEmpty())) latestPagination else null
+        2 -> if (hasSearched && searchPagination.contextKey.isNotEmpty() && !(isLoading && searchSubmissions.isEmpty())) searchPagination else null
+        3 -> if (profileFavoritesActive && favoritesPagination.contextKey.isNotEmpty() && !(watchlistIsLoading && favoritesList.isEmpty())) favoritesPagination else null
+        else -> null
+    }
+    if (activePaginationState != null) {
+        GalleryPaginationOverlay(
+            state = activePaginationState,
+            preloadCount = preloadPageCount,
+            collapsed = pagerCollapsed,
+            offsetDp = pagerOffsetDp,
+            onOffsetChange = { xDp, yDp ->
+                coroutineScope.launch { repository.saveGalleryPagerOffset(xDp, yDp) }
+            },
+            onToggleCollapse = {
+                coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+            },
+            onPrevPage = {
+                if (activeTab == 3) watchlistViewModel.prevFavoritesPage()
+                else viewModel.prevPageForTab(activeTab)
+            },
+            onNextPage = {
+                if (activeTab == 3) watchlistViewModel.nextFavoritesPage()
+                else viewModel.nextPageForTab(activeTab)
+            },
+            onJumpToPage = { targetPage ->
+                if (activeTab == 3) watchlistViewModel.jumpToFavoritesPage(targetPage)
+                else viewModel.jumpToPageForTab(activeTab, targetPage)
+            },
+            onPreloadCountChange = { count ->
+                coroutineScope.launch { repository.savePreloadPageCount(count) }
+            },
+            onPreloadClick = {
+                if (activeTab == 3) {
+                    if (activePaginationState.isPreloading) watchlistViewModel.cancelFavoritesPreload()
+                    else watchlistViewModel.preloadNextFavoritesPages(preloadPageCount)
+                } else {
+                    if (activePaginationState.isPreloading) viewModel.cancelPreloadForTab(activeTab)
+                    else viewModel.preloadNextPagesForTab(activeTab, preloadPageCount)
+                }
+            },
+            onRetryError = {
+                if (activeTab == 3) watchlistViewModel.retryFavoritesFailure()
+                else viewModel.retryTabFailure(activeTab)
+            },
+            onDismissError = {
+                if (activeTab == 3) watchlistViewModel.clearFavoritesPreloadError()
+                else viewModel.clearPreloadErrorForTab(activeTab)
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .zIndex(10f)
+        )
+    }
     }
 }
 

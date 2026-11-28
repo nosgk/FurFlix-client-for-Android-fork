@@ -100,6 +100,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun preloadNextFavoritesPages(count: Int) = favoritesPager.preloadNextPages(count)
     fun cancelFavoritesPreload() = favoritesPager.cancelPreload()
     fun clearFavoritesPreloadError() = favoritesPager.clearPreloadError()
+    fun retryFavoritesFailure() = favoritesPager.retryLastFailure()
 
     init {
         _loggedInUsername.value = repository.getUsername()
@@ -173,6 +174,8 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
             TAB_FAVORITES -> {
                 favoritesPage = 1
                 favoritesMore = true
+                _errorMessage.value = null
+                _isLoading.value = true
                 viewModelScope.launch {
                     val username = repository.getUsername()
                     if (username.isEmpty()) {
@@ -191,6 +194,16 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     favoritesPager.invalidateCurrentContext()
                     favoritesPager.loadPage(1, forceNetwork = true)
+                    // 异步补充自身收藏总数，用于展示准确总页数（每页 72 条）
+                    launch {
+                        val total = runCatching { repository.getUserProfile(username)?.favoritesCount }.getOrNull()
+                        favoritesPager.hintTotalPages(
+                            com.furflix.app.data.model.GalleryPaginationLogic.computePageCount(
+                                total,
+                                com.furflix.app.data.SEARCH_PAGE_SIZE
+                            )
+                        )
+                    }
                 }
                 return
             }

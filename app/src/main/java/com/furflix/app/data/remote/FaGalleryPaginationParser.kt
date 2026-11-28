@@ -40,7 +40,10 @@ object FaGalleryPaginationParser {
         }?.attr("value")?.trim()?.toIntOrNull()
 
         val maxSelectPage = doc.select("select[name=page] option")
-            .mapNotNull { it.attr("value").trim().toIntOrNull() }
+            .mapNotNull { opt ->
+                opt.attr("value").trim().toIntOrNull()
+                    ?: Regex("\\d+").find(opt.text())?.value?.toIntOrNull()
+            }
             .maxOrNull()
 
         val hasNext = nextBtn != null && !nextBtn.hasAttr("disabled")
