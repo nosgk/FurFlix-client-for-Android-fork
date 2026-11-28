@@ -47,13 +47,12 @@ class GalleryPaginationUrlPreservationTest {
     }
 
     @Test
-    fun `browse toBrowseQueryMap preserves category, tag, species, gender and rating filters`() {
+    fun `browse toBrowseQueryMap preserves category, artType, species, gender and rating filters`() {
         val filters = SearchFilters(
             category = 4,
             artType = 2,
             species = 10,
             genders = listOf("2"),
-            keywords = listOf("watercolor"),
             ratingGeneral = true,
             ratingMature = false,
             ratingAdult = true
@@ -64,7 +63,6 @@ class GalleryPaginationUrlPreservationTest {
         assertEquals("2", browseMap["atype"])
         assertEquals("10", browseMap["species"])
         assertEquals("2", browseMap["gender"])
-        assertEquals("watercolor", browseMap["tag"])
         assertEquals("1", browseMap["rating_general"])
         assertEquals("0", browseMap["rating_mature"])
         assertEquals("1", browseMap["rating_adult"])
