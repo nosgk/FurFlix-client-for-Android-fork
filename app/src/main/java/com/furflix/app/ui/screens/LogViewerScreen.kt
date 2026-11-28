@@ -118,6 +118,17 @@ fun LogViewerScreen(
     val hazeState = remember { HazeState() }
     val repository = remember(context) { FurRepository.getInstance(context) }
 
+    // 组合期解析 Toast 与分享文案（避免 @Composable 内调 LocalContext.current.getString 触发 LocalContextGetResourceValueCall）
+    val emptyToastText = stringResource(R.string.log_viewer_empty)
+    val copiedToastText = stringResource(R.string.log_viewer_copied)
+    val copiedTailToastText = stringResource(R.string.log_viewer_copied_tail)
+    val pathCopiedToastText = stringResource(R.string.log_viewer_path_copied)
+    val clearOldNoneToastText = stringResource(R.string.log_viewer_clear_old_none)
+    val clearedToastText = stringResource(R.string.log_cleared_toast)
+    val shareTitleText = stringResource(R.string.log_viewer_share_file)
+    val shareFailedText = stringResource(R.string.log_viewer_share_failed)
+    val folderUnsupportedText = stringResource(R.string.log_viewer_open_folder_unsupported)
+
     val logDirPath by AppLog.logDirPath.collectAsState()
     val activeFileName by AppLog.activeFileName.collectAsState()
     val fileRevision by AppLog.fileRevision.collectAsState()
@@ -255,18 +266,17 @@ fun LogViewerScreen(
                                 if (text.isBlank()) {
                                     Toast.makeText(
                                         context,
-                                        context.getString(R.string.log_viewer_empty),
+                                        emptyToastText,
                                         Toast.LENGTH_SHORT
                                     ).show()
                                     return@launch
                                 }
                                 copyToClipboard(context, "FurFlix Logs", text)
-                                val toastId = if (truncated) {
-                                    R.string.log_viewer_copied_tail
-                                } else {
-                                    R.string.log_viewer_copied
-                                }
-                                Toast.makeText(context, context.getString(toastId), Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    if (truncated) copiedTailToastText else copiedToastText,
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     ) {
@@ -280,7 +290,13 @@ fun LogViewerScreen(
                         onClick = {
                             val targetFile = selectedMeta?.file ?: return@IconButton
                             scope.launch {
-                                shareLogFile(context, targetFile)
+                                shareLogFile(
+                                    context = context,
+                                    file = targetFile,
+                                    shareTitle = shareTitleText,
+                                    shareFailedText = shareFailedText,
+                                    emptyText = emptyToastText
+                                )
                             }
                         }
                     ) {
@@ -352,14 +368,14 @@ fun LogViewerScreen(
                         copyToClipboard(context, "FurFlix Log Path", logDirPath)
                         Toast.makeText(
                             context,
-                            context.getString(R.string.log_viewer_path_copied),
+                            pathCopiedToastText,
                             Toast.LENGTH_SHORT
                         ).show()
                     }
                 },
                 onOpenFolder = {
                     if (logDirPath.isNotBlank()) {
-                        openLogFolderSafely(context, logDirPath)
+                        openLogFolderSafely(context, logDirPath, folderUnsupportedText)
                     }
                 }
             )
@@ -383,7 +399,7 @@ fun LogViewerScreen(
                     if (oldFilesCount == 0) {
                         Toast.makeText(
                             context,
-                            context.getString(R.string.log_viewer_clear_old_none),
+                            clearOldNoneToastText,
                             Toast.LENGTH_SHORT
                         ).show()
                     } else {
@@ -532,6 +548,7 @@ fun LogViewerScreen(
 
     // 删除单个日志文件确认
     pendingDeleteFile?.let { target ->
+        val fileDeletedText = stringResource(R.string.log_viewer_file_deleted, target.name)
         AlertDialog(
             onDismissRequest = { pendingDeleteFile = null },
             title = { Text(stringResource(R.string.log_viewer_delete_file_title)) },
@@ -549,7 +566,7 @@ fun LogViewerScreen(
                                 }
                                 Toast.makeText(
                                     context,
-                                    context.getString(R.string.log_viewer_file_deleted, target.name),
+                                    fileDeletedText,
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
@@ -572,6 +589,7 @@ fun LogViewerScreen(
     // 一键清空旧日志确认
     if (showClearOldConfirm) {
         val count = logFiles.count { !it.isActive }
+        val clearOldDoneText = stringResource(R.string.log_viewer_clear_old_done, count)
         AlertDialog(
             onDismissRequest = { showClearOldConfirm = false },
             title = { Text(stringResource(R.string.log_viewer_clear_old_title)) },
@@ -586,9 +604,14 @@ fun LogViewerScreen(
                                 selectedFilePath = AppLog.activeSessionFile()?.absolutePath
                                 loadedEntries = emptyList()
                             }
+                            val toastText = if (removed == count) {
+                                clearOldDoneText
+                            } else {
+                                formatClearOldDone(context, removed)
+                            }
                             Toast.makeText(
                                 context,
-                                context.getString(R.string.log_viewer_clear_old_done, removed),
+                                toastText,
                                 Toast.LENGTH_SHORT
                             ).show()
                             manualRefreshTick++
@@ -629,7 +652,7 @@ fun LogViewerScreen(
                             loadedEntries = emptyList()
                             Toast.makeText(
                                 context,
-                                context.getString(R.string.log_cleared_toast),
+                                clearedToastText,
                                 Toast.LENGTH_SHORT
                             ).show()
                             manualRefreshTick++
@@ -1090,7 +1113,16 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     cm?.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
-private suspend fun shareLogFile(context: Context, file: File) {
+private fun formatClearOldDone(context: Context, removed: Int): String =
+    context.getString(R.string.log_viewer_clear_old_done, removed)
+
+private suspend fun shareLogFile(
+    context: Context,
+    file: File,
+    shareTitle: String,
+    shareFailedText: String,
+    emptyText: String
+) {
     AppLog.flush()
     val authority = "${context.packageName}.fileprovider"
     val fileUri = runCatching { FileProvider.getUriForFile(context, authority, file) }.getOrNull()
@@ -1101,25 +1133,17 @@ private suspend fun shareLogFile(context: Context, file: File) {
             putExtra(Intent.EXTRA_STREAM, fileUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(intent, context.getString(R.string.log_viewer_share_file))
+        val chooser = Intent.createChooser(intent, shareTitle)
         runCatching { context.startActivity(chooser) }
             .onFailure {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.log_viewer_share_failed),
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(context, shareFailedText, Toast.LENGTH_SHORT).show()
             }
         return
     }
     // 回落：按尾部纯文本分享
     val (tailText, _) = AppLog.readTailForCopy(file)
     if (tailText.isBlank()) {
-        Toast.makeText(
-            context,
-            context.getString(R.string.log_viewer_empty),
-            Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(context, emptyText, Toast.LENGTH_SHORT).show()
         return
     }
     val fallback = Intent(Intent.ACTION_SEND).apply {
@@ -1128,19 +1152,17 @@ private suspend fun shareLogFile(context: Context, file: File) {
         putExtra(Intent.EXTRA_TEXT, tailText)
     }
     runCatching {
-        context.startActivity(
-            Intent.createChooser(fallback, context.getString(R.string.log_viewer_share_file))
-        )
+        context.startActivity(Intent.createChooser(fallback, shareTitle))
     }.onFailure {
-        Toast.makeText(
-            context,
-            context.getString(R.string.log_viewer_share_failed),
-            Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(context, shareFailedText, Toast.LENGTH_SHORT).show()
     }
 }
 
-private fun openLogFolderSafely(context: Context, dirPath: String) {
+private fun openLogFolderSafely(
+    context: Context,
+    dirPath: String,
+    unsupportedText: String
+) {
     val normalized = dirPath.replace('\\', '/')
     val primaryIdx = normalized.indexOf("/Android/data/")
     if (primaryIdx >= 0) {
@@ -1163,11 +1185,7 @@ private fun openLogFolderSafely(context: Context, dirPath: String) {
     if (tryStartActivity(context, resourceFolderIntent)) return
 
     copyToClipboard(context, "FurFlix Log Path", dirPath)
-    Toast.makeText(
-        context,
-        context.getString(R.string.log_viewer_open_folder_unsupported),
-        Toast.LENGTH_LONG
-    ).show()
+    Toast.makeText(context, unsupportedText, Toast.LENGTH_LONG).show()
 }
 
 private fun tryStartActivity(context: Context, intent: Intent): Boolean {

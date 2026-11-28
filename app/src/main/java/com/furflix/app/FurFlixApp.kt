@@ -1,6 +1,7 @@
 package com.furflix.app
 
 import android.app.Application
+import androidx.core.content.pm.PackageInfoCompat
 import coil3.SingletonImageLoader
 import com.furflix.app.data.lifecycle.AppLifecycleTracker
 import com.furflix.app.data.local.CacheJanitor
@@ -30,7 +31,8 @@ class FurFlixApp : Application() {
         }
         runCatching {
             val pkgInfo = packageManager.getPackageInfo(packageName, 0)
-            val versionTag = "v${pkgInfo.versionName ?: "?"}(${pkgInfo.longVersionCode}) API=${android.os.Build.VERSION.SDK_INT}"
+            val versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo)
+            val versionTag = "v${pkgInfo.versionName ?: "?"}($versionCode) API=${android.os.Build.VERSION.SDK_INT}"
             com.furflix.app.data.log.AppLog.init(this@FurFlixApp, versionTag)
         }.onFailure {
             runCatching { com.furflix.app.data.log.AppLog.init(this@FurFlixApp) }
