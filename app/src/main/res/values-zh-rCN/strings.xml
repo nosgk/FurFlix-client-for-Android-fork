@@ -778,5 +778,16 @@
     <string name="gallery_preload_error_guest">需登录后继续加载</string>
     <!-- %1$s = 错误详情 -->
     <string name="gallery_preload_error_generic">预加载异常：%1$s</string>
+    <string name="gallery_pager_drag_handle">拖动分页浮窗</string>
+    <!-- %1$d = 当前游标步进, %2$d = 总步数 -->
+    <string name="gallery_pager_jumping">正在跳页 %1$d/%2$d…</string>
+    <!-- %1$d = 实际到达的末页页码 -->
+    <string name="gallery_pager_end_reached_at">已到末页（第 %1$d 页）</string>
+    <!-- %1$d = 失败/超时页数, %2$d = 失败/超时缩略图张数 -->
+    <string name="gallery_preload_skipped_summary">预加载完成：已跳过失败 %1$d 页、%2$d 张缩略图</string>
+    <!-- %1$d = 失败/超时缩略图张数 -->
+    <string name="gallery_preload_skipped_thumbs">已跳过 %1$d 张超时/失败缩略图</string>
+    <!-- %1$d = 失败/超时页数 -->
+    <string name="gallery_preload_skipped_pages">已跳过 %1$d 个超时/失败页面</string>
 
 </resources>
