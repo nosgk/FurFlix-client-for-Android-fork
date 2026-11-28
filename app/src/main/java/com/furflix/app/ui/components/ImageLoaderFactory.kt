@@ -4,14 +4,27 @@ import android.content.Context
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.furflix.app.data.remote.CloudflareGate
+import com.furflix.app.data.remote.FaMediaClient
 import com.furflix.app.data.remote.FurAffinityScraper
+import com.furflix.app.data.remote.FurHeaders
+import com.furflix.app.data.remote.ImageLoadProgressInterceptor
+import com.furflix.app.data.remote.RetryInterceptor
+import com.furflix.app.data.remote.UserAgent
+import com.furflix.app.data.remote.isCloudflareChallenge
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import okio.Path.Companion.toPath
 import java.util.concurrent.TimeUnit
 
 object ImageLoaderFactory {
 
     private var imageLoader: ImageLoader? = null
+
+    @Volatile
+    private var okHttpClient: OkHttpClient? = null
 
     /**
      * 图片磁盘缓存配额（字节），-1 = 跟随可用空间百分比（Coil 默认 25%）。
@@ -22,19 +35,51 @@ object ImageLoaderFactory {
     var diskCacheLimitBytes: Long = -1L
 
     fun getInstance(context: Context): ImageLoader {
-        return imageLoader ?: createLoader(context).also { imageLoader = it }
+        return imageLoader ?: synchronized(this) {
+            imageLoader ?: createLoader(context.applicationContext).also { imageLoader = it }
+        }
+    }
+
+    /** CF 验证通过后驱逐图片链路连接池，避免旧 TCP 连接带着被拒历史继续 403。 */
+    fun evictConnectionPool() {
+        runCatching { okHttpClient?.connectionPool?.evictAll() }
     }
 
     fun reset() {
         val loader = imageLoader
         imageLoader = null
+        evictConnectionPool()
         loader?.memoryCache?.clear()
         loader?.diskCache?.clear()
     }
 
+    private fun buildFaImageRequest(original: Request): Request {
+        val builder = original.newBuilder()
+            .header("User-Agent", UserAgent.current())
+            .header("Referer", "https://www.furaffinity.net/")
+        // 图片端 Fetch Metadata 拟真：跨站 CDN 请求的 sec-fetch-*/client hints
+        // 与 UA 同源自洽，压低 CF 对图片链路的 bot 评分
+        FurHeaders.applyImageHints(builder)
+        val cookiesStr = runCatching { FurAffinityScraper.getCookiesString() }.getOrDefault("")
+        if (cookiesStr.isNotEmpty()) {
+            builder.header("Cookie", cookiesStr)
+        }
+        return builder.build()
+    }
+
+    private fun isCfChallengeResponse(response: Response): Boolean {
+        val mitigated = response.header("Cf-Mitigated")
+        if (mitigated.equals("challenge", ignoreCase = true)) return true
+        if (response.code !in listOf(403, 503)) return false
+        val contentType = response.header("Content-Type").orEmpty()
+        if (!contentType.contains("text/html", ignoreCase = true)) return false
+        val snippet = runCatching { response.peekBody(16_384).string() }.getOrDefault("")
+        return isCloudflareChallenge(response.code, snippet, mitigated)
+    }
+
     private fun createLoader(context: Context): ImageLoader {
-        val okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
+        val client = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             // 连接池保活对齐并发上限：快速滑动/回滚时 t.furaffinity.net 的空闲
             // 连接仍在池内，省去反复 TCP+TLS 握手（首字节可提前数百毫秒）
@@ -42,8 +87,8 @@ object ImageLoaderFactory {
             // 画廊缩略图几乎全在 t.furaffinity.net 单一 host：OkHttp 默认每 host
             // 5 并发会让首屏互相排队，提到 16 保障当前浏览画面优先吃满带宽
             .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 16
+                maxRequests = 48
+                maxRequestsPerHost = 12
             })
             .addInterceptor { chain ->
                 // 前后台联动闸门（必须最先挂）：退到后台时一切图片网络请求在
@@ -53,28 +98,40 @@ object ImageLoaderFactory {
                 chain.proceed(chain.request())
             }
             .addInterceptor { chain ->
-                val cookiesStr = FurAffinityScraper.getCookiesString()
-                val request = chain.request().newBuilder()
-                    .header("User-Agent", com.furflix.app.data.remote.UserAgent.current())
-                    .header("Referer", "https://www.furaffinity.net/")
-                // 图片端 Fetch Metadata 拟真：跨站 CDN 请求的 sec-fetch-*/client hints
-                // 与 UA 同源自洽，压低 CF 对图片链路的 bot 评分
-                com.furflix.app.data.remote.FurHeaders.applyImageHints(request)
-                if (cookiesStr.isNotEmpty()) {
-                    request.header("Cookie", cookiesStr)
+                val original = chain.request()
+                val faHost = FaMediaClient.isFaHost(original.url.host)
+                val firstRequest = if (faHost) buildFaImageRequest(original) else original
+                val startedAt = System.currentTimeMillis()
+                val response = chain.proceed(firstRequest)
+                // 图片 CDN 命中 CF 挑战：合并到 CloudflareGate 仅静默飞行（不主动弹模态框），
+                // 待 clearance 签发后驱逐连接池并携带最新 UA+Cookie 恰好重试一次
+                if (faHost && isCfChallengeResponse(response)) {
+                    response.close()
+                    val passed = runBlocking {
+                        CloudflareGate.acquireAndAwait(
+                            url = "https://www.furaffinity.net/",
+                            requestStartedAtMs = startedAt,
+                            allowInteractive = false
+                        )
+                    }
+                    if (passed) {
+                        evictConnectionPool()
+                        return@addInterceptor chain.proceed(buildFaImageRequest(original))
+                    }
                 }
-                chain.proceed(request.build())
+                response
             }
-            // 图片请求失败自动重试 3 次；同时把字节进度按 URL 汇报给 ImageLoadProgress
-            .addInterceptor(com.furflix.app.data.remote.RetryInterceptor())
-            .addInterceptor(com.furflix.app.data.remote.ImageLoadProgressInterceptor())
+            // 图片请求底层只额外重试 1 次（5xx/429/IO），避免与 UI RetryImageState 叠加产生 16x 重试风暴
+            .addInterceptor(RetryInterceptor(maxRetries = 1))
+            .addInterceptor(ImageLoadProgressInterceptor())
             .build()
+        okHttpClient = client
 
         return ImageLoader.Builder(context)
             .components {
                 // Coil 3 has no built-in network stack: register the OkHttp
                 // fetcher explicitly, wired to our FA headers/cookies client.
-                add(OkHttpNetworkFetcherFactory(callFactory = okHttpClient))
+                add(OkHttpNetworkFetcherFactory(callFactory = client))
                 // Animated avatars: GIFs need an explicit decoder
                 if (android.os.Build.VERSION.SDK_INT >= 28) {
                     add(coil3.gif.AnimatedImageDecoder.Factory())
@@ -84,7 +141,7 @@ object ImageLoaderFactory {
             }
             .memoryCache {
                 coil3.memory.MemoryCache.Builder()
-                    // 25% → 30%：回滚已看过画面更多直接命中内存（零解码零 IO），
+                    // 30%：回滚已看过画面更多直接命中内存（零解码零 IO），
                     // 网格/瀑布流反复扫动的场景收益明显
                     .maxSizePercent(context, 0.30)
                     .build()
@@ -96,12 +153,8 @@ object ImageLoaderFactory {
                         if (diskCacheLimitBytes > 0) maxSizeBytes(diskCacheLimitBytes)
                         else maxSizePercent(0.25)
                     }
-                    // Coil 3 网络层默认即不尊重 Cache-Control 头（新鲜度由内存缓存承担），
-                    // 重复浏览直接命中磁盘缓存：减少反复拉取与快速滑动的反复解码
                     .build()
             )
-            // Coil 3 removed ImageLoader-level crossfade; fades are set per-request
-            // via ImageRequest.Builder.crossfade(...) at the call sites.
             .build()
     }
 }

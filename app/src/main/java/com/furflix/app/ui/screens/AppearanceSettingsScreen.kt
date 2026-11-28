@@ -76,8 +76,8 @@ fun AppearanceSettingsScreen(
 
     val themePref by repository.themeFlow.collectAsState(initial = ThemePreference.DEFAULT)
     val appIcon by repository.appIconFlow.collectAsState(initial = AppIcon.DARK)
-    val persistedViewMode by repository.viewModeFlow.collectAsState(initial = com.furflix.app.data.model.GalleryViewMode.GRID)
-    val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    val persistedViewMode by repository.viewModeState.collectAsState()
+    val gridColumnsPref by repository.gridColumnsState.collectAsState()
     val thumbnailQuality by repository.thumbnailQualityFlow.collectAsState(initial = 0)
     val detailImageQuality by repository.detailImageQualityFlow.collectAsState(initial = FurRepository.DETAIL_QUALITY_AUTO)
     val imageInterpolation by repository.imageInterpolationFlow.collectAsState(
@@ -826,7 +826,7 @@ fun AppearanceSettingsScreen(
             }
 
             // --- 记住最后浏览的时间线位置 ---
-            val rememberTimeline by repository.rememberTimelinePositionFlow.collectAsState(initial = true)
+            val rememberTimeline by repository.rememberTimelinePositionState.collectAsState()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

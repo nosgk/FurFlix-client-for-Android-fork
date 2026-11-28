@@ -1,7 +1,6 @@
 package com.furflix.app.viewmodel
 
 import android.app.Application
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class TagSearchViewModel(
@@ -60,6 +60,10 @@ class TagSearchViewModel(
 
     private var currentPage = 1
     private var hasMore = true
+
+    /** 仅在新搜索 / 筛选重搜 / 下拉刷新时自增，详情页返回不回顶 */
+    private val _scrollResetEpoch = MutableStateFlow(0)
+    val scrollResetEpoch: StateFlow<Int> = _scrollResetEpoch.asStateFlow()
 
     private val galleryPager by lazy {
         GalleryPaginationController(
@@ -160,6 +164,7 @@ class TagSearchViewModel(
         }
         _submissions.value = emptyList()
         _queryStats.value = null
+        _scrollResetEpoch.update { it + 1 }
         galleryPager.invalidateCurrentContext()
         galleryPager.loadPage(1, forceNetwork = true)
     }

@@ -25,13 +25,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import android.os.Build
-import coil3.SingletonImageLoader
-import coil3.gif.GifDecoder
-import coil3.gif.AnimatedImageDecoder
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.furflix.app.data.remote.parseFaLink
-import com.furflix.app.ui.components.ImageLoaderFactory
 import com.furflix.app.ui.navigation.FurFlixNavGraph
 import com.furflix.app.ui.screens.SplashScreen
 import com.furflix.app.ui.theme.FurFlixTheme
@@ -42,22 +37,13 @@ class MainActivity : AppCompatActivity() {
     /** 外部 VIEW intent 与剪贴板弹窗共用的链接事件通道（NavGraph 消费后置回 null） */
     private val deepLinkUri = MutableStateFlow<Uri?>(null)
 
-    @OptIn(coil3.annotation.DelicateCoilApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
 
-        val imageLoader = ImageLoaderFactory.getInstance(this)
-            .newBuilder()
-            .components {
-                if (Build.VERSION.SDK_INT >= 28) {
-                    add(AnimatedImageDecoder.Factory())
-                } else {
-                    add(GifDecoder.Factory())
-                }
-            }
-            .build()
-        SingletonImageLoader.setUnsafe(imageLoader)
+        // 全局 SingletonImageLoader 已在 FurFlixApp.onCreate 统一注册为
+        // ImageLoaderFactory.getInstance(this)（内含动图解码器与唯一磁盘/内存缓存池），
+        // 这里不再 newBuilder() 重建第二套实例，避免 AsyncImage 与显式 loader 分裂缓存。
 
         enableEdgeToEdge()
         // 冷启动即带 VIEW intent（浏览器/App Links 唤起）

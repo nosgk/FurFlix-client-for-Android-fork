@@ -2,7 +2,7 @@ package com.furflix.app.data.remote
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.util.Log
+import com.furflix.app.data.log.AppLog
 import android.webkit.CookieManager
 
 /**
@@ -20,6 +20,18 @@ import android.webkit.CookieManager
  * 不再混杂会话状态,便于单独演进与替换(例如未来引入 DI)。
  */
 object FurSession {
+
+    /** FA 全部子域(页面 / 原图 CDN / 缩略图 CDN / 头像 CDN)。 */
+    private val FA_COOKIE_ORIGINS = listOf(
+        "https://furaffinity.net",
+        "https://www.furaffinity.net",
+        "https://d.furaffinity.net",
+        "https://t.furaffinity.net",
+        "https://a.furaffinity.net"
+    )
+
+    /** 页面 + 验证 WebView 共用的两个主域。 */
+    private val FA_PAGE_ORIGINS = listOf("https://furaffinity.net", "https://www.furaffinity.net")
 
     /** 会话 cookie(按名索引)。FA 真实登录 cookie 名为 "a" 与 "b"。 */
     private var sessionCookies: MutableMap<String, String> = mutableMapOf()
@@ -63,13 +75,10 @@ object FurSession {
             forceNsfw = forceNsfw,
         )
 
-    /** 解析系统 CookieManager 的当前值(两个 host 合并,后者同名覆盖)。 */
+    /** 解析系统 CookieManager 的当前值(各子域合并,后者同名覆盖)。 */
     private fun parseCm(): Map<String, String> {
         val map = LinkedHashMap<String, String>()
-        listOf(
-            cookieManager.getCookie("https://furaffinity.net"),
-            cookieManager.getCookie("https://www.furaffinity.net")
-        ).forEach { raw ->
+        FA_COOKIE_ORIGINS.map { cookieManager.getCookie(it) }.forEach { raw ->
             raw?.split(";")?.forEach { part ->
                 val kv = part.trim().split("=", limit = 2)
                 if (kv.size == 2 && kv[0].trim().isNotEmpty()) {
@@ -102,7 +111,7 @@ object FurSession {
         val hasAuthCookie = sessionCookies.containsKey("a")
         loggedIn = hasAuthCookie
 
-        Log.d(
+        AppLog.debug(
             "FurSession",
             "Cookies set: ${sessionCookies.keys}, hasAuthCookie(a)=$hasAuthCookie, loggedIn=$loggedIn"
         )
@@ -110,9 +119,43 @@ object FurSession {
 
     private fun applySessionCookiesToCookieManager() {
         sessionCookies.forEach { (name, value) ->
-            cookieManager.setCookie("https://furaffinity.net", "$name=$value")
-            cookieManager.setCookie("https://www.furaffinity.net", "$name=$value")
+            FA_PAGE_ORIGINS.forEach { origin -> cookieManager.setCookie(origin, "$name=$value") }
         }
+        cookieManager.flush()
+    }
+
+    /**
+     * 验证 WebView 加载挑战页**之前**调用：把会话 cookie(a/b 等)预置进浏览器上下文
+     * （借鉴 gamemale `_seed_context_cookies`）——否则登录用户的验证 WebView 以访客身份
+     * 过盾，签发的 clearance 与后续带登录 cookie 的请求指纹不一致。仅写会话快照里的
+     * 非 CF 项；CF 项由验证流程自己签发，绝不覆盖。
+     */
+    fun seedCookiesToCookieManager() {
+        sessionCookies.forEach { (name, value) ->
+            if (name in CookieMerger.CF_COOKIE_NAMES) return@forEach
+            FA_PAGE_ORIGINS.forEach { origin ->
+                cookieManager.setCookie(origin, "$name=$value; Domain=.furaffinity.net; Path=/; Secure")
+            }
+        }
+        cookieManager.flush()
+    }
+
+    /**
+     * 验证通过后调用：把 WebView 刚签发的 CF 系 cookie 镜像到全部 FA 子域
+     * （原图/缩略图/头像 CDN 的请求同样要吃到 clearance），清理会话快照里已被取代的
+     * 旧 CF 键（K-001），并 flush。UA 回写由调用方经 [UserAgent.updateAndPersist] 完成。
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun onCloudflareClearanceIssued(context: Context) {
+        cookieManager.flush()
+        val runtime = parseCm()
+        runtime.forEach { (name, value) ->
+            if (name !in CookieMerger.CF_COOKIE_NAMES) return@forEach
+            FA_COOKIE_ORIGINS.forEach { origin ->
+                cookieManager.setCookie(origin, "$name=$value; Domain=.furaffinity.net; Path=/; Secure")
+            }
+        }
+        dropStaleCfSessionCookies()
         cookieManager.flush()
     }
 
@@ -132,6 +175,18 @@ object FurSession {
         val stale = CookieMerger.staleSessionKeys(sessionCookies, parseCm())
         if (stale.isEmpty()) return
         stale.forEach { sessionCookies.remove(it) }
-        Log.d("FurSession", "Dropped stale CF session cookies: $stale")
+        AppLog.debug("FurSession", "Dropped stale CF session cookies: $stale")
     }
+
+    /**
+     * FA 头像 CDN 的规范 slug（a.furaffinity.net/{slug}.gif）：去前缀符号、去下划线与
+     * 空格、转小写。2026-11 实测：显示名 `Forge_ofGlass` 请求 `Forge_ofGlass.gif` 返回
+     * 404，规范 slug `forgeofglass.gif` 才有效；连字符保留（`alef-gp`）。
+     */
+    fun canonicalFaSlug(rawUsername: String): String =
+        rawUsername.trim()
+            .trimStart('~', '!', '@')
+            .replace("_", "")
+            .replace(" ", "")
+            .lowercase(java.util.Locale.ROOT)
 }

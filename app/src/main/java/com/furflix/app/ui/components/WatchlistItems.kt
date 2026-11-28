@@ -2,7 +2,6 @@ package com.furflix.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
@@ -27,17 +26,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.stringResource
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.furflix.app.R
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.remote.DynamicThumbnail
+import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.ui.theme.*
 
 /** 长按给触觉确认，与画廊卡片长按多选一致。 */
@@ -59,10 +61,9 @@ fun WatchlistItem(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
-    val avatarUrl = if (user.avatarUrl.isNotEmpty())
-        user.avatarUrl
-    else
-        "https://a.furaffinity.net/${user.username}.gif"
+    val avatarUrl = remember(user.avatarUrl, user.username) {
+        FurAffinityScraper.resolveAvatarUrl(user.avatarUrl, user.username)
+    }
     val haptic = LocalHapticFeedback.current
 
     Row(
@@ -87,15 +88,11 @@ fun WatchlistItem(
 
         Spacer(Modifier.width(12.dp))
 
-        AsyncImage(
-            model = avatarUrl,
+        UserAvatar(
+            url = avatarUrl,
             contentDescription = stringResource(R.string.cd_avatar_of, user.displayName),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(50.dp)
-                .clip(CircleShape)
-                .border(1.5.dp, FA_Accent.copy(alpha = 0.6f), CircleShape)
-                .background(DarkSurfaceVariant)
+            size = 50.dp,
+            modifier = Modifier.border(1.5.dp, FA_Accent.copy(alpha = 0.6f), CircleShape)
         )
 
         Spacer(Modifier.width(14.dp))
@@ -131,10 +128,12 @@ fun WatchlistGridItem(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
-    val avatarUrl = if (user.avatarUrl.isNotEmpty())
-        user.avatarUrl
-    else
-        "https://a.furaffinity.net/${user.username}.gif"
+    val context = LocalContext.current
+    val avatarUrl = remember(user.avatarUrl, user.username) {
+        FurAffinityScraper.resolveAvatarUrl(user.avatarUrl, user.username)
+    }
+    val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = 2, isList = false)
+    val quality = LocalThumbnailQuality.current
     val haptic = LocalHapticFeedback.current
 
     Box(
@@ -148,28 +147,26 @@ fun WatchlistGridItem(
             )
     ) {
         // 用户自己设定的个人页横幅（或最新作品缩略图）作为卡片背景；压一层渐变保证名字可读。
-        // 分辨率经 DynamicThumbnail 按卡片实际尺寸与全局缩略图档位协商——"最新作品"来源
-        // 本身就是缩略图 URL，档位偏好在此处落地。
+        // 统一走 ImageLoaderFactory 保证带走 FA/CF 会话凭证与 User-Agent。
         if (!bannerUrl.isNullOrEmpty()) {
-            BoxWithConstraints(modifier = Modifier.matchParentSize()) {
-                val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
-                val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
-                val quality = LocalThumbnailQuality.current
-                val displayUrl = remember(bannerUrl, widthPx, heightPx, quality) {
-                    DynamicThumbnail(bannerUrl).bestThumbnailUrl(widthPx, heightPx, quality)
-                }
-                AsyncImage(
-                    model = displayUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .then(
-                            if (blurDp > 0f) Modifier.blur(blurDp.dp, BlurredEdgeTreatment.Unbounded)
-                            else Modifier
-                        )
-                )
+            val displayUrl = remember(bannerUrl, cardWidthPx, quality) {
+                DynamicThumbnail(bannerUrl).bestThumbnailUrl(cardWidthPx, cardWidthPx * 0.75f, quality)
             }
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(displayUrl)
+                    .crossfade(200)
+                    .build(),
+                imageLoader = ImageLoaderFactory.getInstance(context),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .then(
+                        if (blurDp > 0f) Modifier.blur(blurDp.dp, BlurredEdgeTreatment.Unbounded)
+                        else Modifier
+                    )
+            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -186,15 +183,11 @@ fun WatchlistGridItem(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
-            AsyncImage(
-                model = avatarUrl,
+            UserAvatar(
+                url = avatarUrl,
                 contentDescription = stringResource(R.string.cd_avatar_of, user.displayName),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .border(1.5.dp, FA_Accent.copy(alpha = 0.6f), CircleShape)
-                    .background(DarkSurfaceVariant)
+                size = 64.dp,
+                modifier = Modifier.border(1.5.dp, FA_Accent.copy(alpha = 0.6f), CircleShape)
             )
 
             Spacer(Modifier.height(12.dp))

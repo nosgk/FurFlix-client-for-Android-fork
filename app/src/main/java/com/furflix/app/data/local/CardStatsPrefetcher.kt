@@ -4,7 +4,9 @@ import android.content.Context
 import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.repository.FurRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -17,35 +19,29 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 全画廊共享的统计预热器：FA 列表页 HTML 不含 fav/view/comment 与文件类型，
- * 卡片浮层的三项统计与类型徽标靠静默抓详情页回填 [CardStatsCache]（visited=false，
- * 不产生浏览历史）点亮。任何画廊列表页（首页浏览/最新/搜索、用户页、标签搜索、
- * "我的"各栏）都把整页 id 投喂进来即可。
- *
- * 吞吐设计（旧版全局串行 + 150ms 间隔仅 ~1.4 req/s，整页 72 项要 ~47s，
- * 翻页后新条目排在积压队列尾部即用户感知的"后续项严重迟缓"）：
- *  - 进程级 attempted 去重：同一 id 一轮会话只抓一次，翻页/重组不重复请求；
- *  - 缓存命中跳过：visited 历史条目视为权威数据永不重抓；未到访条目在
- *    [PREFETCH_TTL_MS] 内直接跳过——冷启动不再整站重抓，队列只装真正缺数据的 id；
- *  - 有界并发：[CONCURRENCY] 个工作协程共享全局限额，单协程每抓一项歇
- *    [PACING_MS]（对 FA 的礼貌节流，429 由 RetryInterceptor 指数退避兜底），
- *    整页回填速度提升约一个量级而不放大请求尖峰；
- *  - 渐进批量回填：攒够 [FLUSH_MIN_BATCH] 条或距上次 [FLUSH_INTERVAL_MS] 即
- *    整批写入缓存并回调，DataStore 全量序列化与整表发射频率与并发数解耦。
+ * 视口优先的统计回填调度器（Module 2 重构）：
+ *  - FA 列表页 HTML 不含 fav/view/comment 与文件扩展名，回填靠抓详情页；
+ *  - **严禁整页 72 项无界后台抓取**：由 UI [ViewportStatsWarmEffect] 仅在停滚稳态后
+ *    投喂当前可视视口（最多 [MAX_VIEWPORT_BATCH] 项），快滑/切 tab/离开页面立即 cancel；
+ *  - 未实际发起请求的条目绝不预先标为 attempted——取消后回滚仍可被正常补抓；
+ *  - 停在某一屏完成可见项回填后，后台队列彻底归于平静，零持续流量与 IO。
  */
 object CardStatsPrefetcher {
 
-    /** 并发工作协程数（也是全局同时在途的详情页请求数上限） */
-    private const val CONCURRENCY = 4
+    /** 并发详情抓取槽位上限：收紧到 2 路，绝不与首屏图片/翻页争抢连接池 */
+    private const val CONCURRENCY = 2
 
-    /** 单工作协程两次抓取之间的间隔（礼貌节流） */
-    private const val PACING_MS = 150L
+    /** 单工作协程两次抓取之间的礼貌间隔 */
+    private const val PACING_MS = 250L
 
-    /** 攒批下限：待写条目达到该数量立即整批落库 */
-    private const val FLUSH_MIN_BATCH = 8
+    /** 单次视口批次上限（超出丢弃，只处理当前可见区） */
+    private const val MAX_VIEWPORT_BATCH = 16
 
-    /** 攒批时限：距上次落库超过该时长也落一批（不满下限时保证 UI 持续点亮） */
-    private const val FLUSH_INTERVAL_MS = 1200L
+    /** 攒批下限 */
+    private const val FLUSH_MIN_BATCH = 4
+
+    /** 攒批时限 */
+    private const val FLUSH_INTERVAL_MS = 900L
 
     /** 未到访预热条目的新鲜期：期内重投喂不再重抓（internal 供单测对照） */
     internal const val PREFETCH_TTL_MS = 6L * 60 * 60 * 1000
@@ -68,19 +64,23 @@ object CardStatsPrefetcher {
     }
 
     /**
-     * 投喂整页 id。回填改为整批回调（[onBatchResolved] 每批一次），调用方据此
-     * 把详情缓存整批并入内存 map，避免逐条触发热流发射。
+     * 仅对传入（视口可见）的一小批 id 做去重、TTL 跳过与有界抓取。
+     * 协程取消时立即停止排队的后续条目，并在 [NonCancellable] 上下文将已完成条目落库。
      */
     suspend fun prefetch(
         context: Context,
         ids: List<String>,
         onBatchResolved: suspend (List<Pair<String, Submission>>) -> Unit = { _ -> }
     ) = withContext(Dispatchers.IO) {
-        synchronized(attempted) {
+        val uniqueCandidates = synchronized(attempted) {
             if (attempted.size > MAX_ATTEMPTED) attempted.clear()
+            ids.asSequence()
+                .filter { it.isNotEmpty() && it !in attempted }
+                .distinct()
+                .take(MAX_VIEWPORT_BATCH)
+                .toList()
         }
-        val fresh = synchronized(attempted) { ids.filter { it.isNotEmpty() && attempted.add(it) } }
-        if (fresh.isEmpty()) return@withContext
+        if (uniqueCandidates.isEmpty()) return@withContext
 
         val appContext = context.applicationContext
         val repository = FurRepository.getInstance(appContext)
@@ -88,13 +88,15 @@ object CardStatsPrefetcher {
 
         val snapshot = cache.snapshot()
         val now = System.currentTimeMillis()
-        val pendingIds = fresh.filter { needsPrefetch(snapshot[it], now) }
+        val pendingIds = uniqueCandidates.filter { id ->
+            val need = needsPrefetch(snapshot[id], now)
+            // 已新鲜命中缓存的标记进 attempted，后续滑过免再扫快照
+            if (!need) synchronized(attempted) { attempted.add(id) }
+            need
+        }
         if (pendingIds.isEmpty()) return@withContext
 
-        // 统计预热不拉小说全文（省流量），真实到访详情时才加载
         val pending = ConcurrentHashMap<String, Submission>()
-        // worker 判攒批时限 / flush 写时间戳跨协程共享：原子读写避免 long 撕裂，
-        // 竞态最坏只是多触发一次 flush（flush 内部再查空），无正确性影响
         val lastFlushAt = AtomicLong(0L)
         val flushMutex = Mutex()
 
@@ -112,35 +114,53 @@ object CardStatsPrefetcher {
                         batch.associate { (id, sub) -> id to CardStats.of(sub, visited = false) },
                         preserveVisited = true
                     )
-                } catch (_: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // 单批统计落库异常不中断视口渲染，后续再访仍可重填
+                    com.furflix.app.data.log.AppLog.debug(
+                        "CardStatsPrefetcher",
+                        "batch persist skipped: ${e.javaClass.simpleName}"
+                    )
                 }
             }
         }
 
-        coroutineScope {
-            for (id in pendingIds) {
-                launch {
-                    slots.withPermit {
-                        // 前后台联动：后台时暂停抓取（在途请求由网络层闸门托管），
-                        // 回前台自动续跑——预热不产生后台隐性流量
-                        com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
-                        try {
-                            val sub = repository.getSubmission(id, loadStoryText = false)
+        try {
+            coroutineScope {
+                for (id in pendingIds) {
+                    launch {
+                        slots.withPermit {
+                            if (synchronized(attempted) { id in attempted }) return@withPermit
+                            com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
+                            val sub = try {
+                                repository.getSubmission(id, loadStoryText = false)
+                            } catch (e: CancellationException) {
+                                // 取消时不记录 attempted：卡片滑回视口仍可重新补抓
+                                throw e
+                            } catch (_: Exception) {
+                                // 网络/解析失败本轮记 attempted，避免死循环重撞
+                                synchronized(attempted) { attempted.add(id) }
+                                null
+                            }
                             if (sub != null) {
+                                synchronized(attempted) { attempted.add(id) }
                                 pending[id] = sub
                                 if (pending.size >= FLUSH_MIN_BATCH ||
                                     System.currentTimeMillis() - lastFlushAt.get() >= FLUSH_INTERVAL_MS
                                 ) {
                                     flush()
                                 }
+                            } else {
+                                synchronized(attempted) { attempted.add(id) }
                             }
-                        } catch (_: Exception) {
+                            delay(PACING_MS)
                         }
-                        delay(PACING_MS)
                     }
                 }
             }
+        } finally {
+            withContext(NonCancellable) { flush() }
         }
-        flush()
     }
 }

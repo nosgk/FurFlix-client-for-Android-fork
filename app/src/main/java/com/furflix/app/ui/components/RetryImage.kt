@@ -70,6 +70,9 @@ class RetryImageState internal constructor(
 
     internal fun onError(t: Throwable?) {
         lastError = t ?: Throwable("Unknown")
+        if (isNonRetryableImageError(t)) {
+            attempt = maxRetries
+        }
     }
 
     internal fun onSuccess() {
@@ -89,8 +92,18 @@ class RetryImageState internal constructor(
     }
 }
 
+internal fun isNonRetryableImageError(t: Throwable?): Boolean {
+    var cause = t
+    repeat(4) {
+        val c = cause ?: return false
+        if (c is HttpException && c.response.code in listOf(401, 404, 410)) return true
+        cause = c.cause
+    }
+    return false
+}
+
 @Composable
-fun rememberRetryImageState(url: String, maxRetries: Int = 3): RetryImageState =
+fun rememberRetryImageState(url: String, maxRetries: Int = 1): RetryImageState =
     remember(url, maxRetries) { RetryImageState(url, maxRetries) }
 
 /** 失败后的自动退避重试循环；成功/重试耗尽时静默。 */
@@ -130,15 +143,25 @@ fun RetrySubcomposeAsyncImage(
     // 组合树注入：调用点未显式传参时跟随 NavGraph 提供的全局偏好
     val effectiveInterpolation = interpolation ?: LocalImageInterpolation.current
     val effectiveFidelity = fidelity ?: LocalImageFidelity.current
+    val canonicalUrl = state.url.substringBefore('#')
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(LocalContext.current)
             .data(dataOverride ?: state.effectiveUrl)
-            .crossfade(crossfadeMs)
             .apply {
+                if (dataOverride == null && canonicalUrl.isNotEmpty()) {
+                    // 规范缓存键绑定到原 URL，消除重试片段导致的磁盘/内存缓存撕裂
+                    diskCacheKey(canonicalUrl)
+                    if (!effectiveFidelity) memoryCacheKey(canonicalUrl)
+                    if (state.manualRound > 0) {
+                        memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                        diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                    }
+                }
                 // 详情页画质档位注入点：null = 默认按布局约束解码；
                 // Size.ORIGINAL = 不限解码尺寸（原图档）
                 if (requestSize != null) size(requestSize)
             }
+            .crossfade(crossfadeMs)
             .applyImageQuality(effectiveFidelity)
             .build(),
         imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),

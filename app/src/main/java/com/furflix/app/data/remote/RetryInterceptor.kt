@@ -21,6 +21,12 @@ class RetryInterceptor(private val maxRetries: Int = 3) : Interceptor {
                 response?.close()
                 response = null
                 val candidate = chain.proceed(request)
+                // CF 挑战/封禁页绝不原地退避重撞——由上层 CF 过盾/guard 接管，避免 3 次盲重试加剧限流
+                val cfMitigated = candidate.header("Cf-Mitigated")?.lowercase()
+                if (cfMitigated == "challenge" || cfMitigated == "block") {
+                    response = candidate
+                    return candidate
+                }
                 if (attempt < attempts - 1 && (candidate.code >= 500 || candidate.code == 429)) {
                     // 可重试状态：丢掉本次响应，退避后再来
                     candidate.close()

@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,6 +23,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -34,58 +37,123 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furflix.app.data.model.GalleryScrollAnchor
 import com.furflix.app.data.model.Submission
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 画廊快速拖动滚动条（时间线）+ 最后浏览位置记忆。
- *
- * ## 关于"时间节点"
- * FA 的列表页 HTML（browse/latest/search/用户画廊）里 **figure 不含日期**——2026-10-15
- * 用真实页面复核过：figure 里只有标题与作者，`span.popup_date` 只出现在详情页。
- * 因此列表条目普遍没有日期可用，这里做两级降级：
- *  - 条目带可解析日期时（详情页解析过的 date 字段）→ 按月打点，标签为 "Oct 2026"；
- *  - 否则 → 等距位置刻度（无标签），保证每个画廊都有一条可快速拖动的滚动条。
- * 这样"时间线"在有数据时是真的时间线，没数据时也不会退化成不可用。
+ * 画廊快速拖动滚动条（时间线）+ 最后浏览位置记忆 + 视口优先统计调度（Module 2 & 3）。
  */
 
 /** 懒列表滚动句柄：三种 Lazy 状态没有公共父类型，用适配器统一。 */
 interface GalleryScrollHandle {
     val firstVisibleIndex: Int
+    val firstVisibleOffset: Int
     val totalCount: Int
-    suspend fun scrollTo(index: Int)
+    val isScrollInProgress: Boolean
+    fun visibleItemIndices(): List<Int>
+    suspend fun scrollTo(index: Int, offset: Int = 0)
 }
 
 fun lazyListHandle(state: LazyListState): GalleryScrollHandle = object : GalleryScrollHandle {
     override val firstVisibleIndex: Int get() = state.firstVisibleItemIndex
+    override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
     override val totalCount: Int get() = state.layoutInfo.totalItemsCount
-    override suspend fun scrollTo(index: Int) {
-        state.scrollToItem(index.coerceIn(0, (totalCount - 1).coerceAtLeast(0)))
+    override val isScrollInProgress: Boolean get() = state.isScrollInProgress
+    override fun visibleItemIndices(): List<Int> =
+        state.layoutInfo.visibleItemsInfo.map { it.index }
+
+    override suspend fun scrollTo(index: Int, offset: Int) {
+        val max = (totalCount - 1).coerceAtLeast(0)
+        state.scrollToItem(index.coerceIn(0, max), offset.coerceAtLeast(0))
     }
 }
 
 fun lazyGridHandle(state: LazyGridState): GalleryScrollHandle = object : GalleryScrollHandle {
     override val firstVisibleIndex: Int get() = state.firstVisibleItemIndex
+    override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
     override val totalCount: Int get() = state.layoutInfo.totalItemsCount
-    override suspend fun scrollTo(index: Int) {
-        state.scrollToItem(index.coerceIn(0, (totalCount - 1).coerceAtLeast(0)))
+    override val isScrollInProgress: Boolean get() = state.isScrollInProgress
+    override fun visibleItemIndices(): List<Int> =
+        state.layoutInfo.visibleItemsInfo.map { it.index }
+
+    override suspend fun scrollTo(index: Int, offset: Int) {
+        val max = (totalCount - 1).coerceAtLeast(0)
+        state.scrollToItem(index.coerceIn(0, max), offset.coerceAtLeast(0))
     }
 }
 
 fun lazyStaggeredHandle(state: LazyStaggeredGridState): GalleryScrollHandle =
     object : GalleryScrollHandle {
         override val firstVisibleIndex: Int get() = state.firstVisibleItemIndex
+        override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
         override val totalCount: Int get() = state.layoutInfo.totalItemsCount
-        override suspend fun scrollTo(index: Int) {
-            state.scrollToItem(index.coerceIn(0, (totalCount - 1).coerceAtLeast(0)))
+        override val isScrollInProgress: Boolean get() = state.isScrollInProgress
+        override fun visibleItemIndices(): List<Int> =
+            state.layoutInfo.visibleItemsInfo.map { it.index }
+
+        override suspend fun scrollTo(index: Int, offset: Int) {
+            val max = (totalCount - 1).coerceAtLeast(0)
+            state.scrollToItem(index.coerceIn(0, max), offset.coerceAtLeast(0))
         }
     }
+
+/**
+ * 进程期滚动锚点内存库：
+ * 即使路由重组或切换视图（Grid ↔ Masonry ↔ List）销毁了 Lazy*State，
+ * 也能在 0ms 内把同一 (index, offsetPx, anchorId) 精确写回新列表；DataStore 承担冷启动持久化。
+ */
+object SessionScrollMemory {
+    private val anchors = ConcurrentHashMap<String, GalleryScrollAnchor>()
+
+    fun get(key: String): GalleryScrollAnchor? = anchors[key]
+
+    fun put(key: String, anchor: GalleryScrollAnchor) {
+        anchors[key] = anchor
+    }
+
+    fun clearKey(key: String) {
+        anchors.remove(key)
+    }
+
+    fun clearPrefix(prefix: String) {
+        anchors.keys.removeIf { it.startsWith(prefix) }
+    }
+}
+
+/**
+ * 详情页 ↔ 列表页返回位置同步：
+ * 若用户在详情页内横向滑动切到了别的条目，返回列表时若该条目已滚出视口则顺势对齐到该条目；
+ * 若仍在原点或条目已可见，则保留精确像素位置不动。
+ */
+object DetailReturnSync {
+    data class PendingDetailReturn(val initialPostId: String, val lastPostId: String)
+
+    private val records = ConcurrentHashMap<String, PendingDetailReturn>()
+
+    fun record(sourceKey: String, initialPostId: String, lastPostId: String) {
+        if (sourceKey.isNotEmpty() && lastPostId.isNotEmpty()) {
+            records[sourceKey] = PendingDetailReturn(initialPostId, lastPostId)
+        }
+    }
+
+    fun peek(sourceKey: String?): PendingDetailReturn? =
+        if (sourceKey.isNullOrEmpty()) null else records[sourceKey]
+
+    fun clear(sourceKey: String?) {
+        if (!sourceKey.isNullOrEmpty()) records.remove(sourceKey)
+    }
+}
 
 /** 滚动条上的一个节点：[index] 为条目下标，[label] 为空表示只画刻度不标注。 */
 data class TimelineNode(val index: Int, val label: String)
@@ -112,9 +180,6 @@ fun parseFaDate(raw: String): Long? {
 /**
  * 构造时间线节点。过半条目有日期 → 按月分桶（取每月首条）；否则等距位置刻度。
  * 节点数上限 [maxNodes]，避免滚动条被刻度塞满。
- *
- * [indexOffset]：懒容器里作品条目之前的固定头部条目数（用户页的横幅/资料卡、
- * 浏览记录的标题行等）。节点下标必须加上它才能与真实懒下标对齐。
  */
 fun buildTimelineNodes(
     items: List<Submission>,
@@ -139,6 +204,57 @@ fun buildTimelineNodes(
     } else {
         val step = (items.size / maxNodes).coerceAtLeast(1)
         (0 until items.size step step).take(maxNodes).map { TimelineNode(indexOffset + it, "") }
+    }
+}
+
+/**
+ * 视口优先的统计调度副作用（Module 2）：
+ * 仅在列表处于活跃屏幕（[active] = true）且用户**停滚稳态** 450ms 后，
+ * 才取当前可视条目（+ 至多 2 条紧邻卡片，总批 ≤ 14）静默回填统计；
+ * 一旦开始滑动、切走 tab 或跳往详情页（组合 dispose），立即 cancel 排队协程。
+ */
+@Composable
+fun ViewportStatsWarmEffect(
+    submissions: List<Submission>,
+    handle: GalleryScrollHandle,
+    indexOffset: Int = 0,
+    active: Boolean = true,
+    onWarmVisibleIds: suspend (List<String>) -> Unit
+) {
+    val latestSubmissions by rememberUpdatedState(submissions)
+    val latestCallback by rememberUpdatedState(onWarmVisibleIds)
+
+    LaunchedEffect(active, handle) {
+        if (!active) return@LaunchedEffect
+        var warmJob: Job? = null
+        snapshotFlow {
+            handle.isScrollInProgress to handle.visibleItemIndices()
+        }.collectLatest { (scrolling, visibleIndices) ->
+            warmJob?.cancel()
+            warmJob = null
+            if (scrolling || visibleIndices.isEmpty()) return@collectLatest
+            val list = latestSubmissions
+            if (list.isEmpty()) return@collectLatest
+            warmJob = launch {
+                delay(450L)
+                val firstSubIdx = visibleIndices.minOfOrNull { it - indexOffset }?.coerceAtLeast(0) ?: 0
+                val lastSubIdx = visibleIndices.maxOfOrNull { it - indexOffset } ?: firstSubIdx
+                val targetIds = buildList {
+                    for (idx in visibleIndices) {
+                        val subIdx = idx - indexOffset
+                        if (subIdx in list.indices) add(list[subIdx].id)
+                    }
+                    // 仅保留极小邻近窗口（可视末尾紧邻后 2 条），其余一律按需再拉
+                    for (extra in 1..2) {
+                        val subIdx = lastSubIdx + extra
+                        if (subIdx in list.indices) add(list[subIdx].id)
+                    }
+                }.distinct().take(14)
+                if (targetIds.isNotEmpty()) {
+                    latestCallback(targetIds)
+                }
+            }
+        }
     }
 }
 
@@ -174,7 +290,7 @@ fun GalleryTimelineScrubber(
                             dragging = true
                             val f = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
                             dragIndex = (f * (total - 1)).toInt()
-                            scope.launch { handle.scrollTo(dragIndex) }
+                            scope.launch { handle.scrollTo(dragIndex, 0) }
                         },
                         onDragEnd = {
                             dragging = false
@@ -188,13 +304,13 @@ fun GalleryTimelineScrubber(
                         change.consume()
                         val f = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
                         dragIndex = (f * (total - 1)).toInt()
-                        scope.launch { handle.scrollTo(dragIndex) }
+                        scope.launch { handle.scrollTo(dragIndex, 0) }
                     }
                 }
                 .pointerInput(total) {
                     detectTapGestures { offset ->
                         val f = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                        scope.launch { handle.scrollTo((f * (total - 1)).toInt()) }
+                        scope.launch { handle.scrollTo((f * (total - 1)).toInt(), 0) }
                     }
                 }
         ) {
@@ -253,14 +369,9 @@ fun GalleryTimelineScrubber(
 }
 
 /**
- * 画廊滚动条 + 上次浏览位置记忆的一体化接线。
- *
- * 把列表包进 `Box` 并在右侧叠加滚动条，同时接上"数据到位恢复一次 / 停滚防抖写回"
- * 的位置记忆。调用方只需给出 [galleryKey]（每个画廊或子栏目唯一）、列表句柄
- * [handle] 与时间轴节点 [nodes]，不必各画廊各写一遍 Box + 两个 effect 的样板。
- *
- * [handle] 必须是 `remember(懒状态) { ...Handle(懒状态) }` 得到的**稳定对象**
- * （理由见 [RememberGalleryScrollPosition]）。
+ * 画廊滚动条 + 上次浏览位置记忆的一体化接线：
+ * 支持任意页码（不再局限于第 1 页），记住 `(index, offsetPx, anchorId)`，
+ * 详情页返回时优先无感保留原视口或对齐用户滑动过的末条，主动刷新/新搜由 [resetEpoch] 归零。
  */
 @Composable
 fun GalleryScrollMemory(
@@ -269,14 +380,21 @@ fun GalleryScrollMemory(
     nodes: List<TimelineNode>,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    page: Int = 1,
+    submissions: List<Submission> = emptyList(),
+    indexOffset: Int = 0,
+    resetEpoch: Int = 0,
+    detailSourceKey: String? = null,
     content: @Composable () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val repository = remember { com.furflix.app.data.repository.FurRepository.getInstance(context) }
-    val rememberPosition by repository.rememberTimelinePositionFlow.collectAsState(initial = true)
-    val savedPositions by repository.scrollPositionsFlow.collectAsState(initial = emptyMap())
+    val rememberPosition by repository.rememberTimelinePositionState.collectAsState()
+    val savedPositions by repository.scrollPositionsState.collectAsState()
+    val positionsLoaded by repository.scrollPositionsLoaded.collectAsState()
     val scope = rememberCoroutineScope()
     val active = enabled && rememberPosition
+    val effectiveKey = if (page <= 1) galleryKey else "${galleryKey}_p$page"
 
     Box(modifier = modifier) {
         content()
@@ -289,21 +407,109 @@ fun GalleryScrollMemory(
         }
     }
 
-    RememberGalleryScrollPosition(
-        galleryKey = galleryKey,
-        handle = handle,
-        savedIndex = savedPositions[galleryKey]?.toIntOrNull(),
-        enabled = active,
-        onSave = { index -> scope.launch { repository.saveScrollPosition(galleryKey, index) } }
-    )
+    val latestSubmissions by rememberUpdatedState(submissions)
+    fun currentAnchor(): GalleryScrollAnchor {
+        val idx = handle.firstVisibleIndex.coerceAtLeast(0)
+        val offset = handle.firstVisibleOffset.coerceAtLeast(0)
+        val subId = latestSubmissions.getOrNull(idx - indexOffset)?.id
+        return GalleryScrollAnchor(index = idx, offsetPx = offset, anchorId = subId)
+    }
+
+    var lastHandledResetEpoch by rememberSaveable(effectiveKey) { mutableIntStateOf(resetEpoch) }
+    var restored by remember(effectiveKey) { mutableStateOf(false) }
+
+    // 显式重置（下拉刷新 / 新搜索 / 筛选变更）才归零，详情页返回绝不触发
+    LaunchedEffect(resetEpoch) {
+        if (resetEpoch != lastHandledResetEpoch) {
+            lastHandledResetEpoch = resetEpoch
+            SessionScrollMemory.clearKey(effectiveKey)
+            DetailReturnSync.clear(detailSourceKey)
+            if (handle.totalCount > 0) {
+                handle.scrollTo(0, 0)
+            }
+            if (active) {
+                repository.saveScrollAnchor(effectiveKey, GalleryScrollAnchor(0, 0, null))
+            }
+            restored = true
+        }
+    }
+
+    LaunchedEffect(effectiveKey, active, positionsLoaded, handle.totalCount, detailSourceKey) {
+        if (!active || restored) return@LaunchedEffect
+        if (!positionsLoaded || handle.totalCount <= indexOffset) return@LaunchedEffect
+
+        // 1) 若刚从详情页滑页切到过别的条目，先检查是否需要对准用户最后停留在详情页的那一张
+        val pendingReturn = DetailReturnSync.peek(detailSourceKey)
+        if (pendingReturn != null && pendingReturn.lastPostId != pendingReturn.initialPostId) {
+            val targetSubPos = latestSubmissions.indexOfFirst { it.id == pendingReturn.lastPostId }
+            if (targetSubPos >= 0) {
+                val targetLazyIdx = (targetSubPos + indexOffset).coerceIn(0, (handle.totalCount - 1).coerceAtLeast(0))
+                if (targetLazyIdx !in handle.visibleItemIndices()) {
+                    handle.scrollTo(targetLazyIdx, 0)
+                }
+            }
+            DetailReturnSync.clear(detailSourceKey)
+            val anchor = currentAnchor()
+            SessionScrollMemory.put(effectiveKey, anchor)
+            restored = true
+            return@LaunchedEffect
+        }
+        DetailReturnSync.clear(detailSourceKey)
+
+        // 2) Lazy 状态已在 NavBackStackEntry 里完整保留（未回到 0）：原封不动，零跳动
+        if (handle.firstVisibleIndex > 0 || handle.firstVisibleOffset > 0) {
+            SessionScrollMemory.put(effectiveKey, currentAnchor())
+            restored = true
+            return@LaunchedEffect
+        }
+
+        // 3) 仅当 Lazy 状态从 0 开始重建时，按内存锚点 → DataStore 锚点精准还原
+        val savedAnchor = SessionScrollMemory.get(effectiveKey)
+            ?: GalleryScrollAnchor.decode(savedPositions[effectiveKey])
+        if (savedAnchor != null && (savedAnchor.index > 0 || savedAnchor.offsetPx > 0 || savedAnchor.anchorId != null)) {
+            val target = GalleryScrollAnchor.resolveTarget(
+                anchor = savedAnchor,
+                submissionIds = latestSubmissions.map { it.id },
+                indexOffset = indexOffset,
+                totalCount = handle.totalCount
+            )
+            if (target != null && (target.first > 0 || target.second > 0)) {
+                handle.scrollTo(target.first, target.second)
+            }
+        }
+        restored = true
+    }
+
+    // 停滚写回 + 组合离开时同步快照（防止快滑后立即点卡没赶上 debounce）
+    @OptIn(FlowPreview::class)
+    LaunchedEffect(effectiveKey, active, handle, restored) {
+        if (!active || !restored) return@LaunchedEffect
+        snapshotFlow {
+            handle.isScrollInProgress to (handle.firstVisibleIndex to handle.firstVisibleOffset)
+        }
+            .distinctUntilChanged()
+            .debounce(500)
+            .collect { (scrolling, _) ->
+                if (!scrolling) {
+                    val anchor = currentAnchor()
+                    SessionScrollMemory.put(effectiveKey, anchor)
+                    repository.saveScrollAnchor(effectiveKey, anchor)
+                }
+            }
+    }
+
+    DisposableEffect(effectiveKey, active, handle) {
+        onDispose {
+            if (active && restored && handle.totalCount > indexOffset) {
+                val anchor = currentAnchor()
+                SessionScrollMemory.put(effectiveKey, anchor)
+                scope.launch { repository.saveScrollAnchor(effectiveKey, anchor) }
+            }
+        }
+    }
 }
 
-/**
- * 最后浏览位置记忆：数据到位后恢复一次；滚动停下后防抖写回。
- *
- * [handle] 必须是 `remember(懒状态) { ...Handle(懒状态) }` 得到的**稳定对象**——
- * 每次重组新建句柄会让下面的保存协程不断重启。
- */
+/** 兼容旧调用方的精简位置记忆函数（未迁移页继续可用）。 */
 @OptIn(FlowPreview::class)
 @Composable
 fun RememberGalleryScrollPosition(
@@ -313,21 +519,36 @@ fun RememberGalleryScrollPosition(
     enabled: Boolean,
     onSave: (Int) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val positionsLoaded by remember {
+        com.furflix.app.data.repository.FurRepository.getInstance(context).scrollPositionsLoaded
+    }.collectAsState()
     var restored by remember(galleryKey) { mutableStateOf(false) }
-    LaunchedEffect(galleryKey, enabled, savedIndex, handle.totalCount) {
-        if (!enabled || restored) return@LaunchedEffect
+
+    LaunchedEffect(galleryKey, enabled, positionsLoaded, savedIndex, handle.totalCount) {
+        if (!enabled || restored || !positionsLoaded) return@LaunchedEffect
         if (handle.totalCount <= 0) return@LaunchedEffect
-        restored = true
-        val target = savedIndex ?: 0
-        if (target > 0) {
-            handle.scrollTo(target.coerceAtMost(handle.totalCount - 1))
+        if (handle.firstVisibleIndex > 0 || handle.firstVisibleOffset > 0) {
+            restored = true
+            return@LaunchedEffect
         }
+        val mem = SessionScrollMemory.get(galleryKey)
+        val target = mem?.index ?: savedIndex ?: 0
+        val offset = mem?.offsetPx ?: 0
+        if (target > 0 || offset > 0) {
+            handle.scrollTo(target.coerceAtMost(handle.totalCount - 1), offset)
+        }
+        restored = true
     }
-    LaunchedEffect(galleryKey, enabled, handle) {
-        if (!enabled) return@LaunchedEffect
+
+    LaunchedEffect(galleryKey, enabled, handle, restored) {
+        if (!enabled || !restored) return@LaunchedEffect
         snapshotFlow { handle.firstVisibleIndex }
             .distinctUntilChanged()
-            .debounce(700)
-            .collect { onSave(it) }
+            .debounce(600)
+            .collect { idx ->
+                SessionScrollMemory.put(galleryKey, GalleryScrollAnchor(idx, handle.firstVisibleOffset))
+                onSave(idx)
+            }
     }
 }

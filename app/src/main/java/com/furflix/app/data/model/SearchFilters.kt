@@ -31,6 +31,7 @@ data class SearchFilters(
     val typeMusic: Boolean = true,
     val typeStory: Boolean = true,
     val typePoetry: Boolean = true,
+    val typeVideo: Boolean = true,
     val category: Int = 0,
     val artType: Int = 0,
     val species: Int = 0,
@@ -55,6 +56,7 @@ data class SearchFilters(
         if (typeMusic) map["type-music"] = "1"
         if (typeStory) map["type-story"] = "1"
         if (typePoetry) map["type-poetry"] = "1"
+        if (typeVideo) map["type-video"] = "1"
         // FA 只认原生枚举：旧版存过 "1week"/"1month"，投递前归一化
         map["range"] = normalizedRange
         if (normalizedRange == "manual") {
@@ -108,16 +110,30 @@ data class SearchFilters(
     }
 
     fun toBrowseQueryMap(): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        if (category != 0) map["cat"] = category.toString()
-        if (artType != 0) map["atype"] = artType.toString()
-        if (species != 0) map["species"] = species.toString()
+        val n = normalized()
+        val map = linkedMapOf<String, String>()
+        if (n.category != 0) map["cat"] = n.category.toString()
+        if (n.artType != 0) map["atype"] = n.artType.toString()
+        if (n.species != 0) map["species"] = n.species.toString()
         // /browse/ 表单的 gender 仍是单选下拉：多选集合取第一项保持旧行为
-        genders.firstOrNull()?.takeIf { it.isNotEmpty() }?.let { map["gender"] = it }
-        map["rating_general"] = if (ratingGeneral) "1" else "0"
-        map["rating_mature"] = if (ratingMature) "1" else "0"
-        map["rating_adult"] = if (ratingAdult) "1" else "0"
+        n.genders.firstOrNull()?.takeIf { it.isNotEmpty() }?.let { map["gender"] = it }
+        map["perpage"] = n.perpage.toString()
+        map["rating_general"] = if (n.ratingGeneral) "1" else "0"
+        map["rating_mature"] = if (n.ratingMature) "1" else "0"
+        map["rating_adult"] = if (n.ratingAdult) "1" else "0"
         return map
+    }
+
+    /** 当前浏览筛选快照 → FA 原生浏览 URL（/browse/?...，与 [parseFaLink] FaLink.Browse 双向同步）。 */
+    fun toFaBrowseUrl(page: Int = 1): String {
+        val params = buildList {
+            add("page" to page.coerceAtLeast(1).toString())
+            toBrowseQueryMap().forEach { (key, value) -> add(key to value) }
+        }
+        val qs = params.joinToString("&") { (key, value) ->
+            "${java.net.URLEncoder.encode(key, "UTF-8")}=${java.net.URLEncoder.encode(value, "UTF-8")}"
+        }
+        return "https://www.furaffinity.net/browse/?$qs"
     }
 
     /**
@@ -188,7 +204,7 @@ data class SearchFilters(
             if (artType != 0) count++
             if (species != 0) count++
             if (!ratingGeneral || !ratingMature || !ratingAdult) count++
-            if (!typeArt || !typeFlash || !typePhoto || !typeMusic || !typeStory || !typePoetry) count++
+            if (!typeArt || !typeFlash || !typePhoto || !typeMusic || !typeStory || !typePoetry || !typeVideo) count++
             if (range != "all") count++
             if (mode != "extended") count++
             if (orderBy != "date" || orderDirection != "desc") count++

@@ -74,10 +74,13 @@ import com.furflix.app.ui.components.UserNoteDialog
 import com.furflix.app.ui.components.WatchlistGridItem
 import com.furflix.app.ui.components.WatchlistItem
 import com.furflix.app.ui.components.GalleryScrollMemory
+import com.furflix.app.ui.components.LocalEstimatedCardWidthPx
+import com.furflix.app.ui.components.ViewportStatsWarmEffect
 import com.furflix.app.ui.components.buildTimelineNodes
 import com.furflix.app.ui.components.lazyGridHandle
 import com.furflix.app.ui.components.lazyListHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
+import com.furflix.app.ui.components.rememberEstimatedCardWidthPx
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.theme.*
 import com.furflix.app.data.local.UserBannerStore
@@ -102,6 +105,7 @@ fun ProfileScreen(
     cardStats: Map<String, com.furflix.app.data.model.CardStats> = emptyMap(),
     onClearHistory: () -> Unit = {},
     onWarmStats: (List<String>) -> Unit = {},
+    onWarmVisibleStats: suspend (List<String>) -> Unit = {},
     onBatchUnfavorite: (List<String>) -> Unit = {},
     onRemoveHistory: (List<String>) -> Unit = {},
     onNavigateToUser: (String) -> Unit,
@@ -142,10 +146,13 @@ fun ProfileScreen(
     LaunchedEffect(warmingSpec) {
         viewModel.updateWarmingSpec(warmingSpec)
     }
-    DisposableEffect(Unit) {
-        onDispose { viewModel.cancelFavoritesPreload() }
-    }
     val bannerStore = remember { UserBannerStore.getInstance(repository) }
+    DisposableEffect(bannerStore) {
+        onDispose {
+            viewModel.cancelFavoritesPreload()
+            bannerStore.cancelPending()
+        }
+    }
     val userBanners by bannerStore.banners.collectAsState()
     val watchlistBlur by repository.watchlistBannerBlurFlow.collectAsState(initial = 0f)
     val bannerSource by repository.watchlistBannerSourceFlow.collectAsState(
@@ -202,11 +209,7 @@ fun ProfileScreen(
         }.asReversed()
     }
 
-    // 收藏栏统计预热：新增条目投喂共享预热器（经 onWarmStats → MainViewModel），
-    // 三项统计与文件类型徽标随后点亮（FA 列表页 HTML 本身不含这些数字）
-    LaunchedEffect(favoritesList) {
-        if (favoritesList.isNotEmpty()) onWarmStats(favoritesList.map { it.id })
-    }
+    // 收藏栏统计预热已收敛为 MyFavoritesContent 内的 ViewportStatsWarmEffect（仅视口可见+停滚稳态才抓取）
 
 
     val topTabs = listOf(
@@ -353,7 +356,8 @@ fun ProfileScreen(
                     onNavigateToUser = onNavigateToUser,
                     onRefresh = { viewModel.refresh() },
                     onRegisterScrollSource = onRegisterScrollSource,
-                    scrollToTopTrigger = scrollToTopTrigger
+                    scrollToTopTrigger = scrollToTopTrigger,
+                    onWarmVisibleStats = onWarmVisibleStats
                 )
                 1 -> WatchlistContent(
                     followingList = followingList,
@@ -395,7 +399,8 @@ fun ProfileScreen(
                     onClearUsers = { coroutineScope.launch { userVisitCache.clear() } },
                     onRemoveVisit = { coroutineScope.launch { userVisitCache.remove(it) } },
                     onRegisterScrollSource = onRegisterScrollSource,
-                    scrollToTopTrigger = scrollToTopTrigger
+                    scrollToTopTrigger = scrollToTopTrigger,
+                    onWarmVisibleStats = onWarmVisibleStats
                 )
             }
         }
@@ -445,7 +450,8 @@ private fun FavoritesContent(
     onNavigateToUser: (String) -> Unit,
     onRefresh: () -> Unit = {},
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
-    scrollToTopTrigger: Int = 0
+    scrollToTopTrigger: Int = 0,
+    onWarmVisibleStats: suspend (List<String>) -> Unit = {}
 ) {
     var favSubTab by remember { mutableIntStateOf(0) }
     LaunchedEffect(favSubTab) {
@@ -508,7 +514,8 @@ private fun FavoritesContent(
                     onNavigateToUser = onNavigateToUser,
                     onRefresh = onRefresh,
                     onRegisterScrollSource = onRegisterScrollSource,
-                    scrollToTopTrigger = scrollToTopTrigger
+                    scrollToTopTrigger = scrollToTopTrigger,
+                    onWarmVisibleStats = onWarmVisibleStats
                 )
             }
         }
@@ -536,7 +543,8 @@ private fun MyFavoritesContent(
     onNavigateToUser: (String) -> Unit,
     onRefresh: () -> Unit = {},
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
-    scrollToTopTrigger: Int = 0
+    scrollToTopTrigger: Int = 0,
+    onWarmVisibleStats: suspend (List<String>) -> Unit = {}
 ) {
     PawPullRefreshBox(isRefreshing = isLoading, onRefresh = onRefresh) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -561,6 +569,11 @@ private fun MyFavoritesContent(
             EmptyState(message = stringResource(R.string.profile_no_favorites), icon = Icons.Default.FavoriteBorder)
         }
         else -> {
+            val favCardWidthPx = rememberEstimatedCardWidthPx(
+                columnsPref = columnsPref,
+                isList = viewMode == GalleryViewMode.LIST
+            )
+            CompositionLocalProvider(LocalEstimatedCardWidthPx provides favCardWidthPx) {
             Crossfade(targetState = viewMode, animationSpec = tween(300), label = "favViewMode") { mode ->
                 when (mode) {
                     GalleryViewMode.MASONRY -> {
@@ -580,11 +593,19 @@ private fun MyFavoritesContent(
                         }
                         val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
                         val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
+                        ViewportStatsWarmEffect(
+                            submissions = displaySubmissions,
+                            handle = timelineHandle,
+                            active = true,
+                            onWarmVisibleIds = onWarmVisibleStats
+                        )
                         GalleryScrollMemory(
                             galleryKey = "profile_favorites",
                             handle = timelineHandle,
                             nodes = timelineNodes,
-                            enabled = paginationState.currentPage == 1,
+                            page = paginationState.currentPage,
+                            submissions = displaySubmissions,
+                            detailSourceKey = "favorites",
                             modifier = Modifier.fillMaxSize()
                         ) {
                         LazyVerticalStaggeredGrid(
@@ -652,11 +673,19 @@ private fun MyFavoritesContent(
                     }
                     val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
                     val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
+                    ViewportStatsWarmEffect(
+                        submissions = displaySubmissions,
+                        handle = timelineHandle,
+                        active = true,
+                        onWarmVisibleIds = onWarmVisibleStats
+                    )
                     GalleryScrollMemory(
                         galleryKey = "profile_favorites",
                         handle = timelineHandle,
                         nodes = timelineNodes,
-                        enabled = paginationState.currentPage == 1,
+                        page = paginationState.currentPage,
+                        submissions = displaySubmissions,
+                        detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
                     ) {
                     LazyVerticalGrid(
@@ -719,11 +748,19 @@ private fun MyFavoritesContent(
                     }
                     val timelineHandle = remember(listState) { lazyListHandle(listState) }
                     val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
+                    ViewportStatsWarmEffect(
+                        submissions = displaySubmissions,
+                        handle = timelineHandle,
+                        active = true,
+                        onWarmVisibleIds = onWarmVisibleStats
+                    )
                     GalleryScrollMemory(
                         galleryKey = "profile_favorites",
                         handle = timelineHandle,
                         nodes = timelineNodes,
-                        enabled = paginationState.currentPage == 1,
+                        page = paginationState.currentPage,
+                        submissions = displaySubmissions,
+                        detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
                     ) {
                     LazyColumn(
@@ -763,6 +800,7 @@ private fun MyFavoritesContent(
                     }
                     }
                 }
+            }
             }
         }
     }
@@ -843,7 +881,8 @@ private fun HistoryContent(
     onClearUsers: () -> Unit,
     onRemoveVisit: (String) -> Unit,
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
-    scrollToTopTrigger: Int = 0
+    scrollToTopTrigger: Int = 0,
+    onWarmVisibleStats: suspend (List<String>) -> Unit = {}
 ) {
     if (entries.isEmpty() && userVisits.isEmpty()) {
         EmptyState(message = stringResource(R.string.history_empty), icon = Icons.Default.History)
@@ -916,7 +955,8 @@ private fun HistoryContent(
                             onNavigateToUser = onNavigateToUser,
                             onClear = onClear,
                             onRegisterScrollSource = onRegisterScrollSource,
-                            scrollToTopTrigger = scrollToTopTrigger
+                            scrollToTopTrigger = scrollToTopTrigger,
+                            onWarmVisibleStats = onWarmVisibleStats
                         )
                     }
                 }
@@ -940,8 +980,14 @@ private fun HistorySubmissionsContent(
     onNavigateToUser: (String) -> Unit,
     onClear: () -> Unit,
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit,
-    scrollToTopTrigger: Int = 0
+    scrollToTopTrigger: Int = 0,
+    onWarmVisibleStats: suspend (List<String>) -> Unit = {}
 ) {
+    val histCardWidthPx = rememberEstimatedCardWidthPx(
+        columnsPref = columnsPref,
+        isList = viewMode == GalleryViewMode.LIST
+    )
+    CompositionLocalProvider(LocalEstimatedCardWidthPx provides histCardWidthPx) {
     Crossfade(targetState = viewMode, animationSpec = tween(300), label = "historyViewMode") { mode ->
         when (mode) {
             GalleryViewMode.MASONRY -> {
@@ -958,10 +1004,19 @@ private fun HistorySubmissionsContent(
                 val timelineNodes = remember(displaySubmissions) {
                     buildTimelineNodes(displaySubmissions, indexOffset = 1)
                 }
+                ViewportStatsWarmEffect(
+                    submissions = displaySubmissions,
+                    handle = timelineHandle,
+                    indexOffset = 1,
+                    active = true,
+                    onWarmVisibleIds = onWarmVisibleStats
+                )
                 GalleryScrollMemory(
                     galleryKey = "profile_history",
                     handle = timelineHandle,
                     nodes = timelineNodes,
+                    submissions = displaySubmissions,
+                    indexOffset = 1,
                     modifier = Modifier.fillMaxSize()
                 ) {
                 LazyVerticalStaggeredGrid(
@@ -1018,10 +1073,19 @@ private fun HistorySubmissionsContent(
                 val timelineNodes = remember(displaySubmissions) {
                     buildTimelineNodes(displaySubmissions, indexOffset = 1)
                 }
+                ViewportStatsWarmEffect(
+                    submissions = displaySubmissions,
+                    handle = timelineHandle,
+                    indexOffset = 1,
+                    active = true,
+                    onWarmVisibleIds = onWarmVisibleStats
+                )
                 GalleryScrollMemory(
                     galleryKey = "profile_history",
                     handle = timelineHandle,
                     nodes = timelineNodes,
+                    submissions = displaySubmissions,
+                    indexOffset = 1,
                     modifier = Modifier.fillMaxSize()
                 ) {
                 LazyVerticalGrid(
@@ -1069,10 +1133,19 @@ private fun HistorySubmissionsContent(
                 val timelineNodes = remember(displaySubmissions) {
                     buildTimelineNodes(displaySubmissions, indexOffset = 1)
                 }
+                ViewportStatsWarmEffect(
+                    submissions = displaySubmissions,
+                    handle = timelineHandle,
+                    indexOffset = 1,
+                    active = true,
+                    onWarmVisibleIds = onWarmVisibleStats
+                )
                 GalleryScrollMemory(
                     galleryKey = "profile_history",
                     handle = timelineHandle,
                     nodes = timelineNodes,
+                    submissions = displaySubmissions,
+                    indexOffset = 1,
                     modifier = Modifier.fillMaxSize()
                 ) {
                 LazyColumn(
@@ -1106,6 +1179,7 @@ private fun HistorySubmissionsContent(
                 }
             }
         }
+    }
     }
 }
 

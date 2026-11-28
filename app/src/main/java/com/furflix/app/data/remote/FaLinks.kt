@@ -24,6 +24,15 @@ sealed class FaLink {
     data class User(val username: String, val tab: String? = null) : FaLink()
 
     /**
+     * 浏览页：/browse/ 或 /browse/{page}/（含 cat/atype/species/gender/perpage/rating_* 过滤参数）。
+     * 与 [com.furflix.app.data.model.SearchFilters.toFaBrowseUrl] 双向同步。
+     */
+    data class Browse(
+        val page: Int = 1,
+        val filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()
+    ) : FaLink()
+
+    /**
      * 搜索页：/search/?q=...（2026-10 表单 method=get，query 即 URL 状态）。
      * 入参白名单钳制见 [parseSearchFilters]：非法枚举丢弃、数值钳制到合法档位，
      * 保证深链进来的筛选与站内发起的同等"合法可控"。
@@ -99,6 +108,12 @@ private fun parseFaUrl(url: String): FaLink? {
                 // 只有收藏子页有对应的页内 tab；其余子页沿用用户主页默认 tab
                 tab = if (segments[0] == "favorites") "favorites" else null
             )
+        segments.isNotEmpty() && segments[0] == "browse" -> {
+            val pathPage = segments.getOrNull(1)?.toIntOrNull()
+            val qPage = queryParam(query, "page")?.toIntOrNull()
+            val page = (pathPage ?: qPage ?: 1).coerceAtLeast(1)
+            FaLink.Browse(page = page, filters = parseBrowseFilters(query))
+        }
         segments.isNotEmpty() && segments[0] == "search" -> {
             // FA 现代搜索两种形态：/search/?q=...（标准 query）与
             // /search/@q=...（@ 后内嵌同构参数串）；后者取 @ 后按 query 解析
@@ -185,7 +200,10 @@ private fun parseSearchFilters(query: String): com.furflix.app.data.model.Search
             ratingAdult = param("rating-adult") == "1"
         )
     }
-    val typeKeys = listOf("type-art", "type-flash", "type-photo", "type-music", "type-story", "type-poetry")
+    val typeKeys = listOf(
+        "type-art", "type-flash", "type-photo", "type-music",
+        "type-story", "type-poetry", "type-video"
+    )
     if (typeKeys.any { queryParam(query, it) != null }) {
         f = f.copy(
             typeArt = param("type-art") == "1",
@@ -193,11 +211,38 @@ private fun parseSearchFilters(query: String): com.furflix.app.data.model.Search
             typePhoto = param("type-photo") == "1",
             typeMusic = param("type-music") == "1",
             typeStory = param("type-story") == "1",
-            typePoetry = param("type-poetry") == "1"
+            typePoetry = param("type-poetry") == "1",
+            typeVideo = param("type-video") == "1"
         )
     }
     // 统一收敛到站点合法入参：手改/第三方产出的链接里的越界 id、过期枚举
     // 都在这里被挡下，不让它们进入请求与持久化（与 toSearchQueryMap 镜像）。
+    return f.normalized()
+}
+
+/**
+ * 浏览页 URL 参数 → SearchFilters（/browse/ 用 cat/atype/species/gender/perpage/rating_*，
+ * 与 [com.furflix.app.data.model.SearchFilters.toBrowseQueryMap] 互为镜像，同样经 normalized() 白名单钳制）。
+ */
+private fun parseBrowseFilters(query: String): com.furflix.app.data.model.SearchFilters {
+    var f = com.furflix.app.data.model.SearchFilters()
+    fun param(key: String) = queryParam(query, key)
+    (param("cat") ?: param("category"))?.toIntOrNull()?.let { if (it > 0) f = f.copy(category = it) }
+    (param("atype") ?: param("arttype"))?.toIntOrNull()?.let { if (it > 0) f = f.copy(artType = it) }
+    param("species")?.toIntOrNull()?.let { if (it > 0) f = f.copy(species = it) }
+    param("gender")?.trim()?.takeIf { it.isNotEmpty() }?.let { f = f.copy(genders = listOf(it)) }
+    param("perpage")?.toIntOrNull()?.let { f = f.copy(perpage = it) }
+    val ratingKeys = listOf(
+        "rating_general", "rating_mature", "rating_adult",
+        "rating-general", "rating-mature", "rating-adult"
+    )
+    if (ratingKeys.any { queryParam(query, it) != null }) {
+        f = f.copy(
+            ratingGeneral = (param("rating_general") ?: param("rating-general")) == "1",
+            ratingMature = (param("rating_mature") ?: param("rating-mature")) == "1",
+            ratingAdult = (param("rating_adult") ?: param("rating-adult")) == "1"
+        )
+    }
     return f.normalized()
 }
 

@@ -21,30 +21,34 @@ class FurFlixApp : Application() {
         // 要求抓取/图片/下载与验证 WebView 同 UA，见 UserAgent KDoc）
         com.furflix.app.data.remote.UserAgent.init(this)
         FurAffinityScraper.init(this)
-        // 磁盘缓存配额先于 loader 构建读定（DataStore 首读毫秒级），避免启动后再
-        // 重建清缓存；设置页改配额走"清空重建"路径生效
+        // 单次 DataStore 快照预热 UI 热流状态、缓存配额与日志级别（消除冷启动串行读与首帧视图闪切）
+        val repo = FurRepository.getInstance(this@FurFlixApp)
+        runCatching { repo.warmStartupStateSync() }
         runCatching {
-            ImageLoaderFactory.diskCacheLimitBytes = runBlocking {
-                FurRepository.getInstance(this@FurFlixApp).imageCacheLimitFlow.first()
-            }
+            ImageLoaderFactory.diskCacheLimitBytes = runBlocking { repo.imageCacheLimitFlow.first() }
         }
         // Route ALL Coil loads (even bare AsyncImage calls) through our loader,
         // which carries FA headers/cookies and the GIF decoder for animated avatars.
         SingletonImageLoader.setUnsafe(ImageLoaderFactory.getInstance(this))
-        // CF 静默验证执行器注入：挑战先走无 UI 后台 WebView（CloudflareSilentVerifier），
-        // 超时/失败才升级人工验证对话框——浏览不再被验证弹窗频繁打断
+        // CF 静默验证执行器与取消器注入：挑战先走无 UI 后台 WebView（CloudflareSilentVerifier），
+        // 升级人工/取消时销毁静默 WebView，确保两套 WebView 绝不共存争抢 cookie
         com.furflix.app.data.remote.CloudflareGate.silentLauncher = { url ->
             com.furflix.app.data.remote.CloudflareSilentVerifier.start(this, url)
         }
-        // 验证通过即驱逐 OkHttp 连接池：旧连接带被拒历史,不清池重试仍 403
+        com.furflix.app.data.remote.CloudflareGate.silentCanceller = {
+            com.furflix.app.data.remote.CloudflareSilentVerifier.cancelActive()
+        }
+        // 验证通过即驱逐全链路 OkHttp 连接池（抓取 / 图片 / 媒体流 / 下载）：
+        // 旧连接带被拒历史，不清池重试仍 403
         com.furflix.app.data.remote.CloudflareGate.onResolved = {
             com.furflix.app.data.remote.FurAffinityScraper.evictConnectionPool()
+            ImageLoaderFactory.evictConnectionPool()
+            com.furflix.app.data.remote.FaMediaClient.evictConnectionPool()
+            com.furflix.app.data.download.DownloadManager.evictConnectionPool()
         }
-        // 日志级别持久化恢复（设置页五档;默认 INFO）,并接 CF 静默验证日志
+        // 日志级别持久化恢复（设置页五档;默认 INFO）
         runCatching {
-            val name = runBlocking {
-                FurRepository.getInstance(this@FurFlixApp).logLevelFlow.first()
-            }
+            val name = runBlocking { repo.logLevelFlow.first() }
             com.furflix.app.data.log.AppLog.setLevel(
                 runCatching {
                     com.furflix.app.data.log.AppLog.Level.valueOf(name)

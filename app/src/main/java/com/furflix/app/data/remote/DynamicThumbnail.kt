@@ -28,10 +28,10 @@ class DynamicThumbnail(private val thumbnailUrl: String) {
         /** 0 = 自动：按显示尺寸选最小够用档 */
         const val TIER_AUTO = 0
 
-        /** FA CDN 实际提供的全部档位（像素），设置里全部开放直选 */
-        val TIERS = listOf(200, 300, 320, 400, 600)
+        /** FA CDN 实际提供的全部档位（像素；320 非标准档易触发 CDN 回源 502，已对齐现网实测），设置里全部开放直选 */
+        val TIERS = listOf(200, 300, 400, 600)
 
-        private val SIZES = intArrayOf(200, 300, 320, 400, 600)
+        private val SIZES = intArrayOf(200, 300, 400, 600)
         private val SIZE_REGEX = Regex("(.+@)(\\d+)(-.+)")
     }
 }

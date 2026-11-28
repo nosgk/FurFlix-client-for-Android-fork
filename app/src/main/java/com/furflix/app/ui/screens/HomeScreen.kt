@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInVertically
@@ -81,7 +82,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.request.ImageRequest
 import com.furflix.app.R
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.furflix.app.ui.components.SubmissionCard
@@ -89,11 +91,14 @@ import com.furflix.app.ui.components.galleryGridCells
 import com.furflix.app.ui.components.masonryGridCells
 import com.furflix.app.ui.components.EmptyState
 import com.furflix.app.ui.components.ImageLoaderFactory
+import com.furflix.app.ui.components.LocalEstimatedCardWidthPx
 import com.furflix.app.ui.components.LocalThumbnailQuality
 import com.furflix.app.ui.components.GlassmorphicBottomBar
 import com.furflix.app.ui.components.rememberBarsVisibility
+import com.furflix.app.ui.components.rememberEstimatedCardWidthPx
 import com.furflix.app.ui.components.LiveScrollSourceEffect
 import com.furflix.app.ui.components.GalleryScrollMemory
+import com.furflix.app.ui.components.ViewportStatsWarmEffect
 import com.furflix.app.ui.components.buildTimelineNodes
 import com.furflix.app.ui.components.lazyGridHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
@@ -177,11 +182,14 @@ fun HomeScreen(
         )
     }
 
-    // View options
+    // View options：读冷启动已预热的热流 StateFlow，避免详情页返回首帧落回 GRID 重建列表状态
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
-    val persistedViewMode by repository.viewModeFlow.collectAsState(initial = GalleryViewMode.GRID)
-    val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    val persistedViewMode by repository.viewModeState.collectAsState()
+    val gridColumnsPref by repository.gridColumnsState.collectAsState()
+    val browseResetEpoch by viewModel.browseResetEpoch.collectAsState()
+    val latestResetEpoch by viewModel.latestResetEpoch.collectAsState()
+    val searchResetEpoch by viewModel.searchResetEpoch.collectAsState()
     // 预取用的自适应列数估算；卡片自己还会按实测宽度协商，这里只是把该暖的档位暖对
     val estimatedMasonryLanes = if (gridColumnsPref <= 0) {
         (LocalConfiguration.current.screenWidthDp / 160).coerceIn(2, 5)
@@ -195,9 +203,7 @@ fun HomeScreen(
     }
 
     // 搜索结果视图（紧凑/瀑布流/大图/列表）：搜索页独立偏好，乐观覆盖同 viewMode
-    val persistedSearchView by repository.searchViewModeFlow.collectAsState(
-        initial = com.furflix.app.data.model.SearchResultView.MASONRY
-    )
+    val persistedSearchView by repository.searchViewModeState.collectAsState()
     var pendingSearchView by remember { mutableStateOf<com.furflix.app.data.model.SearchResultView?>(null) }
     val searchView = pendingSearchView ?: persistedSearchView
     LaunchedEffect(persistedSearchView) {
@@ -206,7 +212,7 @@ fun HomeScreen(
 
     // 缩略图标题开关（'T' 图标）为全局偏好：“我的”页收藏/历史栏目同源生效；
     // 乐观覆盖先行生效，DataStore 回流后对齐（与 viewMode 开关同一做法）
-    val persistedShowTitles by repository.cardTitlesFlow.collectAsState(initial = true)
+    val persistedShowTitles by repository.cardTitlesState.collectAsState()
     var pendingShowTitles by remember { mutableStateOf<Boolean?>(null) }
     val showTitles = pendingShowTitles ?: persistedShowTitles
     LaunchedEffect(persistedShowTitles) {
@@ -442,24 +448,26 @@ fun HomeScreen(
 
             val loadedTabs = remember { mutableSetOf<Int>() }
 
-            // Sync: user swipe → update selectedTab
+            // Sync: user swipe → update selectedTab（已有数据则不重刷，详情页返回绝不重载）
             LaunchedEffect(pagerState) {
                 snapshotFlow { pagerState.currentPage }
                     .distinctUntilChanged()
                     .collect { page ->
-                            if (page != selectedTab) {
-                                viewModel.setSelectedTab(page)
-                                if (page !in loadedTabs) {
-                                    when (page) {
-                                        // 首次进入 tab：缓存优先（本地有就先出，不自动联网）
-                                        0 -> viewModel.loadBrowse(allowCacheRestore = true)
-                                        1 -> viewModel.loadLatest(allowCacheRestore = true)
-                                        2 -> {}
-                                        3 -> {}
+                        if (page != selectedTab) {
+                            viewModel.setSelectedTab(page)
+                            if (page !in loadedTabs) {
+                                when (page) {
+                                    0 -> if (viewModel.browseSubmissions.value.isEmpty()) {
+                                        viewModel.loadBrowse(allowCacheRestore = true)
                                     }
-                                    loadedTabs.add(page)
+                                    1 -> if (viewModel.latestSubmissions.value.isEmpty()) {
+                                        viewModel.loadLatest(allowCacheRestore = true)
+                                    }
+                                    else -> Unit
                                 }
+                                loadedTabs.add(page)
                             }
+                        }
                     }
             }
 
@@ -559,7 +567,7 @@ fun HomeScreen(
                         // 下拉时内容整体下移(橡皮筋),松手 spring 回弹;
                         // graphicsLayer 只改绘制位置,不影响命中测试与 Pager 滑动
                         .graphicsLayer { translationY = contentTranslationY },
-                    beyondViewportPageCount = 1
+                    beyondViewportPageCount = 0
             ) { page ->
                 val pageSource = when (page) { 0 -> "browse"; 1 -> "latest"; 2 -> "search"; else -> "profile" }
                 val pageSelectionActive = selectionActive && selection.source == pageSource
@@ -685,11 +693,17 @@ fun HomeScreen(
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
                                 val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
                                 val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                                val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
+                                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
+                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
                                 GalleryScrollMemory(
                                     galleryKey = if (page == 0) "home_browse" else "home_latest",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    enabled = pagePagination.currentPage == 1,
+                                    page = pagePagination.currentPage,
+                                    submissions = submissions,
+                                    resetEpoch = tabResetEpoch,
+                                    detailSourceKey = "main_tab_$page",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalStaggeredGrid(
@@ -747,9 +761,16 @@ fun HomeScreen(
                                     }
                                 }
                                 }
-
+                                }
+                                ViewportStatsWarmEffect(
+                                    submissions = submissions,
+                                    handle = timelineHandle,
+                                    active = (selectedTab == page),
+                                    onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
                                 MasonryPrefetchEffect(
                                     submissions = submissions,
+                                    gridState = staggeredState,
                                     active = selectedTab == page,
                                     laneCount = estimatedMasonryLanes
                                 )
@@ -771,11 +792,17 @@ fun HomeScreen(
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
                                 val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
                                 val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                                val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
+                                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
+                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
                                 GalleryScrollMemory(
                                     galleryKey = if (page == 0) "home_browse" else "home_latest",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    enabled = pagePagination.currentPage == 1,
+                                    page = pagePagination.currentPage,
+                                    submissions = submissions,
+                                    resetEpoch = tabResetEpoch,
+                                    detailSourceKey = "main_tab_$page",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalGrid(
@@ -832,6 +859,13 @@ fun HomeScreen(
                                     }
                                 }
                                 }
+                                }
+                                ViewportStatsWarmEffect(
+                                    submissions = submissions,
+                                    handle = timelineHandle,
+                                    active = (selectedTab == page),
+                                    onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
                             }
                         }
 
@@ -943,13 +977,8 @@ fun HomeScreen(
                         val searchBarDraft = remember {
                             com.furflix.app.ui.screens.SearchBarDraftState()
                         }
-
-                        // Scroll to top whenever a new search query is fired
-                        LaunchedEffect(searchQuery) {
-                            if (searchQuery.isNotEmpty()) {
-                                searchGridState.scrollToItem(0)
-                            }
-                        }
+                        // 新搜索 / 筛选重搜回顶由 GalleryScrollMemory(resetEpoch = searchResetEpoch)
+                        // 精确驱动；此处不再监听 searchQuery 盲目 scrollToItem(0)，彻底消除详情页返回重置。
                         
                         androidx.activity.compose.BackHandler(enabled = (pagerState.currentPage == 2 && hasSearched)) {
                             if (showFilters) {
@@ -992,6 +1021,12 @@ fun HomeScreen(
                                                 val tab = link.tab
                                                 if (tab != null) onOpenUserTab(link.username, tab)
                                                 else onNavigateToUser(link.username)
+                                            }
+                                            is com.furflix.app.data.remote.FaLink.Browse -> {
+                                                focusManager.clearFocus()
+                                                showFilters = false
+                                                viewModel.setSelectedTab(MainViewModel.TAB_BROWSE)
+                                                viewModel.applyBrowseDeepLink(link.filters, link.page)
                                             }
                                             is com.furflix.app.data.remote.FaLink.Search -> {
                                                 focusManager.clearFocus()
@@ -1275,11 +1310,16 @@ fun HomeScreen(
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(2) } }
                                 val timelineHandle = remember(searchStaggeredState) { lazyStaggeredHandle(searchStaggeredState) }
                                 val timelineNodes = remember(searchSubmissions) { buildTimelineNodes(searchSubmissions) }
+                                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = searchColumnsPref, isList = isList)
+                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
                                 GalleryScrollMemory(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    enabled = searchPagination.currentPage == 1,
+                                    page = searchPagination.currentPage,
+                                    submissions = searchSubmissions,
+                                    resetEpoch = searchResetEpoch,
+                                    detailSourceKey = "main_tab_2",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalStaggeredGrid(
@@ -1336,8 +1376,16 @@ fun HomeScreen(
                                     }
                                 }
                                 }
+                                }
+                                ViewportStatsWarmEffect(
+                                    submissions = searchSubmissions,
+                                    handle = timelineHandle,
+                                    active = (selectedTab == 2),
+                                    onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
                                 MasonryPrefetchEffect(
                                     submissions = searchSubmissions,
+                                    gridState = searchStaggeredState,
                                     active = selectedTab == 2,
                                     laneCount = estimatedMasonryLanes
                                 )
@@ -1358,11 +1406,16 @@ fun HomeScreen(
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(2) } }
                                 val timelineHandle = remember(searchGridState) { lazyGridHandle(searchGridState) }
                                 val timelineNodes = remember(searchSubmissions) { buildTimelineNodes(searchSubmissions) }
+                                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = searchColumnsPref, isList = isList)
+                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
                                 GalleryScrollMemory(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    enabled = searchPagination.currentPage == 1,
+                                    page = searchPagination.currentPage,
+                                    submissions = searchSubmissions,
+                                    resetEpoch = searchResetEpoch,
+                                    detailSourceKey = "main_tab_2",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalGrid(
@@ -1418,6 +1471,13 @@ fun HomeScreen(
                                     }
                                 }
                                 }
+                                }
+                                ViewportStatsWarmEffect(
+                                    submissions = searchSubmissions,
+                                    handle = timelineHandle,
+                                    active = (selectedTab == 2),
+                                    onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
                             }
                         }
                         }
@@ -1434,6 +1494,7 @@ fun HomeScreen(
                             cardStats = cardStats,
                             onClearHistory = { viewModel.clearCardStats() },
                             onWarmStats = { viewModel.prefetchSubmissionStats(it) },
+                            onWarmVisibleStats = viewModel::warmVisibleStats,
                             onBatchUnfavorite = { ids -> viewModel.batchUnfavorite(ids) },
                             onRemoveHistory = { ids ->
                                 viewModel.removeHistoryEntries(ids)
@@ -1510,10 +1571,9 @@ fun HomeScreen(
                             viewModel.setSelectedTab(index)
                             if (index !in loadedTabs) {
                                 when (index) {
-                                    0 -> viewModel.loadBrowse()
-                                    1 -> viewModel.loadLatest()
-                                    2 -> {}
-                                    3 -> {}
+                                    0 -> if (viewModel.browseSubmissions.value.isEmpty()) viewModel.loadBrowse(allowCacheRestore = true)
+                                    1 -> if (viewModel.latestSubmissions.value.isEmpty()) viewModel.loadLatest(allowCacheRestore = true)
+                                    else -> Unit
                                 }
                                 loadedTabs.add(index)
                             }
@@ -1646,48 +1706,54 @@ fun NsfwTogglePill(
 
 
 /**
- * Warms Coil's caches for the first screenful of masonry cards before they
- * compose: cards negotiate their own CDN tier from the measured lane width,
- * this pre-negotiates from an estimate of the same lane so the warm URLs hit
- * the same cache keys. Runs only for the selected tab: the HorizontalPager
- * pre-composes the adjacent page, which would otherwise double the traffic.
- * Coil 3 dropped the request-priority API, so "first screen first" is
- * expressed by executing the first three requests before enqueueing the rest.
- * 预取范围收紧到一屏余量（12 张）：可视区按需加载为主，预取只补首屏外
- * 半屏余量；后台时段由网络层闸门统一拦停。
+ * 邻近视口边界预热（Module 2 收紧）：
+ *  - 绝不与首屏可视卡片同时抢并发（取消了开屏 0..11 重复 enqueue）；
+ *  - 停滚稳态 550ms 后，仅预热视口末尾紧邻的**至多 4 张**瀑布流卡片，
+ *    快滑、切 tab 或跳入详情页时由 collectLatest 立即中止。
  */
 @Composable
 private fun MasonryPrefetchEffect(
     submissions: List<Submission>,
+    gridState: LazyStaggeredGridState,
     active: Boolean,
     laneCount: Int
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val quality = LocalThumbnailQuality.current
-    LaunchedEffect(submissions, active, laneCount, quality) {
-        if (!active || submissions.isEmpty()) return@LaunchedEffect
-        if (!com.furflix.app.data.lifecycle.AppLifecycleTracker.isForeground.value) return@LaunchedEffect
-        val dm = context.resources.displayMetrics
+    val latestSubmissions by rememberUpdatedState(submissions)
+    LaunchedEffect(active, gridState, laneCount, quality) {
+        if (!active) return@LaunchedEffect
         val lanes = laneCount.coerceAtLeast(1)
+        val dm = context.resources.displayMetrics
         val laneWidthPx = (
-            dm.widthPixels - with(density) { 16.dp.toPx() } -
+            dm.widthPixels - with(density) { 12.dp.toPx() } -
                 with(density) { 4.dp.toPx() } * (lanes - 1)
-            ).coerceAtLeast(400f) / lanes
+            ).coerceAtLeast(320f) / lanes
         val loader = ImageLoaderFactory.getInstance(context)
-        val requests = submissions.take(12).mapNotNull { sub ->
-            val ratio = sub.thumbnailWidthOnHeightRatio
-            if (ratio <= 0f || sub.thumbnailUrl.isEmpty()) return@mapNotNull null
-            val heightPx = laneWidthPx / ratio
-            val negotiated = DynamicThumbnail(sub.thumbnailUrl).bestThumbnailUrl(laneWidthPx, heightPx, quality)
-            ImageRequest.Builder(context)
-                .data(negotiated)
-                .size(laneWidthPx.toInt(), heightPx.toInt())
-                .build()
-        }
-        coroutineScope {
-            requests.take(3).map { request -> launch { runCatching { loader.execute(request) } } }.joinAll()
-            requests.drop(3).forEach { request -> launch { runCatching { loader.execute(request) } } }
+        snapshotFlow {
+            val lastIdx = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            gridState.isScrollInProgress to lastIdx
+        }.collectLatest { (scrolling, lastIdx) ->
+            if (scrolling || lastIdx < 0) return@collectLatest
+            if (!com.furflix.app.data.lifecycle.AppLifecycleTracker.isForeground.value) return@collectLatest
+            delay(550L)
+            val list = latestSubmissions
+            if (list.isEmpty()) return@collectLatest
+            val from = (lastIdx + 1).coerceAtMost(list.size)
+            val to = (from + 4).coerceAtMost(list.size)
+            for (i in from until to) {
+                val sub = list[i]
+                val ratio = sub.thumbnailWidthOnHeightRatio
+                if (ratio <= 0f || sub.thumbnailUrl.isEmpty()) continue
+                val heightPx = (laneWidthPx / ratio.coerceIn(0.45f, 2.2f)).coerceAtLeast(100f)
+                val negotiated = DynamicThumbnail(sub.thumbnailUrl).bestThumbnailUrl(laneWidthPx, heightPx, quality)
+                val request = ImageRequest.Builder(context)
+                    .data(negotiated)
+                    .size(laneWidthPx.toInt(), heightPx.toInt())
+                    .build()
+                runCatching { loader.execute(request) }
+            }
         }
     }
 }

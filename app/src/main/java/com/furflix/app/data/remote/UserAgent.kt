@@ -36,12 +36,31 @@ object UserAgent {
     /** 当前生效 UA（可观察；网络层取 current()） */
     val current: StateFlow<String> = _ua.asStateFlow()
 
-    /** Application 创建时调用：取设备 WebView 的真实 UA 作为初始值 */
+    private const val PREFS = "cf_ua_prefs"
+    private const val KEY_RUNTIME_UA = "runtime_ua"
+
+    private val CHROME_MAJOR = Regex("""Chrome/(\d+)""")
+
+    /**
+     * Application 创建时调用：取设备 WebView 的真实 UA 作为初始值；若上次验证通过时
+     * 持久化过运行时 UA 且 Chrome 主版本与当前系统 WebView 一致，则恢复它——
+     * cf_clearance 按 UA 绑定，冷启动后必须仍用签发它的那个 UA（借鉴 gamemale
+     * `_sync_session_from_context` 的 UA+Cookie 成对持久化）。系统 WebView 升级后
+     * 主版本不一致则丢弃旧值，避免用过期 Chrome 版本。
+     */
     fun init(context: Context) {
-        runCatching { WebSettings.getDefaultUserAgent(context) }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?.let { update(it) }
+        val systemUa = runCatching { WebSettings.getDefaultUserAgent(context) }
+            .getOrNull().orEmpty().takeIf { it.isNotBlank() }
+        val persisted = runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_RUNTIME_UA, null)
+        }.getOrNull()
+        if (persisted != null && isPlausibleAndroidUa(persisted) && systemUa != null &&
+            CHROME_MAJOR.find(persisted)?.groupValues?.get(1) == CHROME_MAJOR.find(systemUa)?.groupValues?.get(1)
+        ) {
+            update(persisted)
+        } else if (systemUa != null) {
+            update(systemUa)
+        }
     }
 
     /** 实时更新 UA：登录/验证 WebView 回写运行时 UA 等场景，后续请求立即生效 */
@@ -49,6 +68,18 @@ object UserAgent {
         if (ua.isNotBlank()) _ua.value = ua
     }
 
+    /** 更新并持久化（验证通过时调用，配合 cf_clearance 冷启动恢复）；桌面形态 UA 一律拒绝。 */
+    fun updateAndPersist(context: Context, ua: String) {
+        if (!isPlausibleAndroidUa(ua)) return
+        update(ua)
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_RUNTIME_UA, ua).apply()
+        }
+    }
+
+    private fun isPlausibleAndroidUa(ua: String): Boolean =
+        ua.isNotBlank() && ua.contains("Android") && !ua.contains("Windows NT")
     /** 网络请求使用的 UA：设备真实 WebView UA */
     fun current(): String = current.value
 

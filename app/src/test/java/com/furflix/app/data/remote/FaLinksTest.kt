@@ -125,4 +125,33 @@ class FaLinksTest {
     fun `bare search url without q is not routable`() {
         assertNull(parseFaLink("https://www.furaffinity.net/search/"))
     }
+
+    @Test
+    fun `browse filters round trip via toFaBrowseUrl`() {
+        val filters = SearchFilters(
+            perpage = 48,
+            category = 1,
+            genders = listOf("male"),
+            ratingGeneral = true,
+            ratingMature = true,
+            ratingAdult = false
+        )
+        val url = filters.toFaBrowseUrl(page = 3)
+        val link = parseFaLink(url) as? FaLink.Browse ?: error("expected Browse for: $url")
+        assertEquals(3, link.page)
+        assertEquals(48, link.filters.perpage)
+        assertEquals(1, link.filters.category)
+        assertEquals(listOf("male"), link.filters.genders)
+        assertTrue(link.filters.ratingGeneral && link.filters.ratingMature && !link.filters.ratingAdult)
+    }
+
+    @Test
+    fun `browse link clamps invalid parameters`() {
+        val link = parseFaLink("https://www.furaffinity.net/browse/2/?perpage=999&cat=999999&rating_general=1&rating_mature=0&rating_adult=0")
+            as? FaLink.Browse ?: error("expected Browse")
+        assertEquals(2, link.page)
+        assertEquals(SearchFilters.PERPAGE_MAX, link.filters.perpage)
+        assertEquals(0, link.filters.category)
+        assertTrue(link.filters.ratingGeneral && !link.filters.ratingMature && !link.filters.ratingAdult)
+    }
 }

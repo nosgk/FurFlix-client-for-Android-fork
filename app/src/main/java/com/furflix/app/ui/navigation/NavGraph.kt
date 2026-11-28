@@ -101,6 +101,13 @@ fun FurFlixNavGraph(
         when (val link = parseFaLink(uri.toString())) {
             is FaLink.Submission -> navController.navigate(Routes.postDetail(link.id, "main"))
             is FaLink.User -> navController.navigate(Routes.userProfile(link.username, tab = link.tab))
+            is FaLink.Browse -> {
+                if (navController.currentDestination?.route != Routes.HOME) {
+                    navController.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } }
+                }
+                mainViewModel.setSelectedTab(MainViewModel.TAB_BROWSE)
+                mainViewModel.applyBrowseDeepLink(link.filters, link.page)
+            }
             is FaLink.Search -> {
                 // URL→状态双向同步的一半：深链筛选参数已白名单钳制，
                 // 原子替换 (查询词, 筛选) 并切到搜索 tab 执行
@@ -284,6 +291,7 @@ fun FurFlixNavGraph(
             PostDetailScreen(
                 initialPostId = postId,
                 submissions = submissions,
+                sourceKey = source,
                 onLoadMore = onLoadMore,
                 onBack = { navController.popBackStack() },
                 onAuthorClick = { username -> navController.navigate(Routes.userProfile(username)) },

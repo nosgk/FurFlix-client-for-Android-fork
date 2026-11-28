@@ -2,6 +2,7 @@ package com.furflix.app.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.Comment
 import com.furflix.app.data.model.GalleryFolder
@@ -133,11 +134,36 @@ object FurAffinityScraper {
         FurSession.clearSession()
     }
 
+    /** FA 对无自定义头像用户返回的日期占位路径（实测 HTTP 404）；Unix 时间戳为 10 位以上，互不碰撞 */
+    private val DATED_EMPTY_AVATAR_REGEX =
+        Regex("""^https?://a\.furaffinity\.net/\d{8}/[^/]+\.gif$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * 归一化 FA 头像 URL：
+     *  - 补全 `https:` / `$FA_BASE`；
+     *  - 识别无头像占位路径 `//a.furaffinity.net/YYYYMMDD/<user>.gif` 并返回空串（直走图标占位）；
+     *  - 缺失或非本站地址按规范 slug（小写、去下划线）回落 `a.furaffinity.net/{slug}.gif`。
+     */
+    fun resolveAvatarUrl(rawSrc: String?, fallbackUsername: String): String {
+        val trimmed = rawSrc?.trim().orEmpty()
+        val normalized = when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "$FA_BASE$trimmed"
+            else -> trimmed
+        }
+        if (normalized.isNotEmpty()) {
+            if (DATED_EMPTY_AVATAR_REGEX.matches(normalized)) return ""
+            if (normalized.startsWith("http://", true) || normalized.startsWith("https://", true)) {
+                return normalized
+            }
+        }
+        val slug = FurSession.canonicalFaSlug(fallbackUsername)
+        return if (slug.isNotEmpty()) "https://a.furaffinity.net/$slug.gif" else ""
+    }
+
     private suspend fun fetchDocument(url: String, forceNsfw: Boolean? = null): org.jsoup.nodes.Document =
         withCfGuard(url) {
             withContext(Dispatchers.IO) {
-                Log.d("FurScraper", "Fetching: $url")
-
                 val cookieHeader = getCookiesString(forceNsfw)
                 val reqBuilder = Request.Builder()
                     .url(url)
@@ -155,49 +181,50 @@ object FurAffinityScraper {
                     reqBuilder.header("Cookie", cookieHeader)
                 }
 
-                val response = httpClient.newCall(reqBuilder.build()).execute()
-                val html = response.body.string()
-                val finalUrl = response.request.url.toString()
+                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    val html = response.body.string()
+                    val finalUrl = response.request.url.toString()
 
-                Log.d("FurScraper", "Status=${response.code}, finalUrl=$finalUrl, len=${html.length}")
-                if (html.length < 1000) Log.d("FurScraper", "Short HTML: ${html.take(500)}")
+                    if (finalUrl.contains("/login")) {
+                        AppLog.warning("FurScraper", "Redirected to /login (session missing or expired)")
+                    }
 
-                if (finalUrl.contains("/login")) {
-                    Log.w("FurScraper", "Redirected to login — session cookie 'a' missing or expired")
+                    // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
+                    when (classifyCloudflare(response.code, html, response.header("Cf-Mitigated"))) {
+                        CloudflareVerdict.CHALLENGE -> throw CloudflareChallengeException(finalUrl)
+                        CloudflareVerdict.BLOCK -> throw CloudflareBlockedException(finalUrl, response.code)
+                        CloudflareVerdict.NONE -> Unit
+                    }
+
+                    if (!response.isSuccessful) {
+                        throw HttpStatusException(response.code, finalUrl)
+                    }
+
+                    Jsoup.parse(html, FA_BASE)
                 }
-
-                // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
-                when (classifyCloudflare(response.code, html, response.header("Cf-Mitigated"))) {
-                    CloudflareVerdict.CHALLENGE -> throw CloudflareChallengeException(finalUrl)
-                    CloudflareVerdict.BLOCK -> throw CloudflareBlockedException(finalUrl, response.code)
-                    CloudflareVerdict.NONE -> Unit
-                }
-
-                if (!response.isSuccessful) {
-                    throw HttpStatusException(response.code, finalUrl)
-                }
-
-                Jsoup.parse(html, FA_BASE)
             }
         }
 
     /**
-     * CF 验证 guard：请求命中拦截时挂起等待用户在验证对话框完成人机验证
-     * （cookie 由验证 WebView 落入 CookieManager，getCookiesString 合并生效），
-     * 通过后自动重试一次；用户放弃/超时则如实上抛。
+     * CF 验证 guard（Single-Flight）：并发命中拦截的多个请求自动合并为单次过盾飞行，
+     * 通过（或刚在宽限期内通过）后驱逐连接池并恰好重试一次；用户取消/冷却直接上抛。
      */
     private suspend fun <T> withCfGuard(url: String, block: suspend () -> T): T {
+        val startedAt = System.currentTimeMillis()
         try {
             return block()
         } catch (e: CloudflareChallengeException) {
-            Log.w("FurScraper", "CF challenge at $url — requesting user verification")
-            CloudflareGate.request(e.pageUrl)
-            val passed = CloudflareGate.awaitResolution()
+            AppLog.warning("FurScraper", "CF challenge hit; waiting for single-flight verification")
+            val passed = CloudflareGate.acquireAndAwait(
+                url = e.pageUrl.ifBlank { url },
+                requestStartedAtMs = startedAt,
+                allowInteractive = true
+            )
             if (!passed) {
-                Log.w("FurScraper", "CF verification not completed for $url")
+                AppLog.warning("FurScraper", "CF verification aborted or in cooldown")
                 throw e
             }
-            Log.d("FurScraper", "CF verification passed — evicting pool and retrying $url once")
+            AppLog.info("FurScraper", "CF verification passed; evicting pool and retrying once")
             // 双保险:resolve 钩子已驱逐过一次,这里再确认(时序上钩子可能晚于等待者恢复)
             evictConnectionPool()
             return block()
@@ -506,26 +533,40 @@ object FurAffinityScraper {
         decodeText(bytes)
     }
 
-    /** 抓取二进制资源（GIF 逐帧播放需要原始字节）；失败返回 null。 */
+    /** 抓取二进制资源（GIF 逐帧播放/小说原文件）；命中 CF 走统一过盾重试；失败返回 null。 */
     suspend fun fetchBinary(url: String, maxBytes: Int = 20_000_000): ByteArray? =
-        withContext(Dispatchers.IO) {
-            try {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", USER_AGENT)
-                    .header("Cookie", getCookiesString())
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@withContext null
-                    val body = response.body ?: return@withContext null
-                    if ((body.contentLength()) > maxBytes) return@withContext null
-                    val bytes = body.bytes()
-                    if (bytes.size > maxBytes) null else bytes
+        try {
+            withCfGuard(url) {
+                withContext(Dispatchers.IO) {
+                    val reqBuilder = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", USER_AGENT)
+                        .header("Referer", "$FA_BASE/")
+                    FurHeaders.applyMediaHints(reqBuilder)
+                    val cookies = getCookiesString()
+                    if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+                    httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                        val mitigated = response.header("Cf-Mitigated")
+                        if (mitigated.equals("challenge", ignoreCase = true) ||
+                            (response.code in listOf(403, 503) &&
+                                response.header("Content-Type")?.contains("text/html", true) == true &&
+                                isCloudflareChallenge(response.code, response.peekBody(16_384).string(), mitigated))
+                        ) {
+                            throw CloudflareChallengeException("$FA_BASE/")
+                        }
+                        if (!response.isSuccessful) return@withContext null
+                        val body = response.body
+                        if (body.contentLength() > maxBytes) return@withContext null
+                        val bytes = body.bytes()
+                        if (bytes.size > maxBytes) null else bytes
+                    }
                 }
-            } catch (e: Exception) {
-                Log.e("FurScraper", "fetchBinary error: ${e.message}")
-                null
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.warning("FurScraper", "fetchBinary failed: ${e.javaClass.simpleName}")
+            null
         }
 
     /** FA 文本多为 UTF-8；老上传可能是 cp1252——先按 UTF-8 严格解码，失败回落单字节。 */
@@ -899,11 +940,8 @@ object FurAffinityScraper {
             val authorUsername = if (authorUrl.contains("/user/")) {
                 authorUrl.substringAfter("/user/").substringBefore("/")
             } else ""
-            var authorAvatar = doc.selectFirst("userpage-nav-avatar img")?.attr("src") ?: ""
-            if (authorAvatar.isNotEmpty() && !authorAvatar.startsWith("http")) authorAvatar = "https:$authorAvatar"
-            if (authorAvatar.isEmpty() && authorUsername.isNotEmpty()) {
-                authorAvatar = "https://a.furaffinity.net/$authorUsername.gif"
-            }
+            val rawAvatar = doc.selectFirst("userpage-nav-avatar img")?.attr("src").orEmpty()
+            val authorAvatar = resolveAvatarUrl(rawAvatar, authorUsername)
 
             Journal(
                 id = journalId,
@@ -1148,22 +1186,18 @@ object FurAffinityScraper {
         } else rawTitle
 
         // 头像：实测作品区作者图标 img.submission-user-icon（logged-in 侧栏头像的
-        // class 是 loggedin_user_avatar，不在本选择器内）；下方仍有作者名比对兜底
-        var authorAvatar =
+        // class 是 loggedin_user_avatar，不在本选择器内）；比对支持规范小写去下划线 slug
+        val rawAuthorAvatar =
             doc.selectFirst("img.submission-user-icon, div.artist-profile-avatar img")
-                ?.attr("src") ?: ""
-        if (authorAvatar.isNotEmpty() && !authorAvatar.startsWith("http")) {
-            authorAvatar = "https:$authorAvatar"
-        }
-        // 防登录态污染：命中的若不是作者用户名对应的头像（如侧栏 loggedin_user_avatar），
-        // 一律回落作者名推导地址——a.furaffinity.net/{username}.gif 恒有效（iOS 同款）
-        val avatarBelongsToAuthor = authorAvatar.contains("/$authorUsername.", ignoreCase = true) ||
-            authorAvatar.isEmpty()
-        if (!avatarBelongsToAuthor) authorAvatar = ""
-        // iOS approach: avatar is always at a.furaffinity.net/{username}.gif
-        if (authorAvatar.isEmpty() && authorUsername.isNotEmpty()) {
-            authorAvatar = "https://a.furaffinity.net/$authorUsername.gif"
-        }
+                ?.attr("src").orEmpty()
+        val canonicalAuthorSlug = FurSession.canonicalFaSlug(authorUsername)
+        val avatarBelongsToAuthor = rawAuthorAvatar.isEmpty() ||
+            rawAuthorAvatar.contains("/$authorUsername.", ignoreCase = true) ||
+            (canonicalAuthorSlug.isNotEmpty() && rawAuthorAvatar.contains("/$canonicalAuthorSlug.", ignoreCase = true))
+        val authorAvatar = resolveAvatarUrl(
+            rawSrc = if (avatarBelongsToAuthor) rawAuthorAvatar else "",
+            fallbackUsername = authorUsername
+        )
 
         // Favorite button — "+Fav" / "-Fav" in #submission-options, href carries the CSRF key
         val favButton = doc.select("div#submission-options a.button, div.submission-content-inner a.button")
@@ -1419,13 +1453,8 @@ object FurAffinityScraper {
                 val timestamp = commentEl.attr("data-timestamp").toLongOrNull() ?: 0
 
                 val avatarEl = commentEl.selectFirst("img.comment_useravatar")
-                var commentAvatar = avatarEl?.attr("src") ?: ""
-                if (commentAvatar.isNotEmpty() && !commentAvatar.startsWith("http")) commentAvatar = "https:$commentAvatar"
-                val commentUsername = avatarEl?.attr("alt") ?: ""
-                // Fallback — same iOS trick as the author avatar
-                if (commentAvatar.isEmpty() && commentUsername.isNotEmpty()) {
-                    commentAvatar = "https://a.furaffinity.net/$commentUsername.gif"
-                }
+                val commentUsername = avatarEl?.attr("alt")?.trim().orEmpty()
+                val commentAvatar = resolveAvatarUrl(avatarEl?.attr("src"), commentUsername)
 
                 val displayNameEl = commentEl.selectFirst("a.c-usernameBlock__displayName span.js-displayName")
                 val commentAuthor = displayNameEl?.text()?.trim() ?: commentUsername
@@ -1460,16 +1489,18 @@ object FurAffinityScraper {
     }
 
     suspend fun getUserProfile(username: String): com.furflix.app.data.model.UserProfile = withContext(Dispatchers.IO) {
-        val url = "$FA_BASE/user/$username/"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Cookie", getCookiesString())
-            .build()
-        val response = httpClient.newCall(request).execute()
-        if (!response.isSuccessful) throw Exception("Failed to load profile: ${response.code}")
-        val html = response.body.string()
-        val doc = org.jsoup.Jsoup.parse(html)
+        val cleanUsername = username.trim().trimStart('~', '!', '@')
+        val doc = try {
+            fetchDocument("$FA_BASE/user/$cleanUsername/")
+        } catch (e: HttpStatusException) {
+            val slug = FurSession.canonicalFaSlug(cleanUsername)
+            if (e.statusCode == 404 && slug.isNotEmpty() && slug != cleanUsername) {
+                fetchDocument("$FA_BASE/user/$slug/")
+            } else {
+                throw e
+            }
+        }
+        if (isGuestGate(doc)) throw GuestBlockedException()
 
         // iOS approach: look for the watch/unwatch button in userpage-nav-interface-buttons
         val watchBtn = doc.selectFirst("userpage-nav-interface-buttons a.button")
@@ -1481,12 +1512,31 @@ object FurAffinityScraper {
         // iOS approach: watching = URL path starts with /unwatch/
         val isWatching = watchUrlAttr.startsWith("/unwatch/")
 
-        // iOS approach: avatar is always at a.furaffinity.net/{username}.gif — no HTML parsing needed
-        val avatarUrl = "https://a.furaffinity.net/$username.gif"
+        // 真实头像从 <userpage-nav-avatar img> 读取（带时间戳防缓存且遵循实际扩展名）；
+        // 日期占位(//a.furaffinity.net/YYYYMMDD/<user>.gif，实测 404)视作无自定义头像返回空串。
+        val rawAvatar = doc.selectFirst(
+            "userpage-nav-avatar img, img.user-nav-avatar, .userpage-avatars img, img.avatar"
+        )?.attr("src")
+        val avatarUrl = resolveAvatarUrl(rawAvatar, cleanUsername)
 
-        // Banner
-        var bannerUrl = doc.selectFirst("#header a img")?.attr("src") ?: ""
-        if (bannerUrl.isNotEmpty() && !bannerUrl.startsWith("http")) bannerUrl = "https:$bannerUrl"
+        // 用户个人页横幅：2026-11 浏览器实测位于 <site-banner><picture><img></picture></site-banner>；
+        // 排除全站每日推广横幅（含 usemap="#banner-map" 或 /media/banners/ 路径），防止无横幅用户误显示站点广告图。
+        val bannerEl = doc.select("site-banner picture img, site-banner img, #header a img, img.sitebanner")
+            .firstOrNull { el ->
+                val raw = el.attr("src").trim()
+                !el.hasAttr("usemap") &&
+                    !raw.contains("/media/banners/", ignoreCase = true) &&
+                    !raw.contains("/themes/", ignoreCase = true)
+            }
+        var bannerUrl = bannerEl?.let { el ->
+            el.attr("src").trim().ifEmpty {
+                el.parent()?.selectFirst("source[srcset]")?.attr("srcset")
+                    ?.substringBefore(" ")?.substringBefore(",")?.trim().orEmpty()
+            }
+        }.orEmpty()
+        if (bannerUrl.isNotEmpty() && !bannerUrl.startsWith("http", ignoreCase = true)) {
+            bannerUrl = if (bannerUrl.startsWith("//")) "https:$bannerUrl" else "$FA_BASE/${bannerUrl.trimStart('/')}"
+        }
 
         // Display name: iOS uses c-usernameBlock a.c-usernameBlock__displayName
         val displayName = doc
@@ -1643,66 +1693,57 @@ object FurAffinityScraper {
         )
     }
 
-    suspend fun toggleWatch(watchUrl: String): Boolean = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(watchUrl)
-            .header("User-Agent", USER_AGENT)
-            .header("Cookie", getCookiesString())
-            .header("Referer", "https://www.furaffinity.net/")
-            .build()
-        val response = httpClient.newCall(request).execute()
-        response.isSuccessful
+    suspend fun toggleWatch(watchUrl: String): Boolean = withCfGuard(watchUrl) {
+        withContext(Dispatchers.IO) {
+            val reqBuilder = Request.Builder()
+                .url(watchUrl)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "$FA_BASE/")
+            FurHeaders.applyFormHints(reqBuilder)
+            val cookies = getCookiesString()
+            if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body.string()
+                if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
+                    throw CloudflareChallengeException(response.request.url.toString())
+                }
+                response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+            }
+        }
     }
 
-    suspend fun toggleFavorite(favUrl: String): Boolean = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(favUrl)
-            .header("User-Agent", USER_AGENT)
-            .header("Cookie", getCookiesString())
-            .header("Referer", "$FA_BASE/")
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            // 会话过期时 FA 会 302 到 /login/，OkHttp 跟随后状态码仍是 2xx——
-            // 必须复核最终落地 URL，否则收藏被静默判成"成功"
-            response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+    suspend fun toggleFavorite(favUrl: String): Boolean = withCfGuard(favUrl) {
+        withContext(Dispatchers.IO) {
+            val reqBuilder = Request.Builder()
+                .url(favUrl)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "$FA_BASE/")
+            FurHeaders.applyFormHints(reqBuilder)
+            val cookies = getCookiesString()
+            if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body.string()
+                if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
+                    throw CloudflareChallengeException(response.request.url.toString())
+                }
+                // 会话过期时 FA 会 302 到 /login/，OkHttp 跟随后状态码仍是 2xx——
+                // 必须复核最终落地 URL，否则收藏被静默判成"成功"
+                response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
+            }
         }
     }
 
     /**
      * Returns (users, hasNextPage) for "users I am watching".
      * Endpoint: https://www.furaffinity.net/watchlist/by/{username}?page=N
-     * This is a public endpoint that works whether or not the viewer is logged in.
-     * Mirrors the iOS implementation in FAWatchlistPage.swift.
      */
     suspend fun getWatchlistBy(
         username: String,
         page: Int = 1
     ): Pair<List<com.furflix.app.data.model.WatchlistUser>, Boolean> = withContext(Dispatchers.IO) {
-        val url = "$FA_BASE/watchlist/by/$username?page=$page"
-        val cookieHeader = getCookiesString()
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", "$FA_BASE/")
-        if (cookieHeader.isNotEmpty()) {
-            requestBuilder.header("Cookie", cookieHeader)
-        }
-
-        Log.d("FurScraper", "getWatchlistBy: requesting $url (cookies=${cookieHeader.isNotEmpty()})")
-        val response = httpClient.newCall(requestBuilder.build()).execute()
-        val finalUrl = response.request.url.toString()
-        Log.d("FurScraper", "getWatchlistBy: status=${response.code}, finalUrl=$finalUrl")
-        if (!response.isSuccessful) throw Exception("Failed to load watchlist/by: ${response.code}")
-        val html = response.body.string()
-        Log.d("FurScraper", "getWatchlistBy: htmlLen=${html.length}")
-        if (finalUrl.contains("/login")) {
-            Log.w("FurScraper", "getWatchlistBy: redirected to login page, session likely expired")
-        }
-        val doc = org.jsoup.Jsoup.parse(html)
-
-        val (users, hasNext) = parseWatchlistPage(doc, "by")
-        Log.d("FurScraper", "getWatchlistBy: parsed ${users.size} users, hasNext=$hasNext, first=${users.firstOrNull()?.username}")
-        Pair(users, hasNext)
+        val doc = fetchDocument("$FA_BASE/watchlist/by/$username?page=$page")
+        if (isGuestGate(doc)) throw GuestBlockedException()
+        parseWatchlistPage(doc, "by")
     }
 
     /**
@@ -1713,31 +1754,9 @@ object FurAffinityScraper {
         username: String,
         page: Int = 1
     ): Pair<List<com.furflix.app.data.model.WatchlistUser>, Boolean> = withContext(Dispatchers.IO) {
-        val url = "$FA_BASE/watchlist/to/$username?page=$page"
-        val cookieHeader = getCookiesString()
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", "$FA_BASE/")
-        if (cookieHeader.isNotEmpty()) {
-            requestBuilder.header("Cookie", cookieHeader)
-        }
-
-        Log.d("FurScraper", "getWatchlistTo: requesting $url (cookies=${cookieHeader.isNotEmpty()})")
-        val response = httpClient.newCall(requestBuilder.build()).execute()
-        val finalUrl = response.request.url.toString()
-        Log.d("FurScraper", "getWatchlistTo: status=${response.code}, finalUrl=$finalUrl")
-        if (!response.isSuccessful) throw Exception("Failed to load watchlist/to: ${response.code}")
-        val html = response.body.string()
-        Log.d("FurScraper", "getWatchlistTo: htmlLen=${html.length}")
-        if (finalUrl.contains("/login")) {
-            Log.w("FurScraper", "getWatchlistTo: redirected to login page, session likely expired")
-        }
-        val doc = org.jsoup.Jsoup.parse(html)
-
-        val (users, hasNext) = parseWatchlistPage(doc, "to")
-        Log.d("FurScraper", "getWatchlistTo: parsed ${users.size} users, hasNext=$hasNext, first=${users.firstOrNull()?.username}")
-        Pair(users, hasNext)
+        val doc = fetchDocument("$FA_BASE/watchlist/to/$username?page=$page")
+        if (isGuestGate(doc)) throw GuestBlockedException()
+        parseWatchlistPage(doc, "to")
     }
 
     /**
@@ -1751,14 +1770,10 @@ object FurAffinityScraper {
      */
     private fun parseWatchlistPage(doc: org.jsoup.nodes.Document, label: String = ""): Pair<List<com.furflix.app.data.model.WatchlistUser>, Boolean> {
         val rawItems = doc.select("div.watch-list-items")
-        Log.d("FurScraper", "parseWatchlistPage[$label]: found ${rawItems.size} raw 'div.watch-list-items' blocks")
+        AppLog.debug("FurScraper", "parseWatchlistPage[$label]: rawItems=${rawItems.size}")
 
         if (rawItems.isEmpty()) {
-            // The selector matched nothing at all — FA likely changed its markup, or we're on
-            // an error/login page. Dump a slice of the HTML so it shows up in Logcat for diagnosis.
-            val bodySnippet = doc.body()?.html()?.take(1500) ?: doc.html().take(1500)
-            Log.w("FurScraper", "parseWatchlistPage[$label]: 0 raw items — dumping page title='${doc.title()}'")
-            Log.w("FurScraper", "parseWatchlistPage[$label]: body snippet: $bodySnippet")
+            AppLog.warning("FurScraper", "parseWatchlistPage[$label]: 0 items (title='${doc.title()}')")
         }
 
         var skippedFlexHidden = 0
@@ -1797,14 +1812,10 @@ object FurAffinityScraper {
             )
         }.distinctBy { it.username.lowercase() }
 
-        Log.d(
+        AppLog.debug(
             "FurScraper",
-            "parseWatchlistPage[$label]: parsed=${users.size}, skippedFlexHidden=$skippedFlexHidden, " +
-                    "skippedNoLink=$skippedNoLink, skippedEmptyUsername=$skippedEmptyUsername"
+            "parseWatchlistPage[$label]: parsed=${users.size}, skipped=$skippedFlexHidden/$skippedNoLink/$skippedEmptyUsername"
         )
-        if (users.isNotEmpty()) {
-            Log.d("FurScraper", "parseWatchlistPage[$label]: usernames=${users.take(10).map { it.username }}")
-        }
 
         // Form-based pagination: the "Next 200" button is disabled when there is no next page.
         // Section structure:
@@ -1818,7 +1829,7 @@ object FurAffinityScraper {
         //   </div>
         val nextButton = doc.selectFirst("div.section-footer div.floatright form button[type=\"submit\"]")
         val hasNext = nextButton?.let { !it.hasAttr("disabled") } ?: false
-        Log.d("FurScraper", "parseWatchlistPage[$label]: nextButtonFound=${nextButton != null}, hasNext=$hasNext")
+        AppLog.debug("FurScraper", "parseWatchlistPage[$label]: nextButtonFound=${nextButton != null}, hasNext=$hasNext")
 
         return Pair(users, hasNext)
     }

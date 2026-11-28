@@ -47,6 +47,9 @@ import com.furflix.app.ui.screens.InlineFiltersRow
 import com.furflix.app.ui.screens.InlineSearchFilters
 import com.furflix.app.ui.screens.SearchBar
 import com.furflix.app.ui.components.SubmissionCard
+import com.furflix.app.ui.components.ViewportStatsWarmEffect
+import com.furflix.app.ui.components.LocalEstimatedCardWidthPx
+import com.furflix.app.ui.components.rememberEstimatedCardWidthPx
 import com.furflix.app.ui.components.galleryGridCells
 import com.furflix.app.ui.components.masonryGridCells
 import com.furflix.app.ui.components.GalleryScrollMemory
@@ -85,13 +88,12 @@ fun TagSearchScreen(
     )
     val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
     val pagerOffsetDp by repository.galleryPagerOffsetFlow.collectAsState(initial = -12f to 68f)
-    // 搜索结果视图与首页搜索 tab 共用同一偏好（紧凑/瀑布流/大图/列表）
-    val searchView by repository.searchViewModeFlow.collectAsState(
-        initial = com.furflix.app.data.model.SearchResultView.MASONRY
-    )
+    // 搜索结果视图与列数读预热热流 StateFlow，详情页返回首帧零闪烁
+    val searchView by repository.searchViewModeState.collectAsState()
     var pendingSearchView by remember { mutableStateOf<com.furflix.app.data.model.SearchResultView?>(null) }
     val effectiveSearchView = pendingSearchView ?: searchView
-    val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    val gridColumnsPref by repository.gridColumnsState.collectAsState()
+    val scrollResetEpoch by viewModel.scrollResetEpoch.collectAsState()
     val warmingSpec = rememberThumbnailWarmingSpec(
         columnsPref = when (effectiveSearchView) {
             com.furflix.app.data.model.SearchResultView.COMPACT -> 0
@@ -104,13 +106,6 @@ fun TagSearchScreen(
     )
     LaunchedEffect(warmingSpec) { viewModel.updateWarmingSpec(warmingSpec) }
     DisposableEffect(Unit) { onDispose { viewModel.cancelPreload() } }
-
-    // 画廊卡片统计浮层预热：列表新增条目静默回填三项统计与文件类型徽标（共享预热器）
-    LaunchedEffect(submissions) {
-        if (submissions.isNotEmpty()) {
-            mainViewModel.prefetchSubmissionStats(submissions.map { it.id })
-        }
-    }
 
     // 多选批量（与首页/用户页同一 SelectionStore；source 与详情页导航的 tag_ 前缀对齐）
     val selection by com.furflix.app.data.selection.SelectionStore.state.collectAsState()
@@ -164,6 +159,11 @@ fun TagSearchScreen(
                                         val tab = link.tab
                                         if (tab != null) onOpenUserTab(link.username, tab)
                                         else onNavigateToUser(link.username)
+                                    }
+                                    is com.furflix.app.data.remote.FaLink.Browse -> {
+                                        mainViewModel.setSelectedTab(MainViewModel.TAB_BROWSE)
+                                        mainViewModel.applyBrowseDeepLink(link.filters, link.page)
+                                        onBack()
                                     }
                                     is com.furflix.app.data.remote.FaLink.Search -> {
                                         viewModel.updateSearchFilters(draftFilters)
@@ -339,6 +339,15 @@ fun TagSearchScreen(
                     )
                 }
 
+                val tagCardWidthPx = rememberEstimatedCardWidthPx(
+                    columnsPref = when (effectiveSearchView) {
+                        com.furflix.app.data.model.SearchResultView.COMPACT -> 0
+                        com.furflix.app.data.model.SearchResultView.LARGE -> 2
+                        else -> gridColumnsPref
+                    },
+                    isList = effectiveSearchView == com.furflix.app.data.model.SearchResultView.LIST
+                )
+                CompositionLocalProvider(LocalEstimatedCardWidthPx provides tagCardWidthPx) {
                 Crossfade(targetState = effectiveSearchView, animationSpec = tween(300), label = "tagViewMode") { mode ->
                     when (mode) {
                         com.furflix.app.data.model.SearchResultView.MASONRY -> {
@@ -352,11 +361,20 @@ fun TagSearchScreen(
                             }
                             val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
                             val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                            ViewportStatsWarmEffect(
+                                submissions = submissions,
+                                handle = timelineHandle,
+                                active = true,
+                                onWarmVisibleIds = mainViewModel::warmVisibleStats
+                            )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
-                                enabled = paginationState.currentPage == 1,
+                                page = paginationState.currentPage,
+                                submissions = submissions,
+                                resetEpoch = scrollResetEpoch,
+                                detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                             LazyVerticalStaggeredGrid(
@@ -397,11 +415,20 @@ fun TagSearchScreen(
                             }
                             val timelineHandle = remember(listState) { lazyListHandle(listState) }
                             val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                            ViewportStatsWarmEffect(
+                                submissions = submissions,
+                                handle = timelineHandle,
+                                active = true,
+                                onWarmVisibleIds = mainViewModel::warmVisibleStats
+                            )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
-                                enabled = paginationState.currentPage == 1,
+                                page = paginationState.currentPage,
+                                submissions = submissions,
+                                resetEpoch = scrollResetEpoch,
+                                detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                             LazyColumn(
@@ -436,11 +463,20 @@ fun TagSearchScreen(
                             }
                             val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
                             val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                            ViewportStatsWarmEffect(
+                                submissions = submissions,
+                                handle = timelineHandle,
+                                active = true,
+                                onWarmVisibleIds = mainViewModel::warmVisibleStats
+                            )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
-                                enabled = paginationState.currentPage == 1,
+                                page = paginationState.currentPage,
+                                submissions = submissions,
+                                resetEpoch = scrollResetEpoch,
+                                detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                             LazyVerticalGrid(
@@ -476,6 +512,7 @@ fun TagSearchScreen(
                             }
                         }
                     }
+                }
                 }
             }
             }

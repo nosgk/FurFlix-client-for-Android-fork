@@ -156,19 +156,21 @@ fun SubmissionCard(
                 compact -> 1f
                 else -> 4f / 3f
             }
-            BoxWithConstraints(
+            // 移除每卡 BoxWithConstraints（滚动期主线程子组合性能杀手）：
+            // 直接读取与预热器同源的估算宽度，实现 CDN 档位 100% 命中同一缓存键
+            val boxWidthPx = LocalEstimatedCardWidthPx.current.takeIf { it > 0f }
+                ?: rememberEstimatedCardWidthPx(columnsPref = if (compact) 2 else 1, isList = !compact)
+            val boxHeightPx = (boxWidthPx / displayRatio).coerceAtLeast(100f)
+            val quality = LocalThumbnailQuality.current
+            val displayUrl = remember(submission.thumbnailUrl, boxWidthPx, boxHeightPx, quality) {
+                DynamicThumbnail(submission.thumbnailUrl)
+                    .bestThumbnailUrl(boxWidthPx, boxHeightPx, quality)
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(displayRatio)
             ) {
-                // 卡片按自身物理像素宽度协商 CDN 档位（清晰度偏好经 LocalThumbnailQuality
-                // 注入），与 MasonryPrefetchEffect 同源，预取命中同一缓存键。
-                val boxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-                val quality = LocalThumbnailQuality.current
-                val displayUrl = remember(submission.thumbnailUrl, boxWidthPx, quality) {
-                    DynamicThumbnail(submission.thumbnailUrl)
-                        .bestThumbnailUrl(boxWidthPx, boxWidthPx / displayRatio, quality)
-                }
                 // 统计浮层：类型徽标即时显示（列表页 figure 的 t-* class 直填
                 // submission.fileType，零请求），收藏/浏览/评论计数由统计预热
                 // 回填后点亮；收藏 tab 整页实心心形
@@ -178,12 +180,6 @@ fun SubmissionCard(
                     else -> submission.fileType.uppercase().take(6)
                 }
                 val showStats = stats != null || forceFavorited || instantTypeLabel.isNotEmpty()
-                // 跨视图复用：该作品在详情页完整加载过且高清图仍在内存缓存时，
-                // 直接用高清图顶替缩略图（原缩略图请求剔除；缓存被逐则回落缩略图）。
-                // 订阅登记表版本而非把结果 remember 住：下拉刷新后卡片 key 不变、
-                // remember 不会重算，只有订阅才能在原图新登记（或刷新时重查）后
-                // 及时顶替缩略图。LocalContext 必须在组合期取出——remember 的
-                // lambda 不是 @Composable，在里面读会编译失败。
                 val cardContext = LocalContext.current
                 val heroVersion by com.furflix.app.data.local.HeroUpgradeRegistry.version
                     .collectAsState()
@@ -194,16 +190,29 @@ fun SubmissionCard(
                             .memoryCache?.get(coil3.memory.MemoryCache.Key(heroUrl)) != null
                     ) heroUrl else null
                 }
-                // 失败自动重试 3 次；耗尽后小浮层显示错误码与重试
-                val retryState = rememberRetryImageState(upgradedUrl ?: displayUrl)
+                val targetBaseUrl = upgradedUrl ?: displayUrl
+                val thumbFidelity = thumbnailFidelity()
+                // 自动重试收紧到 1 次（叠加底层 RetryInterceptor 共最多 4 次，404 即刻终止）
+                val retryState = rememberRetryImageState(targetBaseUrl, maxRetries = 1)
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                    model = ImageRequest.Builder(cardContext)
                         .data(retryState.effectiveUrl)
-                        .crossfade(300)
+                        .size(boxWidthPx.toInt().coerceAtLeast(100), boxHeightPx.toInt().coerceAtLeast(100))
+                        .apply {
+                            if (targetBaseUrl.isNotEmpty()) {
+                                diskCacheKey(targetBaseUrl)
+                                if (!thumbFidelity) memoryCacheKey(targetBaseUrl)
+                                if (retryState.manualRound > 0) {
+                                    memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                                    diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                                }
+                            }
+                        }
+                        .crossfade(220)
                         // 缩略图保真由"总开关 + 子开关"共同决定（默认不应用）
-                        .applyFidelity(thumbnailFidelity())
+                        .applyFidelity(thumbFidelity)
                         .build(),
-                    imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+                    imageLoader = ImageLoaderFactory.getInstance(cardContext),
                     contentDescription = submission.title,
                     modifier = Modifier
                         .fillMaxSize()
@@ -277,19 +286,15 @@ fun SubmissionCard(
                     }
                 }
 
-                if (!imageLoaded && !compact) {
-                    // 大图（单列列表）保留转圈提示；网格/瀑布流的小格子里每个空格子
-                    // 各挂一个无限动画既噪又费帧，统一用静色占位 + 交叉淡入承接
+                if (!imageLoaded && !compact && !retryState.exhausted) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .clip(cardShape)
-                            .background(DarkSurfaceVariant),
+                            .align(Alignment.Center),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
-                            color = FA_Accent.copy(alpha = 0.5f),
+                            color = FA_Accent.copy(alpha = 0.45f),
                             strokeWidth = 2.dp
                         )
                     }

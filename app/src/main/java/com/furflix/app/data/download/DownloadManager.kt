@@ -74,6 +74,49 @@ object DownloadManager {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private const val REFERER = "https://www.furaffinity.net/"
+
+    private val downloadHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** CF 验证通过后驱逐下载链路连接池，避免旧连接持续 403。 */
+    fun evictConnectionPool() {
+        runCatching { downloadHttpClient.connectionPool.evictAll() }
+    }
+
+    private fun buildDownloadRequest(workUrl: String): Request {
+        val ext = workUrl.substringBefore('?').substringAfterLast('.', "").lowercase()
+        val requestBuilder = Request.Builder().url(workUrl)
+            .header("User-Agent", com.furflix.app.data.remote.UserAgent.current())
+            .header("Referer", REFERER)
+        when {
+            ext in AUDIO_EXTS -> com.furflix.app.data.remote.FurHeaders.applyMediaHints(requestBuilder)
+            ext in IMAGE_EXTS -> com.furflix.app.data.remote.FurHeaders.applyImageHints(requestBuilder)
+            else -> requestBuilder.header("Accept", "*/*")
+        }
+        // K-002:d.furaffinity.net 的原件直链对无会话请求返回 403。
+        // 下载必须带走与抓取链路同源的会话/CF cookie,否则"下载原图"必失败。
+        // 与 UserAgent 同源保证 cf_clearance 的 UA 绑定校验成立(ADR-0002)。
+        val cookieHeader = com.furflix.app.data.remote.FurAffinityScraper.getCookiesString()
+        if (cookieHeader.isNotEmpty()) {
+            requestBuilder.header("Cookie", cookieHeader)
+        }
+        return requestBuilder.build()
+    }
+
+    private fun isCfDownloadChallenge(response: okhttp3.Response): Boolean {
+        val mitigated = response.header("Cf-Mitigated")
+        if (mitigated.equals("challenge", ignoreCase = true)) return true
+        if (response.code !in listOf(403, 503)) return false
+        val ct = response.header("Content-Type").orEmpty()
+        if (!ct.contains("text/html", ignoreCase = true)) return false
+        val snippet = runCatching { response.peekBody(16_384).string() }.getOrDefault("")
+        return com.furflix.app.data.remote.isCloudflareChallenge(response.code, snippet, mitigated)
+    }
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
     // FA 音频作品（Music/Podcast 类）与文档类：MediaStore 需按类型分流，不能全按图片落库
     private val AUDIO_EXTS = setOf("mp3", "m4a", "ogg", "wav", "flac", "aac", "mid", "midi")
@@ -249,27 +292,21 @@ object DownloadManager {
                 }
             }
 
-            val client = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .build()
-            val requestBuilder = Request.Builder().url(workUrl)
-                .header("User-Agent", com.furflix.app.data.remote.UserAgent.current())
-                .header("Referer", REFERER)
-                .header(
-                    "Accept",
-                    "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+            val startedAt = System.currentTimeMillis()
+            var activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
+            if (isCfDownloadChallenge(activeResponse)) {
+                activeResponse.close()
+                val passed = com.furflix.app.data.remote.CloudflareGate.acquireAndAwait(
+                    url = REFERER,
+                    requestStartedAtMs = startedAt,
+                    allowInteractive = true
                 )
-            // K-002:d.furaffinity.net 的原件直链对无会话请求返回 403。
-            // 下载必须带走与抓取链路同源的会话/CF cookie,否则"下载原图"必失败。
-            // 与 UserAgent 同源保证 cf_clearance 的 UA 绑定校验成立(ADR-0002)。
-            val cookieHeader = com.furflix.app.data.remote.FurAffinityScraper.getCookiesString()
-            if (cookieHeader.isNotEmpty()) {
-                requestBuilder.header("Cookie", cookieHeader)
+                if (!passed) throw Exception("Cloudflare verification cancelled")
+                evictConnectionPool()
+                activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
             }
-            val request = requestBuilder.build()
 
-            client.newCall(request).execute().use { response ->
+            activeResponse.use { response ->
                 if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
                 val rawBody = response.body ?: throw Exception("Empty response")
 

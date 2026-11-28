@@ -1,6 +1,6 @@
 package com.furflix.app.data.remote
 
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,14 +32,13 @@ enum class CloudflareVerdict {
  *     会把它误判成 CHALLENGE 弹出一个人工永远通不过的验证框（用户侧表现即
  *     "浏览时发癫一样不停弹验证"）。要求非 2xx 是为了避免把正文里偶然提到该
  *     词条的正常页面误判成封禁；
- *  2. 挑战页自身特征：页面标题就是挑战页标题（"Just a moment..." /
- *     "Checking your browser" / "Attention Required"），或正文含内联挑战配置
- *     `_cf_chl_opt`（正常页面不会出现）。
+ *  2. 挑战页自身特征：页面**标题**就是挑战页标题（含多语言本地化标题，
+ *     借鉴 gamemale 的 interstitial 识别），或正文含内联挑战配置
+ *     `_cf_chl_opt` 等结构性标记（正常页面不会出现）。
  *
  * 为什么不再扫正文里的 "just a moment" / "checking your browser"：这两个短语会
  * 出现在**用户内容**里（作品标题、描述、评论、搜索结果页），一扫正文就会把正常
- * 页面判成挑战——用户侧表现正是"浏览过程中莫名弹出安全检查"，而且弹出来的
- * WebView 加载的是正常页面，看起来"根本不是真正的 CF 检查"。
+ * 页面判成挑战——用户侧表现正是"浏览过程中莫名弹出安全检查"。
  *
  * 为什么不再拿 `/cdn-cgi/challenge-platform/` 当特征：CF 会在**正常页面**注入该
  * 脚本（Turnstile 等），它是脚本路径而非挑战页判据。
@@ -58,16 +57,38 @@ fun classifyCloudflare(status: Int, html: String, cfMitigated: String? = null): 
     if (status >= 400 && lower.contains("cf-error-details")) return CloudflareVerdict.BLOCK
     if (html.length < 200) return CloudflareVerdict.NONE
     val title = TITLE_REGEX.find(html)?.groupValues?.get(1)?.lowercase().orEmpty()
-    val isChallenge = title.contains("just a moment") ||
-        title.contains("checking your browser") ||
-        title.contains("attention required") ||
-        lower.contains("_cf_chl_opt")
-    return if (isChallenge) CloudflareVerdict.CHALLENGE else CloudflareVerdict.NONE
+    val titleHit = CF_CHALLENGE_TITLES.any { title.contains(it) }
+    val structuralHit = CF_STRUCTURAL_MARKERS.any { lower.contains(it) }
+    return if (titleHit || structuralHit) CloudflareVerdict.CHALLENGE else CloudflareVerdict.NONE
 }
 
 private val TITLE_REGEX = Regex(
     "<title[^>]*>(.*?)</title>",
     setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+)
+
+/**
+ * 挑战页标题特征（小写比对）。本地化标题用 Unicode 转义书写：
+ * \u8bf7\u7a0d\u5019 = 简体"请稍候"；英/法/德等为 CF 各语言版 interstitial 标题。
+ */
+private val CF_CHALLENGE_TITLES = listOf(
+    "just a moment",
+    "checking your browser",
+    "attention required",
+    "security check",
+    "please wait",
+    "un instant",
+    "einen moment",
+    "ddos-guard",
+    "\u8bf7\u7a0d\u5019"
+)
+
+/** 仅挑战页才会出现的结构性标记（均不会出现在正常页面/用户内容里）。 */
+private val CF_STRUCTURAL_MARKERS = listOf(
+    "_cf_chl_opt",
+    "id=\"challenge-error-title\"",
+    "id=\"cf-challenge-running\"",
+    "__cf_chl_rt_tk"
 )
 
 /** 是否为可人工通过的 CF 挑战（验证对话框只对这种页面弹出）。 */
@@ -81,13 +102,30 @@ fun isCloudflareBlock(status: Int, html: String, cfMitigated: String? = null): B
 /**
  * 验证 WebView 的「已离开挑战态」JS 判据——人工验证对话框与静默验证器共用
  * 同一份字符串，保证两条链路的通过口径完全一致。
+ *
+ * 借鉴 gamemale `_wait_cloudflare_pass`：文档仍在 loading、标题为(多语言)挑战标题、
+ * 或仍存在挑战结构标记，均视为未通过。
  */
 const val CF_PASS_CHECK_JS =
     "(function(){var t=(document.title||'').toLowerCase();" +
+        "if(document.readyState==='loading'||location.protocol==='about:')return'CHALLENGE';" +
         "var h=(document.body?document.body.innerHTML:'');" +
         "if(t.indexOf('just a moment')>=0||t.indexOf('checking')>=0||" +
-        "h.indexOf('_cf_chl_opt')>=0)return'CHALLENGE';" +
+        "t.indexOf('please wait')>=0||t.indexOf('un instant')>=0||" +
+        "t.indexOf('\\u8bf7\\u7a0d\\u5019')>=0||" +
+        "h.indexOf('_cf_chl_opt')>=0||h.indexOf('challenge-error-title')>=0)return'CHALLENGE';" +
         "return'OK';})();"
+
+/**
+ * 交互式挑战探测：复选框挑战在 closed shadow root + 跨域 iframe 里，JS 点不到，
+ * 静默路径傻等必超时——探到即提前升级人工（借鉴 gamemale 的早期 interactive 判定）。
+ * 返回 INTERACTIVE / MANAGED / NONE。
+ */
+const val CF_INTERACTIVE_PROBE_JS =
+    "(function(){try{var o=window._cf_chl_opt;" +
+        "if(o&&o.cType){return String(o.cType).toLowerCase()==='interactive'?'INTERACTIVE':'MANAGED';}" +
+        "if(document.querySelector('#challenge-stage input[type=\"checkbox\"]'))return'INTERACTIVE';" +
+        "return'NONE';}catch(e){return'NONE';}})();"
 
 /**
  * 抓取层 catch-all 是否应把异常上抛给 ViewModel（让错误卡与重试按钮可达）。
@@ -138,20 +176,40 @@ sealed class CloudflareGatePhase {
 }
 
 /**
- * CF 验证处理模块：抓取链路命中拦截 → [request] 进入静默相位 →（失败则升级
- * 交互式）→ UI 层弹出验证对话框（真实 WebView 人工通过）→ [resolve] 回执 →
- * [awaitResolution] 恢复、抓取协程自动重试一次。
+ * CF 验证处理模块（Single-Flight）：
+ *
+ *  - 并发命中拦截的任意多个请求通过 [acquireAndAwait] **合并为同一次验证飞行**
+ *    （同一时刻最多一个静默 WebView / 一个人工对话框），统一等待同一个
+ *    [CompletableDeferred]，通过后各自带新凭证恰好重试一次；
+ *  - **复用窗口**：请求发出后、验证恰在其返回前完成（`lastResolvedAtMs > requestStartedAtMs`），
+ *    或刚通过不久（[RECENT_PASS_GRACE_MS] 内）——直接复用刚签发的凭证重试，
+ *    不再为"迟到的 403"重新拉起验证；
+ *  - **冷却**：用户关闭验证框 / 连续失败后进入冷却窗口，窗口内新请求直接失败，
+ *    杜绝"弹窗风暴 / 死循环重试"；
+ *  - 仅静默模式（`allowInteractive = false`，后台图片/预取请求）永不弹模态框。
+ *
  * 验证 cookie 由 WebView 落入系统 CookieManager，getCookiesString 合并读取，
- * OkHttp 链路无需显式搬运；并发命中的多个请求共享同一次验证结果。
+ * OkHttp 链路无需显式搬运。本对象保持纯 Kotlin（无 Android 依赖），可直接 JVM 单测。
  */
 object CloudflareGate {
 
     /**
-     * 等待上限 = 静默尝试(约 20s) + 人工验证窗口。人工窗口保持重构前 180s 的
-     * 量级：awaitResolution 从 request 起算，静默阶段先行消耗约 20s，
-     * 故总上限相应放宽，保证人工通过时间与旧版一致。
+     * 等待上限 = 静默尝试(约 22s) + 人工验证窗口。人工窗口保持重构前 180s 的
+     * 量级：等待从请求起算，静默阶段先行消耗约 22s，故总上限相应放宽。
      */
     private const val AWAIT_TIMEOUT_MS = 210_000L
+
+    /** 用户关闭人工验证框后的冷却：期内不再重新拉起验证 */
+    const val INTERACTIVE_CANCEL_COOLDOWN_MS = 45_000L
+
+    /** 静默/超时连续失败 2 次后的冷却 */
+    const val FAILURE_COOLDOWN_MS = 20_000L
+
+    /** 刚通过验证后的复用宽限：期内到达的迟到拦截直接复用新凭证 */
+    const val RECENT_PASS_GRACE_MS = 2_500L
+
+    /** 可注入时钟（单测用） */
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
 
     /**
      * 静默验证执行器，由应用壳（FurFlixApp）注入——gate 本体保持纯 Kotlin、
@@ -161,88 +219,237 @@ object CloudflareGate {
      */
     var silentLauncher: ((url: String) -> Unit)? = null
 
+    /**
+     * 静默验证取消器（应用壳注入）：飞行离开 Silent 相位（升级人工/取消/失败）时
+     * 调用，销毁后台 WebView——保证后台与人工两个 WebView 绝不同时存在、
+     * 不会互相争抢 CookieManager。
+     */
+    var silentCanceller: (() -> Unit)? = null
+
+    /**
+     * 验证通过回执的收尾钩子（应用壳注入）：执行各 HTTP 客户端的连接池驱逐——
+     * 连接池旧连接带着被拒历史,不清池重试仍 403（同站实测 0%→100% 的关键步）。
+     */
+    var onResolved: (() -> Unit)? = null
+
     private val _phase = MutableStateFlow<CloudflareGatePhase>(CloudflareGatePhase.Idle)
 
     /** 当前验证相位（UI 只对 Interactive 弹对话框；Silent 阶段用户无感） */
     val phase: StateFlow<CloudflareGatePhase> = _phase.asStateFlow()
 
-    /** 验证回执代次：每次 resolve/cancel 自增；等待方以代次推进为信号 */
+    private var activeDeferred: CompletableDeferred<Boolean>? = null
+    private var currentFlightAllowInteractive = false
+
+    /** 验证回执代次：每次 resolve/cancel/失败自增 */
     @Volatile
     private var resolutionSeq = 0L
 
-    /** 最近一次回执是否为真实通过（resolve=true / cancel=false） */
+    /** 最近一次回执是否为真实通过 */
     @Volatile
     private var lastResolutionPassed = false
 
-    /** 抓取协程报告命中拦截；已有待处理验证时保持首个（幂等） */
-    fun request(url: String) {
-        var needLaunch = false
+    @Volatile
+    private var lastResolvedAtMs = 0L
+    private var consecutiveFailures = 0
+
+    @Volatile
+    private var cooldownUntilMs = 0L
+
+    /** 仅供单测：恢复初始状态。 */
+    internal fun resetForTest() {
         synchronized(this) {
-            if (_phase.value is CloudflareGatePhase.Idle) {
-                _phase.value = CloudflareGatePhase.Silent(url)
-                needLaunch = true
-            }
+            activeDeferred?.complete(false)
+            activeDeferred = null
+            currentFlightAllowInteractive = false
+            resolutionSeq = 0L
+            lastResolutionPassed = false
+            lastResolvedAtMs = 0L
+            consecutiveFailures = 0
+            cooldownUntilMs = 0L
+            _phase.value = CloudflareGatePhase.Idle
         }
-        if (needLaunch) {
-            val launcher = silentLauncher
-            if (launcher != null) {
-                launcher(url)
-            } else {
-                // 未注入执行器（单测/极早期）：直接升级交互式，行为与重构前一致
-                promoteToInteractive()
-            }
-        }
+        clockMs = { System.currentTimeMillis() }
+        silentLauncher = null
+        silentCanceller = null
+        onResolved = null
     }
 
-    /** 静默尝试未通过（超时/页面无法自动通过）：升级为人工验证对话框 */
-    fun promoteToInteractive() {
-        synchronized(this) {
-            val current = _phase.value
-            if (current is CloudflareGatePhase.Silent) {
-                _phase.value = CloudflareGatePhase.Interactive(current.url)
-            }
+    /**
+     * 在已持锁状态下开启飞行（调用方保证当前 Idle）。返回创建的 deferred。
+     */
+    private fun startFlightLocked(url: String, allowInteractive: Boolean): CompletableDeferred<Boolean> {
+        val d = CompletableDeferred<Boolean>()
+        activeDeferred = d
+        currentFlightAllowInteractive = allowInteractive
+        _phase.value = CloudflareGatePhase.Silent(url)
+        return d
+    }
+
+    private fun launchSilent(url: String, allowInteractive: Boolean) {
+        val launcher = silentLauncher
+        if (launcher != null) {
+            launcher(url)
+        } else if (allowInteractive) {
+            // 未注入执行器（单测/极早期）：直接升级交互式，行为与重构前一致
+            promoteToInteractive()
+        } else {
+            failFlight()
         }
     }
 
     /**
-     * 验证通过回执的收尾钩子（应用壳注入）：执行 OkHttp 连接池驱逐——
-     * 连接池旧连接带着被拒历史,不清池重试仍 403（同站实测 0%→100% 的关键步）。
+     * 命中拦截后的统一入口：合并飞行、复用刚通过的凭证、冷却保护。
+     *
+     * @param requestStartedAtMs 触发拦截的那次请求**发出**的时刻；
+     *   若验证在其之后完成，说明新凭证已就绪，直接 true（调用方重试一次）。
+     * @param allowInteractive false = 仅静默（后台图片/预取），失败不弹模态框。
+     * @return true = 凭证就绪可重试一次；false = 放弃/冷却/超时，调用方如实上抛。
      */
-    var onResolved: (() -> Unit)? = null
+    suspend fun acquireAndAwait(
+        url: String,
+        requestStartedAtMs: Long = clockMs(),
+        allowInteractive: Boolean = true
+    ): Boolean {
+        var needLaunch = false
+        val deferred: CompletableDeferred<Boolean>
+        synchronized(this) {
+            val idle = _phase.value is CloudflareGatePhase.Idle
+            val now = clockMs()
+            if (idle && lastResolutionPassed && lastResolvedAtMs > 0L &&
+                (lastResolvedAtMs > requestStartedAtMs || now - lastResolvedAtMs <= RECENT_PASS_GRACE_MS)
+            ) {
+                return true
+            }
+            if (idle && now < cooldownUntilMs) {
+                return false
+            }
+            if (idle) {
+                if (!allowInteractive && silentLauncher == null) return false
+                deferred = startFlightLocked(url, allowInteractive)
+                needLaunch = true
+            } else {
+                val existing = activeDeferred ?: return false
+                // 已有飞行：合并等待；任一方允许人工则整次飞行可升级人工
+                if (allowInteractive) currentFlightAllowInteractive = true
+                deferred = existing
+            }
+        }
+        if (needLaunch) launchSilent(url, allowInteractive)
+        val result = withTimeoutOrNull(AWAIT_TIMEOUT_MS) { deferred.await() }
+        if (result == null) {
+            failFlight(onlyIf = deferred)
+            return false
+        }
+        return result
+    }
+
+    /** 兼容旧入口：抓取协程报告命中拦截；已有待处理验证时保持首个（幂等） */
+    fun request(url: String) {
+        var needLaunch = false
+        synchronized(this) {
+            if (_phase.value is CloudflareGatePhase.Idle) {
+                startFlightLocked(url, allowInteractive = true)
+                needLaunch = true
+            } else {
+                currentFlightAllowInteractive = true
+            }
+        }
+        if (needLaunch) launchSilent(url, allowInteractive = true)
+    }
+
+    /**
+     * 兼容旧入口：挂起等待当前飞行回执。true = 通过（可重试一次）；false = 放弃/超时。
+     * 无活跃飞行时直接返回最近一次回执结果。
+     */
+    suspend fun awaitResolution(): Boolean {
+        val d = synchronized(this) { activeDeferred } ?: return synchronized(this) { lastResolutionPassed }
+        val result = withTimeoutOrNull(AWAIT_TIMEOUT_MS) { d.await() }
+        if (result == null) {
+            failFlight(onlyIf = d)
+            return false
+        }
+        return result
+    }
+
+    /** 静默尝试未通过（超时/页面无法自动通过）：升级为人工验证对话框（或仅静默飞行直接失败） */
+    fun promoteToInteractive() {
+        var tearDownSilent = false
+        var failIt = false
+        synchronized(this) {
+            val current = _phase.value
+            if (current is CloudflareGatePhase.Silent) {
+                if (currentFlightAllowInteractive) {
+                    _phase.value = CloudflareGatePhase.Interactive(current.url)
+                    tearDownSilent = true
+                } else {
+                    failIt = true
+                }
+            }
+        }
+        if (failIt) failFlight()
+        else if (tearDownSilent) silentCanceller?.invoke()
+    }
+
+    /** 当前飞行失败（静默失败/超时）：计入失败计数，连续 2 次进入冷却。 */
+    private fun failFlight(onlyIf: CompletableDeferred<Boolean>? = null) {
+        var cancelSilent = false
+        synchronized(this) {
+            if (_phase.value is CloudflareGatePhase.Idle) return
+            if (onlyIf != null && activeDeferred !== onlyIf) return
+            consecutiveFailures++
+            if (consecutiveFailures >= 2) cooldownUntilMs = clockMs() + FAILURE_COOLDOWN_MS
+            lastResolutionPassed = false
+            resolutionSeq++
+            _phase.value = CloudflareGatePhase.Idle
+            activeDeferred?.complete(false)
+            activeDeferred = null
+            cancelSilent = true
+        }
+        if (cancelSilent) silentCanceller?.invoke()
+    }
 
     /** 验证通过（静默自动通过或人工在对话框完成）后回执 */
     fun resolve() {
         synchronized(this) {
             lastResolutionPassed = true
+            lastResolvedAtMs = clockMs()
+            consecutiveFailures = 0
+            cooldownUntilMs = 0L
             resolutionSeq++
             _phase.value = CloudflareGatePhase.Idle
+            activeDeferred?.complete(true)
+            activeDeferred = null
         }
         try {
+            silentCanceller?.invoke()
             onResolved?.invoke()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 收尾钩子失败不应影响等待方恢复（连接池驱逐为尽力而为）
+            currentHookError = e.javaClass.simpleName
         }
     }
 
-    /** 用户放弃验证（关闭对话框）：等待方恢复但按未通过处理，不自动重试 */
+    /** 最近一次收尾钩子异常的类名（诊断用，不含敏感信息） */
+    @Volatile
+    var currentHookError: String? = null
+        private set
+
+    /** 用户放弃验证（关闭对话框）：等待方恢复但按未通过处理，不自动重试；进入冷却 */
     fun cancel() {
+        var hadFlight = false
         synchronized(this) {
             lastResolutionPassed = false
+            consecutiveFailures++
+            cooldownUntilMs = clockMs() + INTERACTIVE_CANCEL_COOLDOWN_MS
             resolutionSeq++
+            hadFlight = _phase.value !is CloudflareGatePhase.Idle
             _phase.value = CloudflareGatePhase.Idle
+            activeDeferred?.complete(false)
+            activeDeferred = null
         }
+        if (hadFlight) silentCanceller?.invoke()
     }
 
-    /**
-     * 挂起等待验证回执。进入时记下当前代次，回执代次推进后返回：
-     * true = 验证通过（可重试一次）；false = 放弃；null（超时）= 未通过。
-     */
-    suspend fun awaitResolution(): Boolean {
-        val enteredSeq = synchronized(this) { resolutionSeq }
-        return withTimeoutOrNull(AWAIT_TIMEOUT_MS) {
-            while (synchronized(this@CloudflareGate) { resolutionSeq } == enteredSeq) {
-                delay(200)
-            }
-            synchronized(this@CloudflareGate) { lastResolutionPassed }
-        } ?: false
-    }
+    /** 当前是否处于冷却窗口（UI 可据此提示） */
+    fun isCoolingDown(): Boolean = clockMs() < cooldownUntilMs
 }

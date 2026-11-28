@@ -123,6 +123,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var loadMoreJob: kotlinx.coroutines.Job? = null
     private var searchGeneration = 0
 
+    /** 重置代次号：仅显式刷新 / 新搜索 / NSFW 翻转 / 深链切换才自增，详情页返回绝不动 */
+    private val _browseResetEpoch = MutableStateFlow(0)
+    val browseResetEpoch: StateFlow<Int> = _browseResetEpoch.asStateFlow()
+    private val _latestResetEpoch = MutableStateFlow(0)
+    val latestResetEpoch: StateFlow<Int> = _latestResetEpoch.asStateFlow()
+    private val _searchResetEpoch = MutableStateFlow(0)
+    val searchResetEpoch: StateFlow<Int> = _searchResetEpoch.asStateFlow()
+
     /** 浏览/最新/搜索三画廊各自独立的分页、跳页与缩略图预加载控制器（零列表追加侵入）。 */
     private val browsePager by lazy {
         GalleryPaginationController(
@@ -131,7 +139,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onPageApplied = { payload ->
                 _browseSubmissions.value = payload.submissions
                 _errorMessage.value = null
-                prefetchSubmissionStats(payload.submissions.map { it.id })
             },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -165,7 +172,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onPageApplied = { payload ->
                 _latestSubmissions.value = payload.submissions
                 _errorMessage.value = null
-                prefetchSubmissionStats(payload.submissions.map { it.id })
             },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -202,7 +208,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _searchQueryStats.value = payload.searchStats
                 }
                 _errorMessage.value = null
-                prefetchSubmissionStats(payload.submissions.map { it.id })
             },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -324,6 +329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _searchSubmissions.value = emptyList()
         _searchQueryStats.value = null
+        _searchResetEpoch.update { it + 1 }
         searchPager.invalidateCurrentContext()
         searchPager.loadPage(1, forceNetwork = true)
     }
@@ -499,19 +505,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { cardStatsCache.clear() }
     }
 
-    // 各画廊列表页通用的统计预热：走共享预热器（会话去重+缓存 TTL 跳过+有界并发），
-    // 回填按整批落缓存并顺带整批并入详情缓存（之后点进详情免二次抓取）；
-    // 不触碰 isLoading/errorMessage。整批并入避免逐条触发热流发射引发成片重组。
+    /**
+     * 视口优先统计预热（随 UI 作用域取消）：仅在停滚稳态后为可视卡片回填统计与详情缓存，
+     * 滑走或离开页面即刻中止排队请求。
+     */
+    suspend fun warmVisibleStats(ids: List<String>) {
+        if (ids.isEmpty()) return
+        com.furflix.app.data.local.CardStatsPrefetcher.prefetch(
+            getApplication(),
+            ids
+        ) { batch ->
+            _submissionDetails.update { current -> current + batch }
+        }
+    }
+
+    /** 手动触发的有限批统计预热（例如“浏览历史”显式下拉刷新首屏）。 */
     fun prefetchSubmissionStats(ids: List<String>) {
         if (ids.isEmpty()) return
-        viewModelScope.launch {
-            com.furflix.app.data.local.CardStatsPrefetcher.prefetch(
-                getApplication(),
-                ids
-            ) { batch ->
-                _submissionDetails.update { current -> current + batch }
-            }
-        }
+        viewModelScope.launch { warmVisibleStats(ids) }
     }
 
     fun removeRecentSearch(query: String) {
@@ -730,11 +741,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _browseRestoredFromCache.value = true
                     return@launch
                 }
+            } else {
+                _browseResetEpoch.update { it + 1 }
             }
             _isLoading.value = true
             browsePager.invalidateCurrentContext()
             browsePager.loadPage(1, forceNetwork = true)
         }
+    }
+
+    /** 深链 /browse/ 直达：应用白名单校验过的筛选与页码并重置滚动位置。 */
+    fun applyBrowseDeepLink(filters: com.furflix.app.data.model.SearchFilters, page: Int = 1) {
+        val norm = filters.normalized()
+        _searchFilters.value = norm
+        browseActiveFilters = norm
+        browsePage = page.coerceAtLeast(1)
+        _errorMessage.value = null
+        _browseResetEpoch.update { it + 1 }
+        val nsfw = _nsfwEnabled.value
+        val ctxKey = GalleryPaginationController.browseContextKey(norm, nsfw)
+        browsePager.configureContext(
+            contextKey = ctxKey,
+            mode = GalleryPaginationMode.PAGE_NUMBERED
+        ) { p, _ ->
+            repository.getBrowseWithPagination(p, norm)
+        }
+        _isLoading.value = true
+        browsePager.invalidateCurrentContext()
+        browsePager.loadPage(browsePage, forceNetwork = true)
     }
 
     /** 最新 tab 加载：缓存优先语义同 [loadBrowse]（Latest 为站点 SID 游标翻页制）。 */
@@ -758,6 +792,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _latestRestoredFromCache.value = true
                     return@launch
                 }
+            } else {
+                _latestResetEpoch.update { it + 1 }
             }
             _isLoading.value = true
             latestPager.invalidateCurrentContext()
@@ -875,31 +911,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 相邻页预取：解析详情（命中缓存则跳过）并把原图 enqueue 进 Coil 缓存。
-     * 进度上报按 URL 键隔离，预取流量不会污染当前页的进度显示。
+     * 相邻页预取（可在 UI LaunchedEffect 内随翻页/退出取消）：解析详情并预热原图。
      */
-    fun prefetchSubmission(postId: String) {
+    suspend fun prefetchSubmissionSuspend(postId: String) {
         if (postId.isBlank()) return
-        viewModelScope.launch {
-            if (_submissionDetails.value[postId] == null) {
-                try {
-                    val sub = repository.getSubmission(postId)
-                    if (sub != null) {
-                        _submissionDetails.update { it + (postId to sub) }
-                    }
-                } catch (_: Exception) {
+        if (_submissionDetails.value[postId] == null) {
+            try {
+                val sub = repository.getSubmission(postId)
+                if (sub != null) {
+                    _submissionDetails.update { it + (postId to sub) }
                 }
-            }
-            val sub = _submissionDetails.value[postId]
-            if (sub?.fullImageUrl?.isNotEmpty() == true) {
-                val request = coil3.request.ImageRequest.Builder(getApplication())
-                    .data(sub.fullImageUrl)
-                    .build()
-                com.furflix.app.ui.components.ImageLoaderFactory
-                    .getInstance(getApplication())
-                    .enqueue(request)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 相邻预取失败不影响当前作品展示
+                com.furflix.app.data.log.AppLog.debug(
+                    "MainViewModel",
+                    "adjacent prefetch skipped: ${e.javaClass.simpleName}"
+                )
             }
         }
+        val sub = _submissionDetails.value[postId]
+        if (sub?.fullImageUrl?.isNotEmpty() == true) {
+            val request = coil3.request.ImageRequest.Builder(getApplication())
+                .data(sub.fullImageUrl)
+                .build()
+            com.furflix.app.ui.components.ImageLoaderFactory
+                .getInstance(getApplication())
+                .enqueue(request)
+        }
+    }
+
+    /** 点按卡片立即预热详情（不阻塞跳转动画）。 */
+    fun prefetchSubmission(postId: String) {
+        if (postId.isBlank()) return
+        viewModelScope.launch { prefetchSubmissionSuspend(postId) }
     }
 
     /**

@@ -56,7 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import coil3.compose.AsyncImage
+import coil3.compose.SubcomposeAsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.ContactLink
 import com.furflix.app.data.model.GalleryFolder
 import com.furflix.app.data.model.GalleryPaginationLogic
@@ -140,16 +143,12 @@ fun UserProfileScreen(
     val repository = remember { FurRepository.getInstance(context) }
     val bannerStore = remember { UserBannerStore.getInstance(repository) }
     val userBanners by bannerStore.banners.collectAsState()
-    // 画廊卡片的统计浮层与首页同源（CardStatsCache 详情回填实时推送）
+    // 画廊卡片的统计浮层与首页同源（由下文 ViewportStatsWarmEffect 仅对可视卡片按需补抓）
     val cardStats by remember {
         com.furflix.app.data.local.CardStatsCache.getInstance(context).flow
     }.collectAsState(initial = emptyMap())
-    // 画廊卡片统计浮层预热：列表新增条目静默回填三项统计与文件类型徽标
-    // （共享预热器进程级去重+限速；顺带落详情缓存，点进详情免二次抓取）
-    LaunchedEffect(submissions) {
-        if (submissions.isNotEmpty()) {
-            mainViewModel.prefetchSubmissionStats(submissions.map { it.id })
-        }
+    DisposableEffect(bannerStore) {
+        onDispose { bannerStore.cancelPending() }
     }
     val watchlistBlur by repository.watchlistBannerBlurFlow.collectAsState(initial = 0f)
     val bannerSource by repository.watchlistBannerSourceFlow.collectAsState(
@@ -161,9 +160,10 @@ fun UserProfileScreen(
     // "播放该画师 / 该文件夹全部音乐"：扫描期间显示进度圈（activeFolder 见上）
     var playlistScanning by remember { mutableStateOf(false) }
     val noMusicLabel = stringResource(R.string.playlist_no_music)
-    // 画廊三视图与列数偏好与画廊全局共用（一处设置全局生效）
-    val viewMode by repository.viewModeFlow.collectAsState(initial = GalleryViewMode.GRID)
-    val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    // 画廊三视图与列数偏好读取已预热热流 StateFlow，避免详情页返回首帧切回 GRID 丢滚动位置
+    val viewMode by repository.viewModeState.collectAsState()
+    val gridColumnsPref by repository.gridColumnsState.collectAsState()
+    val scrollResetEpoch by viewModel.scrollResetEpoch.collectAsState()
     val paginationState by viewModel.galleryPagination.collectAsState()
     val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
@@ -257,7 +257,7 @@ fun UserProfileScreen(
     // Show the artist's name in the top bar once the hero header is scrolled away
     val showBarTitle by remember { derivedStateOf { listState.firstVisibleItemIndex >= 2 } }
 
-    // 时间线滚动条 + 最后浏览位置：句柄按懒状态 remember，保证下面保存协程不被重组重启
+    // 视口优先统计补抓与位置记忆（全页码生效）由 GalleryScrollMemory + ViewportStatsWarmEffect 接管
     val timelineHandle = remember(listState) {
         com.furflix.app.ui.components.lazyStaggeredHandle(listState)
     }
@@ -268,33 +268,13 @@ fun UserProfileScreen(
             indexOffset = contentFirstIndex(userProfile)
         )
     }
-    var lastGalleryPage by remember { mutableIntStateOf(paginationState.currentPage) }
-    LaunchedEffect(paginationState.currentPage, selectedTab) {
-        val isRemoteGalleryTab = selectedTab == UserViewModel.TAB_GALLERY ||
-            selectedTab == UserViewModel.TAB_FAVORITES
-        if (isRemoteGalleryTab && lastGalleryPage != paginationState.currentPage) {
-            lastGalleryPage = paginationState.currentPage
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
-                listState.scrollToItem(contentFirstIndex(userProfile).coerceIn(0, total - 1))
-            }
-        } else {
-            lastGalleryPage = paginationState.currentPage
-        }
-    }
-
-    val rememberTimelinePosition by repository.rememberTimelinePositionFlow
-        .collectAsState(initial = true)
-    val savedScrollPositions by repository.scrollPositionsFlow.collectAsState(initial = emptyMap())
-    val galleryScrollKey = "user_${username.lowercase()}_$selectedTab"
-    com.furflix.app.ui.components.RememberGalleryScrollPosition(
-        galleryKey = galleryScrollKey,
+    val galleryScrollKey = "user_${username.lowercase()}_${selectedTab}_${gallerySection}_${activeFolder?.id.orEmpty()}"
+    ViewportStatsWarmEffect(
+        submissions = submissions,
         handle = timelineHandle,
-        savedIndex = savedScrollPositions[galleryScrollKey]?.toIntOrNull(),
-        enabled = rememberTimelinePosition &&
-            paginationState.currentPage == 1 &&
-            (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
-        onSave = { index -> screenScope.launch { repository.saveScrollPosition(galleryScrollKey, index) } }
+        indexOffset = contentFirstIndex(userProfile),
+        active = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
+        onWarmVisibleIds = mainViewModel::warmVisibleStats
     )
 
     // Infinite scroll
@@ -466,14 +446,42 @@ fun UserProfileScreen(
                 animationSpec = tween(300),
                 label = "viewModeCrossfade"
             ) { mode ->
+                val isListMode = mode == GalleryViewMode.LIST
+                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isListMode)
+                var lastGalleryPage by remember { mutableIntStateOf(paginationState.currentPage) }
+                LaunchedEffect(paginationState.currentPage, selectedTab) {
+                    val isRemoteGalleryTab = selectedTab == UserViewModel.TAB_GALLERY ||
+                        selectedTab == UserViewModel.TAB_FAVORITES
+                    if (isRemoteGalleryTab && lastGalleryPage != paginationState.currentPage) {
+                        lastGalleryPage = paginationState.currentPage
+                        val total = listState.layoutInfo.totalItemsCount
+                        if (total > 0) {
+                            listState.scrollToItem(contentFirstIndex(userProfile).coerceIn(0, total - 1))
+                        }
+                    } else {
+                        lastGalleryPage = paginationState.currentPage
+                    }
+                }
                 PawPullRefreshBox(
                     isRefreshing = isLoading,
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.weight(1f)
                 ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
+                GalleryScrollMemory(
+                    galleryKey = galleryScrollKey,
+                    handle = timelineHandle,
+                    nodes = galleryTimelineNodes,
+                    enabled = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
+                    page = paginationState.currentPage,
+                    submissions = submissions,
+                    indexOffset = contentFirstIndex(userProfile),
+                    resetEpoch = scrollResetEpoch,
+                    detailSourceKey = pageSource,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 LazyVerticalStaggeredGrid(
-                    columns = if (mode == GalleryViewMode.LIST) {
+                    columns = if (isListMode) {
                         StaggeredGridCells.Fixed(1)
                     } else {
                         masonryGridCells(gridColumnsPref)
@@ -845,16 +853,8 @@ fun UserProfileScreen(
                         }
                     }
                 }
-                    if (selectedTab == UserViewModel.TAB_GALLERY ||
-                        selectedTab == UserViewModel.TAB_FAVORITES
-                    ) {
-                        com.furflix.app.ui.components.GalleryTimelineScrubber(
-                            handle = timelineHandle,
-                            nodes = galleryTimelineNodes,
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                        )
-                    }
-                } // close scrubber overlay Box
+                }
+                }
                 }
             }
         } // close Column
@@ -1212,9 +1212,8 @@ private fun CollectFavoritesCard(collected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun ProfileHeader(profile: UserProfile, bannerOverride: String? = null) {
+    val context = LocalContext.current
     // 背景优先用调用方给的覆盖图（收藏 tab = 最新收藏作品的缩略图），否则资料页横幅。
-    // 站点缩略图按显示尺寸向 CDN 协商更高档位，避免 180dp 高的背景被放大到发虚；
-    // 资料页横幅本身不是档位化 URL，DynamicThumbnail 会原样返回。
     val rawBanner = bannerOverride?.takeIf { it.isNotEmpty() } ?: profile.bannerUrl
     val bannerModel = remember(rawBanner) {
         if (rawBanner.isEmpty()) {
@@ -1225,32 +1224,38 @@ private fun ProfileHeader(profile: UserProfile, bannerOverride: String? = null) 
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Banner
+            // Banner（底层始终垫主题渐变，图片加载走全局 ImageLoaderFactory 带走 FA/CF 凭证，失败有日志并降级渐变）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Cyan.copy(alpha = 0.25f),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                Pink.copy(alpha = 0.20f)
+                            )
+                        )
+                    )
             ) {
                 if (bannerModel.isNotEmpty()) {
-                    AsyncImage(
-                        model = bannerModel,
+                    SubcomposeAsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(bannerModel)
+                            .crossfade(250)
+                            .build(),
+                        imageLoader = ImageLoaderFactory.getInstance(context),
                         contentDescription = stringResource(R.string.cd_banner),
                         contentScale = ContentScale.Crop,
+                        error = { /* 底层已有渐变兜底，不再留白 */ },
+                        onError = { errorState ->
+                            val msg = describeError(errorState.result.throwable)
+                            if (!msg.contains("404")) {
+                                AppLog.warning("UserBanner", "Profile banner load failed ($msg)")
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        Cyan.copy(alpha = 0.25f),
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                                        Pink.copy(alpha = 0.20f)
-                                    )
-                                )
-                            )
                     )
                 }
                 // Fade into the background
@@ -1291,15 +1296,11 @@ private fun ProfileHeader(profile: UserProfile, bannerOverride: String? = null) 
                             shape = CircleShape
                         )
                 )
-                AsyncImage(
-                    model = profile.avatarUrl,
+                UserAvatar(
+                    url = profile.avatarUrl,
                     contentDescription = stringResource(R.string.cd_avatar),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(86.dp)
-                        .clip(CircleShape)
-                        .border(3.dp, DarkBackground, CircleShape)
-                        .background(DarkSurfaceVariant)
+                    size = 88.dp,
+                    modifier = Modifier.border(3.dp, DarkBackground, CircleShape)
                 )
             }
         }
@@ -1978,52 +1979,55 @@ private fun HeaderSkeleton() {
         label = "skeletonAlpha"
     )
 
+    // 与 ProfileHeader 完全同构：180dp 横幅 + BottomStart 重叠 96dp 圆形头像 + 44dp 顶部间距名称行
     Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 16.dp)
+                    .offset(y = 36.dp)
+                    .size(96.dp)
+                    .clip(CircleShape)
+                    .border(3.dp, DarkBackground, CircleShape)
+                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+            )
+        }
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(180.dp)
-                .background(DarkSurfaceVariant.copy(alpha = alpha))
-        )
-        Row(
-            modifier = Modifier
-                .padding(start = 16.dp, top = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 16.dp, end = 16.dp, top = 44.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
+                    .width(160.dp)
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(DarkSurfaceVariant.copy(alpha = alpha))
             )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column {
-                Box(
-                    modifier = Modifier
-                        .width(150.dp)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(DarkSurfaceVariant.copy(alpha = alpha))
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .width(100.dp)
-                        .height(13.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(DarkSurfaceVariant.copy(alpha = alpha))
-                )
-            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .width(108.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+            )
         }
-        Spacer(modifier = Modifier.height(16.dp))
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 16.dp)
-                .fillMaxWidth()
-                .height(46.dp)
-                .clip(RoundedCornerShape(23.dp))
-                .background(DarkSurfaceVariant.copy(alpha = alpha))
-        )
     }
 }
 

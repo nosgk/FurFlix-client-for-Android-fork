@@ -393,6 +393,7 @@
     <string name="filter_type_music">Music</string>
     <string name="filter_type_story">Story</string>
     <string name="filter_type_poetry">Poetry</string>
+    <string name="filter_type_video">Video</string>
 
     <!-- Gender chips: merged into the @keywords group, mirroring FA site JS -->
     <string name="filter_gender">Gender</string>

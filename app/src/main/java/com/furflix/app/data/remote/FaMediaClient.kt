@@ -1,8 +1,11 @@
 package com.furflix.app.data.remote
 
+import kotlinx.coroutines.runBlocking
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.util.concurrent.TimeUnit
 
 /**
@@ -24,20 +27,56 @@ object FaMediaClient {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val original = chain.request()
                 if (!isFaHost(original.url.host)) return@addInterceptor chain.proceed(original)
-                val builder = original.newBuilder()
-                    .header("User-Agent", UserAgent.current())
-                    .header("Referer", "https://www.furaffinity.net/")
-                FurHeaders.applyMediaHints(builder)
-                val cookies = runCatching { FurAffinityScraper.getCookiesString() }.getOrDefault("")
-                if (cookies.isNotEmpty()) builder.header("Cookie", cookies)
-                chain.proceed(builder.build())
+                val startedAt = System.currentTimeMillis()
+                val response = chain.proceed(buildMediaRequest(original))
+                if (isCfChallengeResponse(response)) {
+                    response.close()
+                    val passed = runBlocking {
+                        CloudflareGate.acquireAndAwait(
+                            url = "https://www.furaffinity.net/",
+                            requestStartedAtMs = startedAt,
+                            allowInteractive = false
+                        )
+                    }
+                    if (passed) {
+                        evictConnectionPool()
+                        return@addInterceptor chain.proceed(buildMediaRequest(original))
+                    }
+                }
+                response
             }
             .build()
+    }
+
+    private fun buildMediaRequest(original: Request): Request {
+        val builder = original.newBuilder()
+            .header("User-Agent", UserAgent.current())
+            .header("Referer", "https://www.furaffinity.net/")
+        FurHeaders.applyMediaHints(builder)
+        val cookies = runCatching { FurAffinityScraper.getCookiesString() }.getOrDefault("")
+        if (cookies.isNotEmpty()) builder.header("Cookie", cookies)
+        return builder.build()
+    }
+
+    private fun isCfChallengeResponse(response: Response): Boolean {
+        val mitigated = response.header("Cf-Mitigated")
+        if (mitigated.equals("challenge", ignoreCase = true)) return true
+        if (response.code !in listOf(403, 503)) return false
+        val contentType = response.header("Content-Type").orEmpty()
+        if (!contentType.contains("text/html", ignoreCase = true)) return false
+        val snippet = runCatching { response.peekBody(16_384).string() }.getOrDefault("")
+        return isCloudflareChallenge(response.code, snippet, mitigated)
+    }
+
+    /** CF 验证通过后驱逐媒体链路连接池。 */
+    fun evictConnectionPool() {
+        runCatching { httpClient.connectionPool.evictAll() }
     }
 
     fun client(): OkHttpClient = httpClient

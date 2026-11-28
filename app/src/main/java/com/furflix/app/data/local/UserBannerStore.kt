@@ -1,8 +1,10 @@
 package com.furflix.app.data.local
 
 import com.furflix.app.data.repository.FurRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,9 @@ class UserBannerStore private constructor(private val repository: FurRepository)
     private val attempted = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
+    private var activeBatchJob: Job? = null
+
+    @Volatile
     private var currentSource: String = FurRepository.WATCHLIST_BANNER_SOURCE_BANNER
 
     private val _banners = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -38,6 +43,7 @@ class UserBannerStore private constructor(private val repository: FurRepository)
         scope.launch {
             repository.watchlistBannerSourceFlow.collect { source ->
                 if (source != currentSource) {
+                    activeBatchJob?.cancel()
                     mutex.withLock {
                         currentSource = source
                         attempted.clear()
@@ -48,18 +54,39 @@ class UserBannerStore private constructor(private val repository: FurRepository)
         }
     }
 
-    /** 可见用户卡片的背景预热：串行限速、去重；失败用户静默跳过。 */
+    /** 离开关注/粉丝页或快速滑动时取消未发出的横幅预热排队。 */
+    fun cancelPending() {
+        activeBatchJob?.cancel()
+        activeBatchJob = null
+    }
+
+    /** 可见用户卡片的背景预热：上限 16、串行限速、新批次自动覆盖旧批次，取消回滚未完成项。 */
     fun prefetch(usernames: List<String>) {
-        val fresh = usernames.filter { it.isNotBlank() && attempted.add(it.lowercase()) }
-        if (fresh.isEmpty()) return
-        scope.launch {
+        val batch = usernames.asSequence()
+            .filter { it.isNotBlank() && it.lowercase() !in attempted }
+            .distinctBy { it.lowercase() }
+            .take(MAX_BATCH)
+            .toList()
+        if (batch.isEmpty()) return
+        activeBatchJob?.cancel()
+        activeBatchJob = scope.launch {
             mutex.withLock {
-                for (name in fresh) {
-                    // 前后台联动：后台时暂停预解析，回前台自动续跑
+                for (name in batch) {
+                    val key = name.lowercase()
+                    if (key in attempted) continue
                     com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
-                    val url = resolveBannerUrl(name)
-                    if (url.isNotEmpty()) {
-                        _banners.update { it + (name.lowercase() to url) }
+                    try {
+                        val url = resolveBannerUrl(name)
+                        attempted.add(key)
+                        if (url.isNotEmpty()) {
+                            _banners.update { it + (key to url) }
+                        }
+                    } catch (e: CancellationException) {
+                        // 取消时未完成项不标 attempted，滑回来仍可继续拉
+                        throw e
+                    } catch (_: Exception) {
+                        // 单用户横幅获取失败不影响整批
+                        attempted.add(key)
                     }
                     delay(200)
                 }
@@ -70,17 +97,38 @@ class UserBannerStore private constructor(private val repository: FurRepository)
     private suspend fun resolveBannerUrl(name: String): String {
         return if (currentSource == FurRepository.WATCHLIST_BANNER_SOURCE_LATEST) {
             // 最新作品缩略图；画廊被过滤为空（无作品/屏蔽词）时回落资料页横幅
-            val thumb = runCatching {
+            val thumb = try {
                 repository.getUserGallery(name, 1).firstOrNull()?.thumbnailUrl ?: ""
-            }.getOrDefault("")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 最新作品获取失败时回落资料页横幅
+                ""
+            }
             if (thumb.isNotEmpty()) thumb
-            else runCatching { repository.getUserProfile(name).bannerUrl }.getOrDefault("")
+            else try {
+                repository.getUserProfile(name).bannerUrl
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 资料页横幅读取失败，返回空串交由 UI 渐变兜底
+                ""
+            }
         } else {
-            runCatching { repository.getUserProfile(name).bannerUrl }.getOrDefault("")
+            try {
+                repository.getUserProfile(name).bannerUrl
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 资料页横幅读取失败，返回空串交由 UI 渐变兜底
+                ""
+            }
         }
     }
 
     companion object {
+        private const val MAX_BATCH = 16
+
         @Volatile
         private var INSTANCE: UserBannerStore? = null
 

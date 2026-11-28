@@ -14,8 +14,16 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.remote.FurAffinityScraper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -28,6 +36,72 @@ class FurRepository(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val userNotesSerializer = MapSerializer(String.serializer(), String.serializer())
+    private val prefsSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _viewModeState = MutableStateFlow(com.furflix.app.data.model.GalleryViewMode.GRID)
+    /** 热流版画廊视图模式：冷启动预热后首帧即准确值，避免详情页返回时首帧落回默认 GRID 重建状态 */
+    val viewModeState: StateFlow<com.furflix.app.data.model.GalleryViewMode> = _viewModeState.asStateFlow()
+
+    private val _downloadsViewModeState = MutableStateFlow(com.furflix.app.data.model.GalleryViewMode.GRID)
+    val downloadsViewModeState: StateFlow<com.furflix.app.data.model.GalleryViewMode> = _downloadsViewModeState.asStateFlow()
+
+    private val _searchViewModeState = MutableStateFlow(com.furflix.app.data.model.SearchResultView.MASONRY)
+    val searchViewModeState: StateFlow<com.furflix.app.data.model.SearchResultView> = _searchViewModeState.asStateFlow()
+
+    private val _gridColumnsState = MutableStateFlow(2)
+    val gridColumnsState: StateFlow<Int> = _gridColumnsState.asStateFlow()
+
+    private val _cardTitlesState = MutableStateFlow(true)
+    val cardTitlesState: StateFlow<Boolean> = _cardTitlesState.asStateFlow()
+
+    private val _rememberTimelinePositionState = MutableStateFlow(true)
+    val rememberTimelinePositionState: StateFlow<Boolean> = _rememberTimelinePositionState.asStateFlow()
+
+    private val _scrollPositionsState = MutableStateFlow<Map<String, String>>(emptyMap())
+    val scrollPositionsState: StateFlow<Map<String, String>> = _scrollPositionsState.asStateFlow()
+
+    private val _scrollPositionsLoaded = MutableStateFlow(false)
+    val scrollPositionsLoaded: StateFlow<Boolean> = _scrollPositionsLoaded.asStateFlow()
+
+    @Volatile
+    private var startupWarmed = false
+
+    /**
+     * Application 启动时单次同步预热热流偏好、缓存配额与日志级别，
+     * 并在后台持续同步后续写入，确保任何页面重建首帧不回闪默认态。
+     */
+    fun warmStartupStateSync(): Preferences {
+        val prefs = runBlocking { context.dataStore.data.first() }
+        applyPrefsSnapshot(prefs)
+        if (!startupWarmed) {
+            startupWarmed = true
+            prefsSyncScope.launch {
+                context.dataStore.data.collect { latest -> applyPrefsSnapshot(latest) }
+            }
+        }
+        return prefs
+    }
+
+    private fun applyPrefsSnapshot(prefs: Preferences) {
+        val storedView = prefs[VIEW_MODE_KEY]
+        _viewModeState.value = when {
+            storedView != null -> com.furflix.app.data.model.GalleryViewMode.fromId(storedView)
+            prefs[IS_GRID_KEY] == false -> com.furflix.app.data.model.GalleryViewMode.LIST
+            else -> com.furflix.app.data.model.GalleryViewMode.GRID
+        }
+        val storedDlView = prefs[DOWNLOADS_VIEW_MODE_KEY]
+        _downloadsViewModeState.value = when {
+            storedDlView != null -> com.furflix.app.data.model.GalleryViewMode.fromId(storedDlView)
+            prefs[IS_GRID_KEY] == false -> com.furflix.app.data.model.GalleryViewMode.LIST
+            else -> com.furflix.app.data.model.GalleryViewMode.GRID
+        }
+        _searchViewModeState.value = com.furflix.app.data.model.SearchResultView.fromId(prefs[SEARCH_VIEW_MODE_KEY])
+        _gridColumnsState.value = prefs[GRID_COLUMNS_KEY] ?: 2
+        _cardTitlesState.value = prefs[CARD_TITLES_KEY] ?: true
+        _rememberTimelinePositionState.value = prefs[REMEMBER_TIMELINE_KEY] ?: true
+        _scrollPositionsState.value = decodeUserNotes(prefs[SCROLL_POSITIONS_KEY])
+        _scrollPositionsLoaded.value = true
+    }
 
     companion object {
         private val COOKIES_KEY = stringPreferencesKey("fa_cookies")
@@ -440,6 +514,7 @@ class FurRepository(private val context: Context) {
         }
 
     suspend fun saveViewMode(mode: com.furflix.app.data.model.GalleryViewMode) {
+        _viewModeState.value = mode
         context.dataStore.edit { prefs ->
             prefs[VIEW_MODE_KEY] = mode.name
         }
@@ -463,6 +538,7 @@ class FurRepository(private val context: Context) {
         }
 
     suspend fun saveDownloadsViewMode(mode: com.furflix.app.data.model.GalleryViewMode) {
+        _downloadsViewModeState.value = mode
         context.dataStore.edit { prefs ->
             prefs[DOWNLOADS_VIEW_MODE_KEY] = mode.name
         }
@@ -477,6 +553,7 @@ class FurRepository(private val context: Context) {
     }
 
     suspend fun saveGridColumns(count: Int) {
+        _gridColumnsState.value = count
         context.dataStore.edit { prefs ->
             prefs[GRID_COLUMNS_KEY] = count
         }
@@ -491,6 +568,7 @@ class FurRepository(private val context: Context) {
     }
 
     suspend fun saveCardTitles(show: Boolean) {
+        _cardTitlesState.value = show
         context.dataStore.edit { prefs ->
             prefs[CARD_TITLES_KEY] = show
         }
@@ -526,14 +604,21 @@ class FurRepository(private val context: Context) {
         context.dataStore.data.map { prefs -> decodeUserNotes(prefs[SCROLL_POSITIONS_KEY]) }
 
     suspend fun saveScrollPosition(galleryKey: String, index: Int) {
+        saveScrollAnchor(galleryKey, com.furflix.app.data.model.GalleryScrollAnchor(index = index.coerceAtLeast(0)))
+    }
+
+    suspend fun saveScrollAnchor(galleryKey: String, anchor: com.furflix.app.data.model.GalleryScrollAnchor) {
+        val encoded = anchor.encode()
+        _scrollPositionsState.value = _scrollPositionsState.value + (galleryKey to encoded)
         context.dataStore.edit { prefs ->
             val current = decodeUserNotes(prefs[SCROLL_POSITIONS_KEY]).toMutableMap()
-            current[galleryKey] = index.coerceAtLeast(0).toString()
+            current[galleryKey] = encoded
             prefs[SCROLL_POSITIONS_KEY] = json.encodeToString(userNotesSerializer, current)
         }
     }
 
     suspend fun clearScrollPositions() {
+        _scrollPositionsState.value = emptyMap()
         context.dataStore.edit { prefs -> prefs[SCROLL_POSITIONS_KEY] = "" }
     }
 
@@ -542,6 +627,7 @@ class FurRepository(private val context: Context) {
         context.dataStore.data.map { prefs -> prefs[REMEMBER_TIMELINE_KEY] ?: true }
 
     suspend fun saveRememberTimelinePosition(enabled: Boolean) {
+        _rememberTimelinePositionState.value = enabled
         context.dataStore.edit { prefs -> prefs[REMEMBER_TIMELINE_KEY] = enabled }
     }
 
@@ -590,6 +676,7 @@ class FurRepository(private val context: Context) {
             null -> DynamicThumbnail.TIER_AUTO
             1 -> 300
             2 -> 600
+            320 -> 300
             else -> stored
         }
     }
@@ -877,6 +964,7 @@ class FurRepository(private val context: Context) {
         }
 
     suspend fun saveSearchViewMode(mode: com.furflix.app.data.model.SearchResultView) {
+        _searchViewModeState.value = mode
         context.dataStore.edit { prefs -> prefs[SEARCH_VIEW_MODE_KEY] = mode.id }
     }
 

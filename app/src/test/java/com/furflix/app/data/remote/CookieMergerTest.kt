@@ -1,5 +1,6 @@
 package com.furflix.app.data.remote
 
+import com.furflix.app.data.model.GalleryScrollAnchor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -163,5 +164,45 @@ class CookieMergerTest {
     @Test
     fun `empty inputs produce empty header`() {
         assertEquals("", CookieMerger.merge(emptyMap(), emptyMap()))
+    }
+
+    // ---------------------------------------------------------------- slug & scroll anchor
+
+    @Test
+    fun `canonicalFaSlug normalizes user display variants`() {
+        assertEquals("forgeofglass", FurSession.canonicalFaSlug("~Forge_ofGlass"))
+        assertEquals("alef-gp", FurSession.canonicalFaSlug("Alef-GP"))
+        assertEquals("mircea", FurSession.canonicalFaSlug(" @Mircea "))
+    }
+
+    @Test
+    fun `GalleryScrollAnchor round trip and legacy integer decoding`() {
+        val encoded = GalleryScrollAnchor(index = 18, offsetPx = 142, anchorId = "59123456").encode()
+        val decoded = GalleryScrollAnchor.decode(encoded)
+        assertEquals(GalleryScrollAnchor(index = 18, offsetPx = 142, anchorId = "59123456"), decoded)
+
+        val legacy = GalleryScrollAnchor.decode("24")
+        assertEquals(GalleryScrollAnchor(index = 24, offsetPx = 0, anchorId = null), legacy)
+    }
+
+    @Test
+    fun `GalleryScrollAnchor resolveTarget follows anchorId across prepended items`() {
+        val anchor = GalleryScrollAnchor(index = 3, offsetPx = 96, anchorId = "59123456")
+        val ids = listOf("60000002", "60000001", "59123458", "59123457", "59123456", "59123455")
+        val shifted = GalleryScrollAnchor.resolveTarget(
+            anchor = anchor,
+            submissionIds = ids,
+            indexOffset = 1,
+            totalCount = 7
+        )
+        assertEquals(5 to 0, shifted)
+
+        val exact = GalleryScrollAnchor.resolveTarget(
+            anchor = GalleryScrollAnchor(index = 5, offsetPx = 96, anchorId = "59123456"),
+            submissionIds = ids,
+            indexOffset = 1,
+            totalCount = 7
+        )
+        assertEquals(5 to 96, exact)
     }
 }

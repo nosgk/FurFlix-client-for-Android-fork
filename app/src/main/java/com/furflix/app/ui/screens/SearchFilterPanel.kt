@@ -277,6 +277,7 @@ fun InlineSearchFilters(
                     FAFilterChip(label = stringResource(R.string.filter_type_music), selected = filters.typeMusic) { onFiltersChanged(filters.copy(typeMusic = !filters.typeMusic)) }
                     FAFilterChip(label = stringResource(R.string.filter_type_story), selected = filters.typeStory) { onFiltersChanged(filters.copy(typeStory = !filters.typeStory)) }
                     FAFilterChip(label = stringResource(R.string.filter_type_poetry), selected = filters.typePoetry) { onFiltersChanged(filters.copy(typePoetry = !filters.typePoetry)) }
+                    FAFilterChip(label = stringResource(R.string.filter_type_video), selected = filters.typeVideo) { onFiltersChanged(filters.copy(typeVideo = !filters.typeVideo)) }
                 }
             }
 

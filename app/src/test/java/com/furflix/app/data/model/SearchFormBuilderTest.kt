@@ -16,7 +16,7 @@ class SearchFormBuilderTest {
                 "q", "page", "perpage",
                 "order-by", "order-direction",
                 "rating-general", "rating-mature", "rating-adult",
-                "type-art", "type-flash", "type-photo", "type-music", "type-story", "type-poetry",
+                "type-art", "type-flash", "type-photo", "type-music", "type-story", "type-poetry", "type-video",
                 "range", "mode"
             ),
             form.map { it.first }
@@ -131,7 +131,7 @@ class SearchFormBuilderTest {
             listOf(
                 "q", "page", "perpage", "order-by", "order-direction",
                 "rating-general", "rating-mature", "rating-adult",
-                "type-art", "type-flash", "type-photo", "type-music", "type-story", "type-poetry",
+                "type-art", "type-flash", "type-photo", "type-music", "type-story", "type-poetry", "type-video",
                 "range", "mode"
             ),
             keys

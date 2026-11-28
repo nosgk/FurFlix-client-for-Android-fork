@@ -99,25 +99,11 @@ fun rememberThumbnailWarmingSpec(
     useAspectRatio: Boolean,
     isList: Boolean = false
 ): ThumbnailWarmingSpec {
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val density = LocalDensity.current
+    val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = columnsPref, isList = isList)
     val quality = LocalThumbnailQuality.current
     val fidelity = thumbnailFidelity()
-    val minWidthDp = adaptiveGalleryMinWidth()
 
-    return remember(screenWidthDp, density.density, columnsPref, compact, useAspectRatio, isList, quality, fidelity, minWidthDp) {
-        val horizontalPaddingDp = if (isList) 24f else 12f
-        val spacingDp = if (isList) 12f else 4f
-        val availDp = (screenWidthDp - horizontalPaddingDp).coerceAtLeast(160f)
-        val lanes = when {
-            isList -> 1
-            columnsPref <= GALLERY_ADAPTIVE_COLUMNS -> {
-                floor((availDp + spacingDp) / (minWidthDp.value + spacingDp)).toInt().coerceAtLeast(1)
-            }
-            else -> columnsPref.coerceIn(2, 5)
-        }
-        val cardWidthDp = ((availDp - spacingDp * (lanes - 1)) / lanes).coerceAtLeast(80f)
-        val cardWidthPx = with(density) { cardWidthDp.dp.toPx() }
+    return remember(cardWidthPx, compact, useAspectRatio, quality, fidelity) {
         ThumbnailWarmingSpec(
             cardWidthPx = cardWidthPx,
             thumbnailQuality = quality,

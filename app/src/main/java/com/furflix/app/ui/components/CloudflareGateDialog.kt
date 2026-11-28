@@ -3,10 +3,15 @@ package com.furflix.app.ui.components
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -123,13 +128,60 @@ fun CloudflareGateDialog(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun CloudflareGateWebView(url: String) {
-    // 通过回执只发一次：挑战页的 meta-refresh 链会多次 onPageFinished
-    var passed by remember { mutableIntStateOf(0) }
+    // 通过回执只发一次：挑战页的 meta-refresh 链与主动轮询都会命中
+    val passed = remember(url) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var webViewRef by remember(url) { mutableStateOf<WebView?>(null) }
+
+    fun completePass(view: WebView) {
+        if (!passed.compareAndSet(false, true)) return
+        val appCtx = view.context.applicationContext
+        val fallbackUa = runCatching { view.settings.userAgentString }.getOrNull().orEmpty()
+        fun finish(jsUa: String) {
+            // 通过后读真实 navigator.userAgent 并持久化 + 跨子域同步 CF cookie，
+            // 清掉会话快照旧 clearance (K-001) 再放行重试
+            com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
+            com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
+            com.furflix.app.data.remote.CloudflareGate.resolve()
+        }
+        runCatching {
+            view.evaluateJavascript("(function(){return navigator.userAgent||'';})()") { raw ->
+                finish(raw?.removeSurrounding("\"")?.trim().orEmpty())
+            }
+        }.onFailure { finish("") }
+    }
+
+    // 主动轮询：部分 Turnstile 子帧校验通过不会触发外层 onPageFinished
+    LaunchedEffect(url, webViewRef) {
+        val view = webViewRef ?: return@LaunchedEffect
+        while (!passed.get()) {
+            delay(1_000L)
+            if (passed.get()) break
+            CookieManager.getInstance().flush()
+            view.evaluateJavascript(com.furflix.app.data.remote.CF_PASS_CHECK_JS) { result ->
+                val r = result?.removeSurrounding("\"")?.trim() ?: ""
+                if (r == "OK") {
+                    completePass(view)
+                }
+            }
+        }
+    }
+
+    // 对话框关闭(通过或用户取消)时销毁 WebView，防止后台继续加载占用内存/争抢 cookie
+    DisposableEffect(url) {
+        onDispose {
+            webViewRef?.let { wv ->
+                runCatching { wv.stopLoading() }
+                runCatching { wv.destroy() }
+            }
+            webViewRef = null
+        }
+    }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             WebView(ctx).apply {
+                webViewRef = this
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 // WebView 自身底色设深色：加载中/重定向间隙露出的是 WebView 底色
@@ -140,8 +192,10 @@ private fun CloudflareGateWebView(url: String) {
                 // 同时把运行时 UA 回写单一来源——验证即将签发的 cf_clearance
                 // 按 UA 绑定，抓取链路必须与本 WebView 同 UA 才能吃到通行证
                 com.furflix.app.data.remote.UserAgent.update(settings.userAgentString)
-                android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                // 预置会话 cookie（登录用户以登录态过盾，避免访客/登录指纹分裂）
+                com.furflix.app.data.remote.FurSession.seedCookiesToCookieManager()
 
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
@@ -151,25 +205,20 @@ private fun CloudflareGateWebView(url: String) {
 
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         super.onPageFinished(view, finishedUrl)
-                        if (passed > 0) return
+                        if (passed.get() || view == null) return
                         // 挑战通过判据与静默验证器共用同一份 JS（CF_PASS_CHECK_JS）：
                         // 页面标题/内容离开挑战态；延迟 800ms 躲开挑战骨架的
                         // meta-refresh 中间帧。注意**不把** cf-error-details 当
                         // "仍在挑战"——封禁/限流错误页在抓取层已被 classifyCloudflare
                         // 判为 BLOCK、根本不会路由到本对话框。
                         Handler(Looper.getMainLooper()).postDelayed({
-                            view?.evaluateJavascript(
+                            if (passed.get()) return@postDelayed
+                            view.evaluateJavascript(
                                 com.furflix.app.data.remote.CF_PASS_CHECK_JS
                             ) { result ->
                                 val r = result?.removeSurrounding("\"")?.trim() ?: ""
-                                if (r == "OK" && passed == 0) {
-                                    passed = 1
-                                    // 挑战通过:先清掉会话快照里被新签发值取代的
-                                    // 旧 cf_clearance(K-001),再回执放行重试,
-                                    // 否则重试仍带旧凭证、对话框循环弹出。
-                                    com.furflix.app.data.remote.FurAffinityScraper
-                                        .dropStaleCfSessionCookies()
-                                    com.furflix.app.data.remote.CloudflareGate.resolve()
+                                if (r == "OK") {
+                                    completePass(view)
                                 }
                             }
                         }, 800)

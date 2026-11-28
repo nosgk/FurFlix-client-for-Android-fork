@@ -1,9 +1,13 @@
 package com.furflix.app.data.remote
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * CF 拦截特征判定的回归样本（2026-10-07 浏览器实测校准）：
@@ -134,5 +138,107 @@ class CloudflareChallengeTest {
         assertEquals(CloudflareVerdict.CHALLENGE, classifyCloudflare(503, errorDetailsHtml, "challenge"))
         // 正常页带无关头取值时不影响启发式判定
         assertEquals(CloudflareVerdict.NONE, classifyCloudflare(200, loginPageNormalHtml, "none"))
+    }
+
+    @Test
+    fun `localized interstitial title is CHALLENGE`() {
+        val cnInterstitial = """
+            <html><head><title>\u8bf7\u7a0d\u5019...</title></head>
+            <body><p>${"x".repeat(250)}</p></body></html>
+        """.trimIndent()
+        assertEquals(CloudflareVerdict.CHALLENGE, classifyCloudflare(403, cnInterstitial))
+    }
+
+    @Test
+    fun `acquireAndAwait coalesces concurrent callers into single flight`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            var now = 10_000L
+            CloudflareGate.clockMs = { now }
+            val launches = AtomicInteger(0)
+            CloudflareGate.silentLauncher = { launches.incrementAndGet() }
+
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = 9_500L)
+            }
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = 9_600L)
+            }
+            assertEquals(1, launches.get())
+            CloudflareGate.resolve()
+            assertTrue(first.await())
+            assertTrue(second.await())
+        } finally {
+            CloudflareGate.resetForTest()
+        }
+    }
+
+    @Test
+    fun `post-flight grace reuses clearance without relaunching`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            var now = 10_000L
+            CloudflareGate.clockMs = { now }
+            val launches = AtomicInteger(0)
+            CloudflareGate.silentLauncher = {
+                launches.incrementAndGet()
+                CloudflareGate.resolve()
+            }
+
+            assertTrue(CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = 9_000L))
+            assertEquals(1, launches.get())
+
+            // 请求在通过前发出但稍晚返回：直接复用新凭证，不再重拉验证
+            assertTrue(CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = 9_500L))
+            // 宽限窗口内抵达的同批请求也直接复用
+            now = 11_000L
+            assertTrue(CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = 11_000L))
+            assertEquals(1, launches.get())
+        } finally {
+            CloudflareGate.resetForTest()
+        }
+    }
+
+    @Test
+    fun `cancel enters cooldown window and unblocks after expiry`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            var now = 10_000L
+            CloudflareGate.clockMs = { now }
+            val launches = AtomicInteger(0)
+            CloudflareGate.silentLauncher = { launches.incrementAndGet() }
+
+            val flight = async(start = CoroutineStart.UNDISPATCHED) {
+                CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = 9_500L)
+            }
+            CloudflareGate.cancel()
+            assertFalse(flight.await())
+            assertTrue(CloudflareGate.isCoolingDown())
+
+            now += 1_000L
+            assertFalse(CloudflareGate.acquireAndAwait("https://www.furaffinity.net/", requestStartedAtMs = now))
+            assertEquals(1, launches.get())
+
+            now = 10_000L + CloudflareGate.INTERACTIVE_CANCEL_COOLDOWN_MS + 1L
+            assertFalse(CloudflareGate.isCoolingDown())
+        } finally {
+            CloudflareGate.resetForTest()
+        }
+    }
+
+    @Test
+    fun `silent-only flight fails without entering interactive phase`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            CloudflareGate.silentLauncher = { CloudflareGate.promoteToInteractive() }
+            val ok = CloudflareGate.acquireAndAwait(
+                url = "https://t.furaffinity.net/example.jpg",
+                allowInteractive = false
+            )
+            assertFalse(ok)
+            assertTrue(CloudflareGate.phase.value is CloudflareGatePhase.Idle)
+        } finally {
+            CloudflareGate.resetForTest()
+        }
     }
 }

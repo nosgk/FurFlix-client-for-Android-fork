@@ -41,6 +41,7 @@ class SearchFiltersRoundTripTest {
         assertEquals(filters.typeMusic, link.filters.typeMusic)
         assertEquals(filters.typeStory, link.filters.typeStory)
         assertEquals(filters.typePoetry, link.filters.typePoetry)
+        assertEquals(filters.typeVideo, link.filters.typeVideo)
     }
 
     @Test
@@ -81,7 +82,8 @@ class SearchFiltersRoundTripTest {
                 typePhoto = false,
                 typeMusic = true,
                 typeStory = false,
-                typePoetry = false
+                typePoetry = false,
+                typeVideo = false
             )
         )
 

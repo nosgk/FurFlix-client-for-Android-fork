@@ -55,6 +55,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -144,6 +145,7 @@ fun PostDetailScreen(
     submissions: List<Submission>,
     onLoadMore: () -> Unit,
     onBack: () -> Unit,
+    sourceKey: String = "main",
     onAuthorClick: (String) -> Unit = {},
     onNavigateToPost: (String) -> Unit = {},
     onTagClick: (String) -> Unit = {},
@@ -211,13 +213,30 @@ fun PostDetailScreen(
         if (target != pagerState.currentPage) pagerState.scrollToPage(target)
     }
 
+    val selectedMainTab by viewModel.selectedTab.collectAsState()
+    val effectiveReturnSource = if (sourceKey == "main") "main_tab_$selectedMainTab" else sourceKey
+
+    LaunchedEffect(pagerState.settledPage, effectiveSubmissions, effectiveReturnSource) {
+        val settledId = effectiveSubmissions.getOrNull(pagerState.settledPage)?.id ?: return@LaunchedEffect
+        com.furflix.app.ui.components.DetailReturnSync.record(
+            sourceKey = effectiveReturnSource,
+            initialPostId = initialPostId,
+            lastPostId = settledId
+        )
+    }
+
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage >= effectiveSubmissions.size - 3) {
             onLoadMore()
         }
-        // 相邻页预取：详情解析 + 原图预热，翻页即秒开
-        for (p in intArrayOf(pagerState.currentPage - 1, pagerState.currentPage + 1)) {
-            effectiveSubmissions.getOrNull(p)?.id?.let { viewModel.prefetchSubmission(it) }
+    }
+
+    // 相邻全图预取延迟到停稳后 900ms 且受 pagerState.settledPage 生命周期约束：
+    // 当前主图与作者画廊缩略图先吃满连接池，快速滑动或返回列表即刻取消
+    LaunchedEffect(pagerState.settledPage, effectiveSubmissions) {
+        delay(900L)
+        for (p in intArrayOf(pagerState.settledPage - 1, pagerState.settledPage + 1)) {
+            effectiveSubmissions.getOrNull(p)?.id?.let { viewModel.prefetchSubmissionSuspend(it) }
         }
     }
 
@@ -281,16 +300,43 @@ fun PostDetailScreen(
             ) {
 
                 if (isLoading && submission == null) {
-                    // 首屏骨架（详情页版式：主图块 + 标题/元信息行），替换裸转圈，
-                    // 与列表页骨架同款脉冲动画——加载完成时版式不跳变
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        com.furflix.app.ui.components.SkeletonCard(ratio = 4f / 3f)
-                        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-                            com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.6f, height = 24.dp)
-                            Spacer(modifier = Modifier.height(12.dp))
-                            com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.9f, height = 14.dp)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.75f, height = 14.dp)
+                    // 首屏骨架（按当前单/双栏实际版式同构占位），加载完成不跳变
+                    if (twoPane) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(detailSplit.toFloat())
+                                    .fillMaxHeight()
+                                    .padding(16.dp)
+                            ) {
+                                com.furflix.app.ui.components.SkeletonCard(ratio = 4f / 3f)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight((100 - detailSplit).toFloat())
+                                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                            ) {
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.65f, height = 24.dp)
+                                Spacer(modifier = Modifier.height(14.dp))
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.45f, height = 18.dp)
+                                Spacer(modifier = Modifier.height(18.dp))
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.9f, height = 14.dp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.78f, height = 14.dp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.55f, height = 14.dp)
+                            }
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            com.furflix.app.ui.components.SkeletonCard(ratio = 4f / 3f)
+                            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.6f, height = 24.dp)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.9f, height = 14.dp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                com.furflix.app.ui.components.SkeletonLine(widthFraction = 0.75f, height = 14.dp)
+                            }
                         }
                     }
                 } else if (submission != null) {
@@ -396,15 +442,21 @@ fun PostDetailScreen(
 
                             Spacer(modifier = Modifier.height(20.dp))
 
-                            // ── Author gallery（宽屏右栏专属：紧邻作者头像的作者作品速览；
-                            //    单栏不展示，加载失败/为空时整体不占位）──
-                            if (twoPane && sub.author.isNotEmpty()) {
+                            // ── Author gallery（单双栏统一提供，只首抓 1 页 + 不抓详情 HTML，
+                            //    优先让当前作品主图先落盘；离开详情页即中止未完成缩略图请求）──
+                            val galleryAuthorKey = sub.authorUsername.ifEmpty { sub.author }
+                            val localSeed = remember(effectiveSubmissions, galleryAuthorKey) {
+                                effectiveSubmissions.filter {
+                                    it.authorUsername.equals(galleryAuthorKey, ignoreCase = true)
+                                }
+                            }
+                            if (galleryAuthorKey.isNotEmpty()) {
                                 AuthorGallerySection(
-                                    username = sub.authorUsername.ifEmpty { sub.author },
+                                    username = galleryAuthorKey,
                                     currentPostId = currentPostId,
+                                    seedItems = localSeed,
                                     cardStats = cardStats,
-                                    onNavigateToPost = onNavigateToPost,
-                                    onWarmStats = { viewModel.prefetchSubmissionStats(it) }
+                                    onNavigateToPost = onNavigateToPost
                                 )
                                 Spacer(modifier = Modifier.height(20.dp))
                             }
@@ -1716,84 +1768,82 @@ private fun TagsSection(
 // the author's latest works.
 // -----------------------------------------------------------------------------------------
 
-private const val AUTHOR_GALLERY_INITIAL_PAGES = 4
+// 仅首抓 1 页，禁止入页连拉多页+全量详情 HTML 拖慢缩略图；滚至条带尾端才按需翻页
+private const val AUTHOR_GALLERY_INITIAL_PAGES = 1
 private const val AUTHOR_GALLERY_MAX_PAGES = 30
 
 @Composable
 private fun AuthorGallerySection(
     username: String,
     currentPostId: String,
+    seedItems: List<Submission> = emptyList(),
     cardStats: Map<String, com.furflix.app.data.model.CardStats>,
-    onNavigateToPost: (String) -> Unit,
-    onWarmStats: (List<String>) -> Unit
+    onNavigateToPost: (String) -> Unit
 ) {
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
     val quality = LocalThumbnailQuality.current
     val listState = rememberLazyListState()
 
-    var galleryItems by remember(username) { mutableStateOf<List<Submission>>(emptyList()) }
-    var loading by remember(username) { mutableStateOf(true) }
+    var galleryItems by remember(username) { mutableStateOf(seedItems) }
+    var loading by remember(username) { mutableStateOf(seedItems.isEmpty()) }
     var nextPage by remember(username) { mutableIntStateOf(1) }
     var exhausted by remember(username) { mutableStateOf(false) }
     var extending by remember(username) { mutableStateOf(false) }
-    var currentIsListed by remember(username) { mutableStateOf(false) }
+    var currentIsListed by remember(username) { mutableStateOf(seedItems.any { it.id == currentPostId }) }
 
-    // 初次加载：首页先出图，随后顺序翻页定位当前作品；上限内找不到就从最新排起
+    // 轻微让步 120ms 给当前页主图/页面元信息优先占用连接；只取 Page 1（退出详情页自动 cancel）
     LaunchedEffect(username) {
+        delay(120L)
         val collected = mutableListOf<Submission>()
-        var found = false
         var page = 1
-        while (page <= AUTHOR_GALLERY_INITIAL_PAGES && !found) {
-            val batch = runCatching { repository.getUserGallery(username, page) }
-                .getOrDefault(emptyList())
+        while (page <= AUTHOR_GALLERY_INITIAL_PAGES) {
+            val batch = try {
+                repository.getUserGallery(username, page)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 作者画廊首抓失败时保留 seedItems 或安静隐藏，不阻断详情页主体
+                emptyList()
+            }
             if (batch.isEmpty()) {
-                exhausted = true
+                exhausted = collected.isEmpty() && galleryItems.isEmpty()
                 break
             }
             collected.addAll(batch)
-            galleryItems = collected.toList()
-            found = collected.any { it.id == currentPostId }
+            galleryItems = (collected + seedItems).distinctBy { it.id }
             page++
         }
         loading = false
-        currentIsListed = found
+        currentIsListed = galleryItems.any { it.id == currentPostId }
         nextPage = page
     }
 
-    // 条带滚到尾端继续向后翻页（可连续浏览）；key 含 loading/exhausted，
-    // 初次加载结束、监听尚未挂载时也要（重新）挂上
+    // 条带滚到尾端才继续向后按需翻页；停滑时不再产生任何额外网络请求
     LaunchedEffect(galleryItems, loading, exhausted) {
         if (loading || exhausted) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { last ->
                 if (last >= galleryItems.size - 4 && !extending && !exhausted) {
                     extending = true
-                    val batch = runCatching { repository.getUserGallery(username, nextPage) }
-                        .getOrDefault(emptyList())
+                    val batch = try {
+                        repository.getUserGallery(username, nextPage)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        extending = false
+                        throw e
+                    } catch (_: Exception) {
+                        // 翻页失败结束扩展等待下次滚到底部再试
+                        emptyList()
+                    }
                     if (batch.isEmpty() || nextPage >= AUTHOR_GALLERY_MAX_PAGES) {
                         exhausted = true
                     } else {
-                        galleryItems = galleryItems + batch
+                        galleryItems = (galleryItems + batch).distinctBy { it.id }
                         nextPage++
                     }
                     extending = false
                 }
             }
-    }
-
-    // 可见块统计预热：浮层不限于本地看过的帖子——滚到视野里的块就静默抓
-    // 详情回填统计（VM 侧串行限速、按 id 去重）
-    val warmedIds = remember { mutableSetOf<String>() }
-    LaunchedEffect(galleryItems) {
-        if (galleryItems.isEmpty()) return@LaunchedEffect
-        snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo
-                .mapNotNull { galleryItems.getOrNull(it.index)?.id }
-        }.collect { visibleIds ->
-            val fresh = visibleIds.filter { warmedIds.add(it) }
-            if (fresh.isNotEmpty()) onWarmStats(fresh)
-        }
     }
 
     // 命中当前作品时把它放到条带偏左位置，左右都能看到"前后"
@@ -1856,14 +1906,18 @@ private fun AuthorGalleryTile(
     quality: Int,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val tilePx = with(LocalDensity.current) { 104.dp.toPx() }
-    val thumbUrl = remember(submission.thumbnailUrl, tilePx, quality) {
-        DynamicThumbnail(submission.thumbnailUrl).bestThumbnailUrl(tilePx, tilePx, quality)
+    // 104dp 卡片在高分屏上 ≈ 312px，自动档封顶 300px（直命中 FA @200/@300 CDN，杜绝无谓拉 @400）
+    val autoCapPx = if (quality == DynamicThumbnail.TIER_AUTO) minOf(tilePx, 300f) else tilePx
+    val thumbUrl = remember(submission.thumbnailUrl, autoCapPx, quality) {
+        DynamicThumbnail(submission.thumbnailUrl).bestThumbnailUrl(autoCapPx, autoCapPx, quality)
     }
     Box(
         modifier = Modifier
             .size(104.dp)
             .clip(RoundedCornerShape(10.dp))
+            .background(DarkSurfaceVariant)
             .border(
                 width = if (isCurrent) 2.dp else 1.dp,
                 color = if (isCurrent) Pink else ChipBorder,
@@ -1872,12 +1926,21 @@ private fun AuthorGalleryTile(
             .clickable(onClick = onClick)
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
+            model = ImageRequest.Builder(context)
                 .data(thumbUrl)
-                .crossfade(200)
+                .size(tilePx.toInt().coerceAtLeast(100), tilePx.toInt().coerceAtLeast(100))
+                .apply {
+                    if (thumbUrl.isNotEmpty()) {
+                        diskCacheKey(thumbUrl)
+                        memoryCacheKey(thumbUrl)
+                    }
+                }
+                .crossfade(180)
                 .build(),
-            imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+            imageLoader = ImageLoaderFactory.getInstance(context),
             contentDescription = submission.title,
+            placeholder = ColorPainter(DarkSurfaceVariant),
+            error = ColorPainter(DarkSurfaceVariant),
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )

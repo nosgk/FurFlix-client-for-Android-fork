@@ -3,9 +3,13 @@ package com.furflix.app.ui.components
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.floor
 
 /**
  * 网格列数偏好（FurRepository.gridColumnsFlow：0 = 自适应，2..5 = 固定列数）
@@ -51,6 +55,37 @@ fun galleryGridCells(columnsPref: Int): GridCells =
     } else {
         GridCells.Fixed(columnsPref.coerceIn(2, 5))
     }
+
+/** 由列表外层提供当前列宽估计值（px），消除每张 SubmissionCard 内部的 BoxWithConstraints 子组合开销。 */
+val LocalEstimatedCardWidthPx = compositionLocalOf { 0f }
+
+/**
+ * 网格/瀑布流卡片物理像素宽度的确定性估算：
+ * 预热器与 [SubmissionCard] 共用同一套换算，缓存键 100% 对齐，滚动期间零 SubcomposeLayout 重测。
+ */
+@Composable
+fun rememberEstimatedCardWidthPx(
+    columnsPref: Int,
+    isList: Boolean = false
+): Float {
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val density = LocalDensity.current
+    val minWidthDp = adaptiveGalleryMinWidth()
+    return remember(screenWidthDp, density.density, columnsPref, isList, minWidthDp) {
+        val horizontalPaddingDp = if (isList) 24f else 12f
+        val spacingDp = if (isList) 12f else 4f
+        val availDp = (screenWidthDp - horizontalPaddingDp).coerceAtLeast(160f)
+        val lanes = when {
+            isList -> 1
+            columnsPref <= GALLERY_ADAPTIVE_COLUMNS -> {
+                floor((availDp + spacingDp) / (minWidthDp.value + spacingDp)).toInt().coerceAtLeast(1)
+            }
+            else -> columnsPref.coerceIn(2, 5)
+        }
+        val cardWidthDp = ((availDp - spacingDp * (lanes - 1)) / lanes).coerceAtLeast(80f)
+        with(density) { cardWidthDp.dp.toPx() }
+    }
+}
 
 @Composable
 fun masonryGridCells(columnsPref: Int): StaggeredGridCells =

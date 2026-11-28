@@ -21,20 +21,15 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.SubtleGray
 
 /**
- * 圆形头像(D-003 公共件):远程图片 + 无图时的图标占位,两态共用同一圆形容器。
+ * 圆形头像(D-003 公共件):远程图片 + 加载中/失败/无图时的图标占位,两态共用同一圆形容器。
  *
- * 抽取前,这套"圆形裁剪 + 暗底 + 占位图标"的组合在评论区(3 处)、
- * PDF 查看器(2 处)、作品卡片、翻译组件里各自复制了一遍。
- *
- * @param url 头像地址;空串走占位分支
- * @param contentDescription 图片态的无障碍描述;占位态恒为 null(纯装饰)
- * @param size 外框尺寸;内部图形比外框小 2dp,与抽取前各处的观感一致
- * @param placeholder 占位图标(默认人像;评论区"更多回复"传 MoreHoriz)
- * @param onClick 非空时整枚头像可点(用于跳作者页)
+ * 注意：404 是 FA "无自定义头像用户"的常态回执，降级为人像图标并仅打 DEBUG 日志；
+ * 其余 HTTP/IO/CF 错误记 WARNING，不再静默留空圆圈。
  */
 @Composable
 fun UserAvatar(
@@ -46,11 +41,13 @@ fun UserAvatar(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val clickable = if (onClick != null) {
         Modifier.clickable(enabled = enabled, onClick = onClick)
     } else {
         Modifier
     }
+    val innerSize = (size - 2.dp).coerceAtLeast(16.dp)
 
     Box(
         modifier = modifier
@@ -60,34 +57,49 @@ fun UserAvatar(
     ) {
         if (url.isNotEmpty()) {
             SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+                model = ImageRequest.Builder(context)
                     .data(url)
-                    .crossfade(true)
+                    .crossfade(200)
                     .build(),
-                imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+                imageLoader = ImageLoaderFactory.getInstance(context),
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                loading = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
+                error = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
+                onError = { errorState ->
+                    val errDesc = describeError(errorState.result.throwable)
+                    if (errDesc.contains("404")) {
+                        AppLog.debug("UserAvatar", "No custom avatar on CDN (404)")
+                    } else {
+                        AppLog.warning("UserAvatar", "Avatar load failed ($errDesc)")
+                    }
+                },
                 modifier = Modifier
-                    .size(size - 2.dp)
+                    .size(innerSize)
                     .clip(CircleShape)
                     .background(DarkSurfaceVariant)
             )
         } else {
-            Box(
-                modifier = Modifier
-                    .size(size - 2.dp)
-                    .clip(CircleShape)
-                    .background(DarkSurfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    placeholder,
-                    contentDescription = null,
-                    tint = SubtleGray,
-                    modifier = Modifier.size(size * 0.5f)
-                )
-            }
+            AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder)
         }
+    }
+}
+
+@Composable
+private fun AvatarPlaceholderCircle(size: Dp, placeholder: ImageVector) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(DarkSurfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            placeholder,
+            contentDescription = null,
+            tint = SubtleGray,
+            modifier = Modifier.size(size * 0.52f)
+        )
     }
 }
 

@@ -1,7 +1,6 @@
 package com.furflix.app.viewmodel
 
 import android.app.Application
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -9,18 +8,22 @@ import androidx.lifecycle.viewModelScope
 import com.furflix.app.R
 import com.furflix.app.data.local.ListCacheStore
 import com.furflix.app.data.local.ThumbnailWarmingSpec
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.GalleryFolder
 import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.UserProfile
 import com.furflix.app.data.model.WatchlistUser
+import com.furflix.app.data.remote.CloudflareBlockedException
 import com.furflix.app.data.remote.GuestBlockedException
 import com.furflix.app.data.repository.FurRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class UserViewModel(
@@ -102,6 +105,10 @@ class UserViewModel(
         const val GALLERY_SECTION_MAIN = 0
         const val GALLERY_SECTION_SCRAPS = 1
     }
+
+    /** 仅在刷新 / 分区 / 文件夹切换时自增，详情页返回绝不触发回顶 */
+    private val _scrollResetEpoch = MutableStateFlow(0)
+    val scrollResetEpoch: StateFlow<Int> = _scrollResetEpoch.asStateFlow()
 
     /** 画廊 tab 当前分区：主画廊或 Scraps。文件夹浏览只存在于主画廊分区。 */
     private val _gallerySection = MutableStateFlow(GALLERY_SECTION_MAIN)
@@ -230,10 +237,7 @@ class UserViewModel(
                 com.furflix.app.data.local.UserVisitCache.getInstance(getApplication())
                     .put(profile.username, profile.displayName, profile.avatarUrl)
             }
-            // Gallery Folders：/gallery/{user}/ 页侧栏的树是权威来源（现代用户页
-            // 不含文件夹列表，profile.folders 仅是经典主题兜底扫描的产物，可能
-            // 只含正文 BBCode 误收的个别链接）。总是向画廊页取数，取不到才回落
-            // profile 自带值；画廊页 page 1 加载过时命中解析器缓存，零额外请求。
+            // Gallery Folders：/gallery/{user}/ 页侧栏的树是权威来源，取不到才回落 profile 自带值
             runCatching { repository.getUserGalleryFolders(username) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { folders ->
@@ -241,8 +245,20 @@ class UserViewModel(
                         _userProfile.value = profile.copy(folders = folders)
                     }
                 }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e("UserVM", "loadProfile failed", e)
+            AppLog.warning("UserProfile", "Profile load failed: ${e.javaClass.simpleName}")
+            if (_userProfile.value == null && _submissions.value.isEmpty() && _errorMessage.value == null) {
+                _errorMessage.value = when (e) {
+                    is GuestBlockedException ->
+                        getApplication<Application>().getString(R.string.error_login_required_view)
+                    is CloudflareBlockedException ->
+                        getApplication<Application>().getString(R.string.error_cloudflare_blocked, e.status)
+                    else ->
+                        getApplication<Application>().getString(R.string.error_generic, e.message ?: e.javaClass.simpleName)
+                }
+            }
         }
     }
 
@@ -331,6 +347,7 @@ class UserViewModel(
         _gallerySection.value = section
         _activeFolder.value = null
         _submissions.value = emptyList()
+        _scrollResetEpoch.update { it + 1 }
         loadGallery(force = true)
     }
 
@@ -438,6 +455,7 @@ class UserViewModel(
         galleryPager.cancelPreload()
         _activeFolder.value = folder
         _submissions.value = emptyList()
+        _scrollResetEpoch.update { it + 1 }
         // 文件夹只挂主画廊：从 Scraps 分区点文件夹时切回主画廊（FA 行为一致）
         _gallerySection.value = GALLERY_SECTION_MAIN
         _currentTab.value = TAB_GALLERY
@@ -450,6 +468,7 @@ class UserViewModel(
         galleryPager.cancelPreload()
         _activeFolder.value = null
         _submissions.value = emptyList()
+        _scrollResetEpoch.update { it + 1 }
         loadGallery(force = true)
     }
 
@@ -554,18 +573,18 @@ class UserViewModel(
      * force 绕过"已有数据即 return"守卫；列表先清空让刷新态可见。
      */
     fun refresh() {
+        _scrollResetEpoch.update { it + 1 }
         val folder = _activeFolder.value
-        if (folder != null) {
+        viewModelScope.launch {
             repository.clearUserPagination(username)
+            loadProfileInternal()
+        }
+        if (folder != null) {
             _submissions.value = emptyList()
             folderPage = 1
             folderMore = true
             loadFolderContent()
             return
-        }
-        viewModelScope.launch {
-            repository.clearUserPagination(username)
-            loadProfileInternal()
         }
         when (_currentTab.value) {
             TAB_GALLERY -> { _submissions.value = emptyList(); loadGallery(force = true) }

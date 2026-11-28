@@ -122,9 +122,9 @@ fun DownloadsScreen(
     var images by remember { mutableStateOf<List<DownloadedItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
-    // 三视图（网格/瀑布流/列表）与列数偏好直接挂 DataStore，写入后自动回流
-    val viewMode by repository.downloadsViewModeFlow.collectAsState(initial = GalleryViewMode.GRID)
-    val gridColumnsPref by repository.gridColumnsFlow.collectAsState(initial = 2)
+    // 三视图（网格/瀑布流/列表）与列数偏好读取热流 StateFlow，首帧即准确值
+    val viewMode by repository.downloadsViewModeState.collectAsState()
+    val gridColumnsPref by repository.gridColumnsState.collectAsState()
     // 主点击落点：系统相册（默认）或软件内详情页（设置页可切）
     val downloadOpenTarget by repository.downloadOpenTargetFlow.collectAsState(
         initial = FurRepository.DOWNLOAD_OPEN_SYSTEM
