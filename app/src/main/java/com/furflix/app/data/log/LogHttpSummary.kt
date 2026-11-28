@@ -19,6 +19,7 @@ object LogHttpSummary {
         "cf-ray",
         "cf-mitigated",
         "cf-cache-status",
+        "fa-upstream",
         "server",
         "location",
         "retry-after",

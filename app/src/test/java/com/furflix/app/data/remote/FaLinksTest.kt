@@ -154,4 +154,34 @@ class FaLinksTest {
         assertEquals(0, link.filters.category)
         assertTrue(link.filters.ratingGeneral && !link.filters.ratingMature && !link.filters.ratingAdult)
     }
+
+    @Test
+    fun `live captured browse and search urls map All sentinels and page cleanly`() {
+        val browse = parseFaLink(
+            "https://www.furaffinity.net/browse/?cat=1&atype=1&species=1&gender=&perpage=48&page=2&rating_general=1&rating_mature=1&rating_adult=1&go=Apply"
+        ) as? FaLink.Browse ?: error("expected Browse")
+        assertEquals(2, browse.page)
+        assertEquals(48, browse.filters.perpage)
+        assertEquals(0, browse.filters.category)
+        assertEquals(0, browse.filters.artType)
+        assertEquals(0, browse.filters.species)
+        assertEquals(0, browse.filters.advancedFilterCount)
+
+        val nextFormBrowse = parseFaLink(
+            "https://www.furaffinity.net/browse/?cat=0&atype=0&species=0&rating_general=1&rating_mature=1&rating_adult=1&per_page=48&page=3"
+        ) as? FaLink.Browse ?: error("expected Browse")
+        assertEquals(3, nextFormBrowse.page)
+        assertEquals(48, nextFormBrowse.filters.perpage)
+
+        val liveSearch = parseFaLink(
+            "https://www.furaffinity.net/search/?perpage=48&order-by=popularity&order-direction=desc&range=7days&rating-general=1&rating-mature=1&rating-adult=1&type-art=1&type-music=1&type-flash=1&type-story=1&type-photo=1&type-poetry=1&type-video=1&q=fox&page=2"
+        ) as? FaLink.Search ?: error("expected Search")
+        assertEquals("fox", liveSearch.query)
+        assertEquals(2, liveSearch.page)
+        assertEquals(48, liveSearch.filters.perpage)
+        assertEquals("popularity", liveSearch.filters.orderBy)
+        assertEquals("desc", liveSearch.filters.orderDirection)
+        assertEquals("7days", liveSearch.filters.range)
+        assertEquals("extended", liveSearch.filters.mode)
+    }
 }

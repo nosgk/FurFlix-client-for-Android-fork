@@ -189,9 +189,11 @@ private fun parseSearchFilters(query: String): com.furflix.app.data.model.Search
         } ?: com.furflix.app.data.model.SearchFilters.PERPAGE_MAX
         f = f.copy(perpage = nearest)
     }
-    param("category")?.toIntOrNull()?.let { if (it > 0) f = f.copy(category = it) }
-    param("arttype")?.toIntOrNull()?.let { if (it > 0) f = f.copy(artType = it) }
-    param("species")?.toIntOrNull()?.let { if (it > 0) f = f.copy(species = it) }
+    // FA /search/ HTML 表单里 category=1/arttype=1/species=1 表示 All / Unspecified (Any)，
+    // 与本应用默认 0（未过滤）等价；仅 > 1 才是显式过滤条件
+    param("category")?.toIntOrNull()?.let { if (it > 1) f = f.copy(category = it) }
+    param("arttype")?.toIntOrNull()?.let { if (it > 1) f = f.copy(artType = it) }
+    param("species")?.toIntOrNull()?.let { if (it > 1) f = f.copy(species = it) }
     // rating/type 复选组语义（2026-10-07 实测）：URL 出现任一键 = 该组显式过滤，
     // 缺省 = 该组不过滤（实测省略全部 type-* 键不产生类型过滤）——
     // 因此只有组内至少一键存在时才按 "=1" 与否整体改写，避免极简分享链接
@@ -232,11 +234,13 @@ private fun parseSearchFilters(query: String): com.furflix.app.data.model.Search
 private fun parseBrowseFilters(query: String): com.furflix.app.data.model.SearchFilters {
     var f = com.furflix.app.data.model.SearchFilters()
     fun param(key: String) = queryParam(query, key)
-    (param("cat") ?: param("category"))?.toIntOrNull()?.let { if (it > 0) f = f.copy(category = it) }
-    (param("atype") ?: param("arttype"))?.toIntOrNull()?.let { if (it > 0) f = f.copy(artType = it) }
-    param("species")?.toIntOrNull()?.let { if (it > 0) f = f.copy(species = it) }
+    // FA /browse/ HTML 表单里 1 表示 All / Unspecified (Any)，收敛到 0（未过滤）
+    (param("cat") ?: param("category"))?.toIntOrNull()?.let { if (it > 1) f = f.copy(category = it) }
+    (param("atype") ?: param("arttype"))?.toIntOrNull()?.let { if (it > 1) f = f.copy(artType = it) }
+    param("species")?.toIntOrNull()?.let { if (it > 1) f = f.copy(species = it) }
     param("gender")?.trim()?.takeIf { it.isNotEmpty() }?.let { f = f.copy(genders = listOf(it)) }
-    param("perpage")?.toIntOrNull()?.let { f = f.copy(perpage = it) }
+    // FA Next/Back 翻页表单会误发 per_page，过滤器本身用 perpage；优先 perpage，缺省回落 per_page
+    (param("perpage") ?: param("per_page"))?.toIntOrNull()?.let { f = f.copy(perpage = it) }
     val ratingKeys = listOf(
         "rating_general", "rating_mature", "rating_adult",
         "rating-general", "rating-mature", "rating-adult"
