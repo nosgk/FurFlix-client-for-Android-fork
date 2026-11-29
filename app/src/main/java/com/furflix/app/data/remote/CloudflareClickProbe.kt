@@ -104,6 +104,14 @@ return 't='+t+';ct='+(opt?String(opt.cType||''):'-')+';st='+(stage?1:0)+
 }
 if(!challenged){return 'cfclick:NONE|'+diag();}
 var rects=[];
+var big=[];
+function seen(arr,r){
+for(var i=0;i<arr.length;i++){
+var p=arr[i];
+if(Math.abs(p[0]-r.left)<4&&Math.abs(p[1]-r.top)<4&&Math.abs(p[2]-r.width)<4){return true;}
+}
+return false;
+}
 function add(el){
 if(!el){return;}
 var r=el.getBoundingClientRect();
@@ -113,11 +121,10 @@ try{el.scrollIntoView({block:'center',inline:'center'});}catch(e){return;}
 r=el.getBoundingClientRect();
 if(!r||r.width<12||r.height<8){return;}
 }
-for(var i=0;i<rects.length;i++){
-var p=rects[i];
-if(Math.abs(p[0]-r.left)<4&&Math.abs(p[1]-r.top)<4&&Math.abs(p[2]-r.width)<4){return;}
-}
-rects.push([Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]);
+if(seen(rects,r)||seen(big,r)){return;}
+// 大容器（满屏 stage 等）排到最后：真正的控件/按钮要优先被点到
+var cell=(r.width>520||r.height>200)?big:rects;
+cell.push([Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]);
 }
 function interesting(el){
 if(!el){return false;}
@@ -146,9 +153,10 @@ walk(document,0);
 if(!rects.length&&window.innerWidth>20&&window.innerHeight>20){
 rects.push([Math.round(window.innerWidth/2-150),Math.round(window.innerHeight/2-32),300,65]);
 }
-if(!rects.length){return 'cfclick:BARE|'+diag();}
+var ordered=rects.concat(big);
+if(!ordered.length){return 'cfclick:BARE|'+diag();}
 var out=[];
-for(var k=0;k<rects.length&&k<4;k++){out.push(rects[k].join(','));}
+for(var k=0;k<ordered.length&&k<4;k++){out.push(ordered[k].join(','));}
 return 'cfclick:HIT|'+out.join(';')+'|dpr='+(window.devicePixelRatio||1)+'|'+diag();
 }catch(e){return 'cfclick:NONE|err';}
 })();
