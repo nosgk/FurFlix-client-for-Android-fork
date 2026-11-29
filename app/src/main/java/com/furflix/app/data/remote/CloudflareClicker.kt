@@ -63,7 +63,9 @@ object CloudflareClicker {
         }
         runCatching {
             webView.evaluateJavascript(CF_CLICK_PROBE_JS) { raw ->
-                val probe = parseCfClickProbe(raw)
+                // 传真实视图尺寸：页内 CSS px 必须按 viewWidth/innerWidth 换算，
+                // 只乘 devicePixelRatio 会把点派到屏幕外（见 parseCfClickProbe KDoc）
+                val probe = parseCfClickProbe(raw, webView.width, webView.height)
                 val diag = probeDiag(raw)
                 when (probe) {
                     CfClickProbe.NotChallenge ->

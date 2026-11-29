@@ -314,6 +314,12 @@ object CloudflareSilentVerifier {
 
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
+        // 移动视口（2026-11-29 装机日志定案）：不设 useWideViewPort 时 WebView 按
+        // 桌面宽视口排版（实测 innerWidth≈1293 CSS px，而屏宽仅 ~411 CSS px），
+        // 挑战页被整体缩小、控件又小又偏，CSS↔View 坐标换算也失真（点击落到屏幕外）。
+        // 开启后按 width=device-width 排版，与真机浏览器一致。
+        webView.settings.useWideViewPort = true
+        webView.settings.loadWithOverviewMode = true
         // UA 不覆盖：原生 WebView UA 与平台/TLS 指纹一致（同站实测 FA 照样放行）；
         // 通过后再以 navigator.userAgent 为准写回单一来源并持久化
         UserAgent.update(webView.settings.userAgentString)

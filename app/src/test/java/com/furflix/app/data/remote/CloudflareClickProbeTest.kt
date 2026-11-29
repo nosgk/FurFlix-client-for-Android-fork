@@ -72,6 +72,26 @@ class CloudflareClickProbeTest {
     }
 
     @Test
+    fun `viewport scale beats devicePixelRatio when page is laid out wider than the view`() {
+        // 2026-11-29 装机日志的真实数字：page innerWidth=1293 CSS px，而 WebView 视图
+        // 只有 1080×2400 px（桌面宽视口排版再缩小）。此时必须按 viewWidth/innerWidth
+        // 换算；只乘 dpr=2.625 会得到 x=1376/1696 —— 屏幕外，点了等于没点。
+        val probe = parseCfClickProbe(
+            "cfclick:HIT|496,457,300,65|dpr=2.625|vp=1293x915|t=请稍候…;ct=-",
+            viewWidth = 1080,
+            viewHeight = 2400
+        )
+        assertTrue("expected Targets, got $probe", probe is CfClickProbe.Targets)
+        assertEquals(
+            listOf(
+                CfTapPoint(438, 1284, "widget/cb"),
+                CfTapPoint(540, 1284, "widget/center")
+            ),
+            (probe as CfClickProbe.Targets).points
+        )
+    }
+
+    @Test
     fun `classic turnstile taps checkbox hotspot then widget center`() {
         // 300×65 经典控件：复选框热区 = (left+28, top+32.5)，再补中心 (left+150)
         val points = targetsOf("cfclick:HIT|10,20,300,65|dpr=2")

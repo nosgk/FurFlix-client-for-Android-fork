@@ -213,6 +213,10 @@ private fun CloudflareGateWebView(url: String) {
                 webViewRef = this
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                // 移动视口：不设 useWideViewPort 会按桌面宽视口(~1293 CSS px)排版再
+                // 缩小塞进屏幕（2026-11-29 日志），挑战控件被缩得很小、坐标换算失真
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
                 // WebView 自身底色设深色：加载中/重定向间隙露出的是 WebView 底色
                 // 而非默认白——"人工验证一片白屏"的另一半根因
                 setBackgroundColor(android.graphics.Color.parseColor("#121212"))

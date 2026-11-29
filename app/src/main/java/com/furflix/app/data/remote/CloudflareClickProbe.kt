@@ -157,33 +157,53 @@ var ordered=rects.concat(big);
 if(!ordered.length){return 'cfclick:BARE|'+diag();}
 var out=[];
 for(var k=0;k<ordered.length&&k<4;k++){out.push(ordered[k].join(','));}
-return 'cfclick:HIT|'+out.join(';')+'|dpr='+(window.devicePixelRatio||1)+'|'+diag();
+return 'cfclick:HIT|'+out.join(';')+'|dpr='+(window.devicePixelRatio||1)+
+'|vp='+Math.round(window.innerWidth)+'x'+Math.round(window.innerHeight)+'|'+diag();
 }catch(e){return 'cfclick:NONE|err';}
 })();
 """.trimIndent()
 
-/** 解析 [CF_CLICK_PROBE_JS] 的返回值（容忍 evaluateJavascript 的 JSON 引号包裹与诊断尾巴）。 */
-fun parseCfClickProbe(raw: String?): CfClickProbe {
+/**
+ * 解析 [CF_CLICK_PROBE_JS] 的返回值（容忍 evaluateJavascript 的 JSON 引号包裹与诊断尾巴）。
+ *
+ * @param viewWidth  验证 WebView 的视图像素宽（`webView.width`），用于把页内 CSS px
+ *   换算成真实的 View 坐标；0 表示未知，回落到 `devicePixelRatio`。
+ * @param viewHeight 同上（`webView.height`）。
+ *
+ * **为什么不能只乘 devicePixelRatio**（2026-11-29 第二次装机日志定案）：验证 WebView
+ * 默认 `useWideViewPort=false`，挑战页被按 **~1293 CSS px 的桌面宽视口**排版、再整体
+ * 缩小塞进 1080px 宽的视图；此时 `window.devicePixelRatio` 只反映屏幕密度（2.62），
+ * 直接相乘把点击派到 x=1696px——**屏幕外**，一次都没生效。真实比例是
+ * `viewWidth / innerWidth`（1080/1293≈0.84），故页面必须带上 `vp=WxH`。
+ */
+fun parseCfClickProbe(raw: String?, viewWidth: Int = 0, viewHeight: Int = 0): CfClickProbe {
     val text = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
     if (!text.startsWith(PROBE_PREFIX)) return CfClickProbe.NotChallenge
     val body = text.substring(PROBE_PREFIX.length)
     return when {
         body.startsWith("NONE") -> CfClickProbe.NotChallenge
         body.startsWith("BARE") -> CfClickProbe.NoTarget
-        body.startsWith("HIT|") -> parseHit(body) ?: CfClickProbe.NoTarget
+        body.startsWith("HIT|") -> parseHit(body, viewWidth, viewHeight) ?: CfClickProbe.NoTarget
         else -> CfClickProbe.NotChallenge
     }
 }
 
 private class ProbeRect(val left: Int, val top: Int, val width: Int, val height: Int)
 
-private fun parseHit(body: String): CfClickProbe.Targets? {
+private fun parseHit(body: String, viewWidth: Int, viewHeight: Int): CfClickProbe.Targets? {
     val sections = body.split('|')
     val dpr = sections.getOrNull(2)
         ?.removePrefix("dpr=")
         ?.toFloatOrNull()
         ?.coerceIn(MIN_DPR, MAX_DPR)
         ?: 1f
+    // 页面视口（CSS px）→ View 像素：优先真实比例 viewWidth/innerWidth；
+    // 页面没带 vp= 时才回落到 dpr（见 parseCfClickProbe 的 KDoc）
+    val vpText = sections.firstOrNull { it.startsWith("vp=") }?.removePrefix("vp=")
+    val pageWidth = vpText?.substringBefore('x')?.toIntOrNull() ?: 0
+    val pageHeight = vpText?.substringAfter('x', "")?.toIntOrNull() ?: 0
+    val scaleX = if (pageWidth > 0 && viewWidth > 0) viewWidth.toFloat() / pageWidth else dpr
+    val scaleY = if (pageHeight > 0 && viewHeight > 0) viewHeight.toFloat() / pageHeight else dpr
     val rects = sections.getOrNull(1).orEmpty().split(';').mapNotNull(::parseRect)
     if (rects.isEmpty()) return null
     val points = mutableListOf<CfTapPoint>()
@@ -200,16 +220,16 @@ private fun parseHit(body: String): CfClickProbe.Targets? {
             // 先打复选框热区（真人第一下必然落在这里），再补控件中心
             addPoint(
                 CfTapPoint(
-                    xPx = toViewPx(rect.left + TURNSTILE_CHECKBOX_X, dpr),
-                    yPx = toViewPx(rect.top + rect.height / 2f, dpr),
+                    xPx = toViewPx(rect.left + TURNSTILE_CHECKBOX_X, scaleX),
+                    yPx = toViewPx(rect.top + rect.height / 2f, scaleY),
                     label = "$label/cb"
                 )
             )
         }
         addPoint(
             CfTapPoint(
-                xPx = toViewPx(rect.left + rect.width / 2f, dpr),
-                yPx = toViewPx(rect.top + rect.height / 2f, dpr),
+                xPx = toViewPx(rect.left + rect.width / 2f, scaleX),
+                yPx = toViewPx(rect.top + rect.height / 2f, scaleY),
                 label = "$label/center"
             )
         )
@@ -232,5 +252,6 @@ private fun parseRect(part: String): ProbeRect? {
 private fun isClassicTurnstile(rect: ProbeRect): Boolean =
     rect.width in 200..420 && rect.height in 40..110
 
-private fun toViewPx(cssPx: Float, dpr: Float): Int =
-    (cssPx * dpr).roundToInt().coerceAtLeast(0)
+/** 页内 CSS px → View 像素（[scale] 来自 viewWidth/innerWidth，见 parseCfClickProbe）。 */
+private fun toViewPx(cssPx: Float, scale: Float): Int =
+    (cssPx * scale).roundToInt().coerceAtLeast(0)
