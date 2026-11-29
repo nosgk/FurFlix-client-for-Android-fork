@@ -632,7 +632,15 @@ class GalleryPaginationController(
     companion object {
         private const val PRELOAD_PAGE_THROTTLE_MS = 400L
         private const val CURSOR_STEP_THROTTLE_MS = 180L
-        private const val PAGE_FETCH_TIMEOUT_MS = 18_000L
+
+        /**
+         * 单页抓取上限。**30s**（原 18s，2026-11-29 装机日志定案）：CF 拦截时抓取
+         * 协程要等 `CloudflareGate` 完成验证才重试——静默相位 ~5s + 可见对话框
+         * ~10~12s，加 403 与重试本身约 20s。原 18s 会在验证即将通过时先超时，
+         * 于是"盾过了、页面却报超时"，看起来像 CF 永远过不去：验证是服务端
+         * 反自动化流程、不是页面加载慢，必须留出预算。
+         */
+        private const val PAGE_FETCH_TIMEOUT_MS = 30_000L
 
         fun browseContextKey(filters: SearchFilters, nsfw: Boolean): String {
             val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }

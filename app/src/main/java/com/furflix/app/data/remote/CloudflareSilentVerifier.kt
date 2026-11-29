@@ -33,7 +33,7 @@ import com.furflix.app.data.log.AppLog
  * **2026-11-29 装机日志的修正**：FA 的 managed 挑战在**隐藏** WebView 里会卡在
  * CF 第二阶段页（标题「请稍候…」，无 `_cf_chl_opt`）超过 21s 不动；同一页面在
  * **可见且获焦**的验证对话框里 7~10s 就自动通过（全程没点到任何控件）。据此：
- *  - 静默窗口 26s → [TIMEOUT_MS]（8s），尽快升级到能真正通过的对话框；
+ *  - 静默窗口 26s → [TIMEOUT_MS]（6s），尽快升级到能真正通过的对话框；
  *  - 删掉中途 reload（日志显示 13s reload 后仍停在「请稍候…」，只耽误时间）；
  *  - 输入法空闲时让验页 `requestFocus()`，会话结束 `teardown` 归还焦点——
  *    诊断尾巴的 `vs`/`hf` 会记录这条路径是否有效。
@@ -62,12 +62,13 @@ import com.furflix.app.data.log.AppLog
 object CloudflareSilentVerifier {
 
     /**
-     * 静默尝试总超时。**8s**（原 26s，2026-11-29 装机日志定案）：隐藏 WebView 里
+     * 静默尝试总超时。**6s**（原 26s，2026-11-29 装机日志定案）：隐藏 WebView 里
      * CF 的 managed 挑战第二阶段（「请稍候…」页）会长期停滞（21s 不动），而同样的
      * 页在可见对话框里 7~12s 就自动通过——静默相位不再长等，尽早升级到能真正
      * 通过的可见对话框（用户看到的是"验证窗口一闪而过"而不是干等 38s）。
+     * 整轮（403 + 6s 静默 + 对话框）约 18s，落在 30s 的页面抓取预算内。
      */
-    private const val TIMEOUT_MS = 8_000L
+    private const val TIMEOUT_MS = 6_000L
 
     /** 首次轮询延迟（给 loadUrl 留出提交导航的时间） */
     private const val FIRST_POLL_DELAY_MS = 1_000L
@@ -79,14 +80,14 @@ object CloudflareSilentVerifier {
     private const val MIN_OK_GAP_MS = 400L
 
     private const val INTERACTIVE_PROBE_EARLY_MS = 3_500L
-    private const val INTERACTIVE_PROBE_LATE_MS = 6_000L
+    private const val INTERACTIVE_PROBE_LATE_MS = 4_500L
 
     /**
      * interactive 被探测到后给自动点击的宽限窗口，仍不过才升级人工对话框。
-     * 3s（早先 6s）是配合 [TIMEOUT_MS]=8s 收短：宽限必须落在总超时之前，
+     * 2s（早先 6s）是配合 [TIMEOUT_MS]=6s 收短：宽限必须落在总超时之前，
      * 否则这条快速失败路径永远轮不到。
      */
-    private const val INTERACTIVE_PROMOTE_GRACE_MS = 3_000L
+    private const val INTERACTIVE_PROMOTE_GRACE_MS = 2_000L
 
     /** 首次自动点击时刻（给挑战页与控件渲染留出时间） */
     private const val CLICK_FIRST_AT_MS = 2_000L
