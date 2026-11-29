@@ -29,9 +29,45 @@ class CloudflareClickProbeTest {
     }
 
     @Test
-    fun `challenge without widget maps to no target or keyboard only`() {
+    fun `challenge without widget maps to no target`() {
         assertEquals(CfClickProbe.NoTarget, parseCfClickProbe("cfclick:BARE"))
-        assertEquals(CfClickProbe.KeyboardOnly, parseCfClickProbe("\"cfclick:KB\""))
+        // 旧协议里的 KB 已并入「中心兜底点击」；陌生协议一律按非挑战处理（不点）
+        assertEquals(CfClickProbe.NotChallenge, parseCfClickProbe("\"cfclick:KB\""))
+    }
+
+    @Test
+    fun `diagnostic tails are tolerated on every kind`() {
+        // 2026-11-29 起探测返回带诊断尾巴（title/cType/stage/turnstile/iframe/readyState），
+        // 解析只看前缀，尾巴只进日志
+        assertEquals(
+            CfClickProbe.NotChallenge,
+            parseCfClickProbe("cfclick:NONE|t=Fur Affinity;ct=-;st=0;tw=0;ifr=0;rs=complete")
+        )
+        assertEquals(
+            CfClickProbe.NoTarget,
+            parseCfClickProbe("cfclick:BARE|t=Just a moment...;ct=managed;st=1;tw=0;ifr=0;rs=complete")
+        )
+        assertEquals(
+            CfClickProbe.NoTarget,
+            parseCfClickProbe("cfclick:BARE|t=Just a moment...;ct=interactive;st=1;tw=0;ifr=0;rs=complete")
+        )
+        assertEquals(
+            listOf(CfTapPoint(76, 105, "widget/cb"), CfTapPoint(320, 105, "widget/center")),
+            targetsOf("cfclick:HIT|10,20,300,65|dpr=2|t=Just a moment;ct=managed;st=1;tw=1;ifr=1;rs=complete")
+        )
+    }
+
+    @Test
+    fun `interactive without measurable widget falls back to viewport center`() {
+        // 挑战脚本把控件画在视口中央但量不到矩形时，探测层合成一个 300×65 的中央矩形，
+        // 走同一套「复选框热区 + 中心」点击（400×800 视口 → left=50, top=368）
+        assertEquals(
+            listOf(
+                CfTapPoint(78, 401, "widget/cb"),
+                CfTapPoint(200, 401, "widget/center")
+            ),
+            targetsOf("cfclick:HIT|50,368,300,65|dpr=1|t=Just a moment;ct=interactive")
+        )
     }
 
     @Test
@@ -122,6 +158,12 @@ class CloudflareClickProbeTest {
         assertTrue(CF_CLICK_PROBE_JS.contains("\\u6b63\\u5728\\u8fdb\\u884c\\u5b89\\u5168\\u9a8c\\u8bc1"))
         // 非挑战页必须返回 NONE（探测层就拦住误点）
         assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:NONE"))
-        assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:KB"))
+        assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:BARE"))
+        // 诊断尾巴：title/cType/stage/turnstile/iframe/readyState 随每次都带回
+        assertTrue(CF_CLICK_PROBE_JS.contains("function diag()"))
+        assertTrue(CF_CLICK_PROBE_JS.contains("';st='"))
+        assertTrue(CF_CLICK_PROBE_JS.contains("';tw='"))
+        // interactive 无控件时合成视口中央矩形（兜底点击）
+        assertTrue(CF_CLICK_PROBE_JS.contains("window.innerWidth/2-150"))
     }
 }

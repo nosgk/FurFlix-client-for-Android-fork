@@ -39,6 +39,15 @@ object CloudflareClicker {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
+     * 是否有一次**合成**触摸手势正在派发（DOWN 已发、UP 未发）。
+     * 对话框用它区分"用户自己在点"与"我们替用户点"：用户一旦真的动手，
+     * 自动点击立即让位（见 [com.furflix.app.ui.components.CloudflareGateDialog]）。
+     */
+    @Volatile
+    var syntheticGestureActive: Boolean = false
+        private set
+
+    /**
      * 探测并点击一轮。
      *
      * @param reason 日志标记（静默节拍/对话框/页面加载完成等）
@@ -55,28 +64,51 @@ object CloudflareClicker {
         runCatching {
             webView.evaluateJavascript(CF_CLICK_PROBE_JS) { raw ->
                 val probe = parseCfClickProbe(raw)
+                val diag = probeDiag(raw)
                 when (probe) {
                     CfClickProbe.NotChallenge ->
-                        AppLog.debug(TAG, "no tap ($reason): not a CF challenge page")
+                        AppLog.debug(TAG, "no tap ($reason): $diag")
                     CfClickProbe.NoTarget ->
-                        AppLog.debug(TAG, "no tap ($reason): no measurable widget")
-                    CfClickProbe.KeyboardOnly -> {
-                        AppLog.info(TAG, "keyboard fallback ($reason): interactive without measurable widget")
-                        dispatchKeyboardFallback(webView)
-                    }
+                        // managed 挑战没有可点控件是常态；打出页面实况便于对账
+                        // "为什么没点"（title/cType/stage/turnstile/iframe/readyState）
+                        AppLog.info(TAG, "challenge w/o widget ($reason): $diag")
                     is CfClickProbe.Targets -> {
                         AppLog.info(
                             TAG,
                             "tap x${probe.points.size} ($reason): " +
-                                probe.points.joinToString { "${it.label}(${it.xPx},${it.yPx})" }
+                                probe.points.joinToString { "${it.label}(${it.xPx},${it.yPx})" } +
+                                " | $diag"
                         )
                         dispatchTaps(webView, probe.points)
+                        if (needsKeyboardFallback(diag)) {
+                            AppLog.info(TAG, "keyboard fallback after taps ($reason)")
+                            mainHandler.postDelayed(
+                                { dispatchKeyboardFallback(webView) },
+                                TAP_UP_DELAY_MS
+                            )
+                        }
                     }
                 }
             }
         }.onFailure {
             AppLog.warning(TAG, "probe failed ($reason): ${it.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * 量不到真实控件（`tw=0;ifr=0`）的 interactive 挑战：除了中心兜底点击，再补一次
+     * 键盘 Tab/Space（gamemale 同款）——部分版本把控件画在 closed shadow root 里，
+     * 触摸命中测试够不到，但 Tab 仍可能把焦点送进 iframe。
+     */
+    private fun needsKeyboardFallback(diag: String): Boolean =
+        diag.contains("ct=interactive") && diag.contains("tw=0") && diag.contains("ifr=0")
+
+    /** 截取探测返回里的诊断尾巴（`t=…;ct=…;st=…;tw=…;ifr=…;rs=…`），供日志定位页面实况。 */
+    private fun probeDiag(raw: String?): String {
+        val text = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+        if (text.isEmpty()) return "<empty>"
+        val tail = text.substringAfterLast('|')
+        return (if (tail == text) text else tail).take(160)
     }
 
     /** 按序派发全部点击点：每点一个完整 DOWN→MOVE→UP 手势。 */
@@ -99,6 +131,7 @@ object CloudflareClicker {
      */
     private fun dispatchTap(webView: WebView, x: Float, y: Float) {
         val downAt = SystemClock.uptimeMillis()
+        syntheticGestureActive = true
         sendMotion(webView, downAt, downAt, MotionEvent.ACTION_DOWN, x, y)
         mainHandler.postDelayed({
             sendMotion(
@@ -111,6 +144,7 @@ object CloudflareClicker {
                 webView, downAt, SystemClock.uptimeMillis(),
                 MotionEvent.ACTION_UP, x + 2f, y + 1f
             )
+            syntheticGestureActive = false
         }, TAP_UP_DELAY_MS)
     }
 
@@ -132,9 +166,9 @@ object CloudflareClicker {
 
     /**
      * 键盘兜底（gamemale 的 `page.keyboard.press('Tab'); press('Space')`）：
-     * interactive 挑战但控件在 shadow DOM 里量不出矩形时，Tab 把焦点移进
-     * Turnstile iframe、Space 勾选复选框。仅在探测明确报告 `cfclick:KB` 时调用，
-     * 不会在 managed/正常页面上乱按键盘。
+     * interactive 挑战但控件在 shadow DOM 里量不出矩形时（诊断尾巴
+     * `ct=interactive;tw=0;ifr=0`），中心兜底点击之后再补一次——Tab 把焦点移进
+     * Turnstile iframe、Space 勾选复选框。managed/正常页面绝不调用。
      */
     private fun dispatchKeyboardFallback(webView: WebView) {
         runCatching {

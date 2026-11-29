@@ -32,9 +32,6 @@ sealed class CfClickProbe {
     /** 挑战页但没有可测量的控件（managed 自动阶段）：不点击，静默等待。 */
     data object NoTarget : CfClickProbe()
 
-    /** interactive 挑战但控件量不出矩形：退回键盘 Tab/Space。 */
-    data object KeyboardOnly : CfClickProbe()
-
     /** 可点击目标：视图像素坐标，按派发顺序排列。 */
     data class Targets(val points: List<CfTapPoint>) : CfClickProbe()
 }
@@ -58,11 +55,19 @@ private const val MAX_DPR = 6f
 private const val DEDUPE_DISTANCE_PX = 24
 
 /**
- * 挑战页控件探测 JS。返回值协议：
- *  - `cfclick:NONE`  非挑战页；
- *  - `cfclick:BARE`  挑战页但无可测量控件（managed）；
- *  - `cfclick:KB`    挑战页 + interactive 但无可测量控件（键盘兜底）；
- *  - `cfclick:HIT|left,top,w,h;left,top,w,h|dpr=2.75` 可点击矩形。
+ * 挑战页控件探测 JS。返回值协议（`|diag` 段为诊断尾巴，仅供日志）：
+ *  - `cfclick:NONE|t=…;ct=…`  非挑战页；
+ *  - `cfclick:BARE|t=…;ct=…`  挑战页但无可测量控件（managed 自动阶段）；
+ *  - `cfclick:HIT|left,top,w,h;…|dpr=2.75|t=…` 可点击矩形。
+ *
+ * 诊断尾巴的来历：2026-11-29 线上实测 FA 返回 `cType:managed` 的挑战页**初始 HTML
+ * 里没有任何控件**（`#turnstile`/iframe 都由挑战脚本稍后注入），人工对话框只在
+ * 1.8s/4.6s 点两次会整轮错过——修成持续补点后，还需要日志能回答"当时页面长什么
+ * 样"，故把 title/cType/stage/turnstile/iframe/readyState 一并带回。
+ *
+ * interactive 挑战若量不出控件矩形（shadow DOM 等），合成一个视口中央的 300×65
+ * 矩形走同一套点击（CF 的复选框就在中央卡片里）；点击器再据诊断尾巴
+ * `ct=interactive;tw=0;ifr=0` 补一次键盘 Tab/Space。
  *
  * 用 raw string 书写：JS 里的 `\u8bf7` 等转义必须原样落到页面里由 JS 解析。
  */
@@ -72,7 +77,8 @@ try{
 var title=(document.title||'').toLowerCase();
 var opt=window._cf_chl_opt;
 var inter=!!(opt&&String(opt.cType||'').toLowerCase()==='interactive');
-var challenged=!!opt||!!document.getElementById('challenge-stage')||
+var stage=document.getElementById('challenge-stage');
+var challenged=!!opt||!!stage||
 !!document.getElementById('cf-challenge-running')||
 title.indexOf('just a moment')>=0||title.indexOf('checking')>=0||
 title.indexOf('attention required')>=0||title.indexOf('security check')>=0||
@@ -80,7 +86,13 @@ title.indexOf('please wait')>=0||title.indexOf('un instant')>=0||
 title.indexOf('einen moment')>=0||title.indexOf('ddos-guard')>=0||
 title.indexOf('\u8bf7\u7a0d\u5019')>=0||
 title.indexOf('\u6b63\u5728\u8fdb\u884c\u5b89\u5168\u9a8c\u8bc1')>=0;
-if(!challenged){return 'cfclick:NONE';}
+function diag(){
+var t=(document.title||'').split('|').join(' ').split(';').join(' ').split('"').join('').slice(0,48);
+return 't='+t+';ct='+(opt?String(opt.cType||''):'-')+';st='+(stage?1:0)+
+';tw='+(document.getElementById('turnstile')?1:0)+
+';ifr='+document.querySelectorAll('iframe').length+';rs='+document.readyState;
+}
+if(!challenged){return 'cfclick:NONE|'+diag();}
 var rects=[];
 function add(el){
 if(!el){return;}
@@ -101,24 +113,26 @@ add(document.getElementById('turnstile'));
 var frames=document.querySelectorAll("iframe[src*='challenges.cloudflare.com'],"+
 "iframe[src*='turnstile'],iframe[title*='Cloudflare'],iframe[title*='Turnstile']");
 for(var j=0;j<frames.length&&j<3;j++){add(frames[j]);}
-if(!rects.length&&inter){add(document.getElementById('challenge-stage'));}
-if(!rects.length){return inter?'cfclick:KB':'cfclick:BARE';}
+if(!rects.length&&inter){add(stage);}
+if(!rects.length&&inter){
+rects.push([Math.round(window.innerWidth/2-150),Math.round(window.innerHeight/2-32),300,65]);
+}
+if(!rects.length){return 'cfclick:BARE|'+diag();}
 var out=[];
 for(var k=0;k<rects.length&&k<4;k++){out.push(rects[k].join(','));}
-return 'cfclick:HIT|'+out.join(';')+'|dpr='+(window.devicePixelRatio||1);
-}catch(e){return 'cfclick:NONE';}
+return 'cfclick:HIT|'+out.join(';')+'|dpr='+(window.devicePixelRatio||1)+'|'+diag();
+}catch(e){return 'cfclick:NONE|err';}
 })();
 """.trimIndent()
 
-/** 解析 [CF_CLICK_PROBE_JS] 的返回值（容忍 evaluateJavascript 的 JSON 引号包裹）。 */
+/** 解析 [CF_CLICK_PROBE_JS] 的返回值（容忍 evaluateJavascript 的 JSON 引号包裹与诊断尾巴）。 */
 fun parseCfClickProbe(raw: String?): CfClickProbe {
     val text = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
     if (!text.startsWith(PROBE_PREFIX)) return CfClickProbe.NotChallenge
     val body = text.substring(PROBE_PREFIX.length)
     return when {
-        body == "NONE" -> CfClickProbe.NotChallenge
-        body == "BARE" -> CfClickProbe.NoTarget
-        body == "KB" -> CfClickProbe.KeyboardOnly
+        body.startsWith("NONE") -> CfClickProbe.NotChallenge
+        body.startsWith("BARE") -> CfClickProbe.NoTarget
         body.startsWith("HIT|") -> parseHit(body) ?: CfClickProbe.NoTarget
         else -> CfClickProbe.NotChallenge
     }

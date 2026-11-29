@@ -140,6 +140,8 @@ fun CloudflareGateDialog(
 private fun CloudflareGateWebView(url: String) {
     // 通过回执只发一次：挑战页的 meta-refresh 链与主动轮询都会命中
     val passed = remember(url) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    // 用户是否已亲手触碰验证页：真碰了就停止自动点击，不跟用户抢手势
+    val userTouched = remember(url) { java.util.concurrent.atomic.AtomicBoolean(false) }
     var webViewRef by remember(url) { mutableStateOf<WebView?>(null) }
 
     fun completePass(view: WebView) {
@@ -178,17 +180,18 @@ private fun CloudflareGateWebView(url: String) {
         }
     }
 
-    // 自动点击：人工兜底也不让用户白点——打开后先替用户点两轮复选框
-    // （静默相位已点过但可能点空，这里换新 WebView 重新探测）。只点两轮，
-    // 之后把控制权交给用户，不与用户自己的触摸抢手势。
+    // 自动点击：人工兜底也不让用户白点。挑战控件是挑战脚本**稍后注入**的
+    // （2026-11-29 实测：初始 HTML 里没有 #turnstile/iframe），早先只点 1.8s/4.6s
+    // 两轮会整轮错过——改成持续补点：首轮 1.8s，之后每 3s 一轮，最多
+    // [DIALOG_AUTO_CLICK_MAX_ROUNDS] 轮；用户亲手碰了页面或已通过即停手。
     LaunchedEffect(url, webViewRef) {
         val view = webViewRef ?: return@LaunchedEffect
-        var waited = 0L
-        for (atMs in AUTO_CLICK_AT_MS) {
-            delay(atMs - waited)
-            waited = atMs
-            if (passed.get()) break
-            com.furflix.app.data.remote.CloudflareClicker.attempt(view, "dialog")
+        delay(DIALOG_AUTO_CLICK_FIRST_MS)
+        var rounds = 0
+        while (!passed.get() && !userTouched.get() && rounds < DIALOG_AUTO_CLICK_MAX_ROUNDS) {
+            rounds++
+            com.furflix.app.data.remote.CloudflareClicker.attempt(view, "dialog#$rounds")
+            delay(DIALOG_AUTO_CLICK_REPEAT_MS)
         }
     }
 
@@ -251,6 +254,16 @@ private fun CloudflareGateWebView(url: String) {
                     }
                 }
                 webChromeClient = WebChromeClient()
+                // 用户亲手触摸即视为接管：合成手势（CloudflareClicker）期间不记，
+                // 其余 DOWN 都算用户自己在操作，自动点击随即让位
+                setOnTouchListener { _, event ->
+                    if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN &&
+                        !com.furflix.app.data.remote.CloudflareClicker.syntheticGestureActive
+                    ) {
+                        userTouched.set(true)
+                    }
+                    false
+                }
                 // loadUrl 延迟到首帧后（update 块）：Dialog surface 完成首次布局前
                 // 发起挑战加载，重定向链会被挂起——白屏转圈的另一半时序根因
             }
@@ -266,5 +279,11 @@ private fun CloudflareGateWebView(url: String) {
 
 private const val LOADED_TAG = "cf_gate_loaded"
 
-/** 对话框内自动点击时刻（相对 WebView 创建，ms）：首帧渲染 + 一次补点后交给用户 */
-private val AUTO_CLICK_AT_MS = longArrayOf(1_800L, 4_600L)
+/** 对话框内自动点击：首轮延迟（等挑战骨架渲染） */
+private const val DIALOG_AUTO_CLICK_FIRST_MS = 1_800L
+
+/** 对话框内自动点击：补点间隔（挑战控件由脚本稍后注入，需持续探测） */
+private const val DIALOG_AUTO_CLICK_REPEAT_MS = 3_000L
+
+/** 对话框内自动点击：最多补点轮数（约半分钟，之后完全交给用户） */
+private const val DIALOG_AUTO_CLICK_MAX_ROUNDS = 10
