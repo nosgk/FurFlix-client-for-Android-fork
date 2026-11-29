@@ -62,7 +62,7 @@ class DynamicThumbnail(private val thumbnailUrl: String) {
             } ?: return ordered.toList()
 
             for (tier in FALLBACK_TIERS) {
-                val candidate = SIZE_REGEX.replaceFirst(baseForRewrite) { m ->
+                val candidate = SIZE_REGEX.replace(baseForRewrite) { m ->
                     "${m.groupValues[1]}$tier${m.groupValues[3]}"
                 }
                 ordered.add(candidate)

@@ -69,6 +69,7 @@ object LogHttpSummary {
         var cur: Throwable? = t
         repeat(6) {
             val c = cur ?: return@repeat
+            val className = c.javaClass.name
             if (c is HttpException) {
                 val code = c.response.code
                 return FailureDiagnosis(

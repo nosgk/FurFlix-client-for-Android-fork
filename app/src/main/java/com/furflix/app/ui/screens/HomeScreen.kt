@@ -94,6 +94,7 @@ import com.furflix.app.ui.components.EmptyState
 import com.furflix.app.ui.components.ImageLoaderFactory
 import com.furflix.app.ui.components.LocalEstimatedCardWidthPx
 import com.furflix.app.ui.components.LocalThumbnailQuality
+import com.furflix.app.ui.components.applyFidelity
 import com.furflix.app.ui.components.GlassmorphicBottomBar
 import com.furflix.app.ui.components.rememberBarsVisibility
 import com.furflix.app.ui.components.rememberEstimatedCardWidthPx
