@@ -63,12 +63,18 @@ private const val DEDUPE_DISTANCE_PX = 24
  * 诊断尾巴的来历：2026-11-29 线上实测 FA 返回 `cType:managed` 的挑战页**初始 HTML
  * 里没有任何控件**（`#turnstile`/iframe 都由挑战脚本稍后注入），人工对话框只在
  * 1.8s/4.6s 点两次会整轮错过——修成持续补点后，还需要日志能回答"当时页面长什么
- * 样"，故把 title/cType/stage/turnstile/iframe/readyState/visibilityState/hasFocus
- * 一并带回（`vs`/`hf` 用来判定隐藏 WebView 是否因不可见/无焦点而卡在 CF 第二阶段）。
+ * 样"，故把 title/cType/stage/turnstile/iframe/shadow/readyState/visibility/focus
+ * 一并带回（`vs`/`hf` 用来判定隐藏 WebView 是否因不可见/无焦点而卡住）。
  *
- * interactive 挑战若量不出控件矩形（shadow DOM 等），合成一个视口中央的 300×65
- * 矩形走同一套点击（CF 的复选框就在中央卡片里）；点击器再据诊断尾巴
- * `ct=interactive;tw=0;ifr=0` 补一次键盘 Tab/Space。
+ * 定位策略（2026-11-29 第二次修正：用户明确要"自动点掉请验证您是真人"）：
+ *  1. 浅层 DOM：`#turnstile` 与挑战 iframe（原本的做法）；
+ *  2. **穿透 open shadow root**：CF 第二阶段页（标题「请稍候…」）的控件常常画在
+ *     `#challenge-stage` 的 shadow root 里——浅层 `getElementById/querySelectorAll`
+ *     完全看不到（装机日志：`st=0;tw=0;ifr=0`，但屏幕上确实有验证按钮）。逐层
+ *     走 `el.shadowRoot`，把 shadow 里的 iframe/控件宿主也量出矩形；
+ *  3. **任意挑战页都做视口中央兜底**：仍量不出（closed shadow root）就合成一个
+ *     视口中央 300×65 矩形——CF 的「请验证您是真人」卡片就在中央，命中测试能
+ *     穿进 iframe/shadow。managed 页中央即使只是留白，点一下也无副作用。
  *
  * 用 raw string 书写：JS 里的 `\u8bf7` 等转义必须原样落到页面里由 JS 解析。
  */
@@ -77,7 +83,6 @@ internal val CF_CLICK_PROBE_JS: String = """
 try{
 var title=(document.title||'').toLowerCase();
 var opt=window._cf_chl_opt;
-var inter=!!(opt&&String(opt.cType||'').toLowerCase()==='interactive');
 var stage=document.getElementById('challenge-stage');
 var challenged=!!opt||!!stage||
 !!document.getElementById('cf-challenge-running')||
@@ -87,11 +92,13 @@ title.indexOf('please wait')>=0||title.indexOf('un instant')>=0||
 title.indexOf('einen moment')>=0||title.indexOf('ddos-guard')>=0||
 title.indexOf('\u8bf7\u7a0d\u5019')>=0||
 title.indexOf('\u6b63\u5728\u8fdb\u884c\u5b89\u5168\u9a8c\u8bc1')>=0;
+var sdCount=0;
 function diag(){
 var t=(document.title||'').split('|').join(' ').split(';').join(' ').split('"').join('').slice(0,48);
 return 't='+t+';ct='+(opt?String(opt.cType||''):'-')+';st='+(stage?1:0)+
 ';tw='+(document.getElementById('turnstile')?1:0)+
-';ifr='+document.querySelectorAll('iframe').length+';rs='+document.readyState+
+';ifr='+document.querySelectorAll('iframe').length+';sd='+sdCount+
+';rs='+document.readyState+
 ';vs='+(document.visibilityState||'-')+
 ';hf='+(document.hasFocus&&document.hasFocus()?1:0);
 }
@@ -112,12 +119,31 @@ if(Math.abs(p[0]-r.left)<4&&Math.abs(p[1]-r.top)<4&&Math.abs(p[2]-r.width)<4){re
 }
 rects.push([Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]);
 }
-add(document.getElementById('turnstile'));
-var frames=document.querySelectorAll("iframe[src*='challenges.cloudflare.com'],"+
+function interesting(el){
+if(!el){return false;}
+if(el.id==='turnstile'||el.id==='challenge-stage'||el.id==='cf-stage'||el.id==='challenge-form'){return true;}
+if(el.tagName!=='IFRAME'){return false;}
+var s=(el.src||'')+' '+(el.title||'');
+return s.indexOf('challenge')>=0||s.indexOf('turnstile')>=0||s.indexOf('Cloudflare')>=0;
+}
+function addLightFrames(){
+var fs=document.querySelectorAll("iframe[src*='challenges.cloudflare.com'],"+
 "iframe[src*='turnstile'],iframe[title*='Cloudflare'],iframe[title*='Turnstile']");
-for(var j=0;j<frames.length&&j<3;j++){add(frames[j]);}
-if(!rects.length&&inter){add(stage);}
-if(!rects.length&&inter){
+for(var j=0;j<fs.length&&j<3;j++){add(fs[j]);}
+}
+function walk(root,depth){
+if(!root||depth>4){return;}
+var nodes=root.querySelectorAll('*');
+for(var i=0;i<nodes.length&&i<800;i++){
+var el=nodes[i];
+if(interesting(el)){add(el);}
+if(el.shadowRoot){sdCount++;walk(el.shadowRoot,depth+1);}
+}
+}
+add(document.getElementById('turnstile'));
+addLightFrames();
+walk(document,0);
+if(!rects.length&&window.innerWidth>20&&window.innerHeight>20){
 rects.push([Math.round(window.innerWidth/2-150),Math.round(window.innerHeight/2-32),300,65]);
 }
 if(!rects.length){return 'cfclick:BARE|'+diag();}

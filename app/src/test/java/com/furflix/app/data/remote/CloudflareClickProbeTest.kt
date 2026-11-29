@@ -58,15 +58,16 @@ class CloudflareClickProbeTest {
     }
 
     @Test
-    fun `interactive without measurable widget falls back to viewport center`() {
-        // 挑战脚本把控件画在视口中央但量不到矩形时，探测层合成一个 300×65 的中央矩形，
-        // 走同一套「复选框热区 + 中心」点击（400×800 视口 → left=50, top=368）
+    fun `challenge without measurable widget falls back to viewport center`() {
+        // CF 第二阶段页（「请稍候…」）的验证按钮常画在 shadow DOM 里，浅层 DOM 量不到；
+        // 此时合成一个视口中央 300×65 矩形，走同一套「复选框热区 + 中心」点击
+        //（400×800 视口 → left=50, top=368）。managed 页中央是留白，点一下无副作用。
         assertEquals(
             listOf(
                 CfTapPoint(78, 401, "widget/cb"),
                 CfTapPoint(200, 401, "widget/center")
             ),
-            targetsOf("cfclick:HIT|50,368,300,65|dpr=1|t=Just a moment;ct=interactive")
+            targetsOf("cfclick:HIT|50,368,300,65|dpr=1|t=请稍候…;ct=;st=0;tw=0;ifr=0;sd=1;rs=complete")
         )
     }
 
@@ -159,14 +160,17 @@ class CloudflareClickProbeTest {
         // 非挑战页必须返回 NONE（探测层就拦住误点）
         assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:NONE"))
         assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:BARE"))
-        // 诊断尾巴：title/cType/stage/turnstile/iframe/readyState/visibility/focus 随每次都带回
+        // 诊断尾巴：title/cType/stage/turnstile/iframe/shadow/readyState/visibility/focus
         assertTrue(CF_CLICK_PROBE_JS.contains("function diag()"))
         assertTrue(CF_CLICK_PROBE_JS.contains("';st='"))
         assertTrue(CF_CLICK_PROBE_JS.contains("';tw='"))
-        // 可见性/焦点（判定隐藏 WebView 是否卡在 CF 第二阶段页）
+        assertTrue(CF_CLICK_PROBE_JS.contains("';sd='"))
+        // 可见性/焦点（判定隐藏 WebView 是否卡住）
         assertTrue(CF_CLICK_PROBE_JS.contains("';vs='"))
         assertTrue(CF_CLICK_PROBE_JS.contains("';hf='"))
-        // interactive 无控件时合成视口中央矩形（兜底点击）
+        // 穿透 open shadow root：CF 的验证按钮常在 #challenge-stage 的 shadow 里
+        assertTrue(CF_CLICK_PROBE_JS.contains("el.shadowRoot"))
+        // 任意挑战页量不到控件时都合成视口中央矩形（自动点"请验证您是真人"）
         assertTrue(CF_CLICK_PROBE_JS.contains("window.innerWidth/2-150"))
     }
 }

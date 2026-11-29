@@ -280,10 +280,10 @@ private fun CloudflareGateWebView(url: String) {
 private const val LOADED_TAG = "cf_gate_loaded"
 
 /** 对话框内自动点击：首轮延迟（等挑战骨架渲染） */
-private const val DIALOG_AUTO_CLICK_FIRST_MS = 1_800L
+private const val DIALOG_AUTO_CLICK_FIRST_MS = 1_200L
 
 /** 对话框内自动点击：补点间隔（挑战控件由脚本稍后注入，需持续探测） */
-private const val DIALOG_AUTO_CLICK_REPEAT_MS = 3_000L
+private const val DIALOG_AUTO_CLICK_REPEAT_MS = 2_500L
 
 /** 对话框内自动点击：最多补点轮数（约半分钟，之后完全交给用户） */
 private const val DIALOG_AUTO_CLICK_MAX_ROUNDS = 10
