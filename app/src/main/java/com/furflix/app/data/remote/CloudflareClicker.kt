@@ -1,0 +1,149 @@
+package com.furflix.app.data.remote
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.webkit.WebView
+import com.furflix.app.data.log.AppLog
+
+/**
+ * CF 挑战页自动点击（Android 侧动作层，借鉴 gamemale `_try_click_turnstile`）。
+ *
+ * Turnstile 复选框在跨域 iframe 内，页面 JS 点不到；但把 [MotionEvent] 直接交给
+ * [WebView.dispatchTouchEvent] 后，事件走浏览器自己的输入管线与命中测试——
+ * 和真人触摸一样穿透到 iframe 内部（等价于 Playwright 的 `mouse.click`），
+ * 事件在页面内 `isTrusted=true`。
+ *
+ * 流程：探测（[CF_CLICK_PROBE_JS]，纯解析见 [parseCfClickProbe]）→ 按序派发
+ * DOWN/MOVE/UP 触摸序列 → 各点之间留 [TAP_GAP_MS] 间隔。探测到非挑战页或
+ * 无可测量控件时**一个事件都不派发**，因此可以在静默窗口内周期调用。
+ *
+ * 线程纪律：所有方法可任意线程调用，内部统一切主线程（WebView 只能在主线程用）。
+ */
+object CloudflareClicker {
+
+    private const val TAG = "CFClick"
+
+    /** 单点触摸内 MOVE 相对 DOWN 的延迟 */
+    private const val TAP_MOVE_DELAY_MS = 50L
+
+    /** 单点触摸内 UP 相对 DOWN 的延迟 */
+    private const val TAP_UP_DELAY_MS = 120L
+
+    /** 相邻两个点击点之间的间隔（给浏览器处理上一次点击留时间） */
+    private const val TAP_GAP_MS = 380L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 探测并点击一轮。
+     *
+     * @param reason 日志标记（静默节拍/对话框/页面加载完成等）
+     */
+    fun attempt(webView: WebView, reason: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { attempt(webView, reason) }
+            return
+        }
+        if (!webView.isAttachedToWindow) {
+            AppLog.debug(TAG, "skip ($reason): WebView detached")
+            return
+        }
+        runCatching {
+            webView.evaluateJavascript(CF_CLICK_PROBE_JS) { raw ->
+                val probe = parseCfClickProbe(raw)
+                when (probe) {
+                    CfClickProbe.NotChallenge ->
+                        AppLog.debug(TAG, "no tap ($reason): not a CF challenge page")
+                    CfClickProbe.NoTarget ->
+                        AppLog.debug(TAG, "no tap ($reason): no measurable widget")
+                    CfClickProbe.KeyboardOnly -> {
+                        AppLog.info(TAG, "keyboard fallback ($reason): interactive without measurable widget")
+                        dispatchKeyboardFallback(webView)
+                    }
+                    is CfClickProbe.Targets -> {
+                        AppLog.info(
+                            TAG,
+                            "tap x${probe.points.size} ($reason): " +
+                                probe.points.joinToString { "${it.label}(${it.xPx},${it.yPx})" }
+                        )
+                        dispatchTaps(webView, probe.points)
+                    }
+                }
+            }
+        }.onFailure {
+            AppLog.warning(TAG, "probe failed ($reason): ${it.javaClass.simpleName}")
+        }
+    }
+
+    /** 按序派发全部点击点：每点一个完整 DOWN→MOVE→UP 手势。 */
+    private fun dispatchTaps(webView: WebView, points: List<CfTapPoint>) {
+        var delayMs = 0L
+        for (point in points) {
+            mainHandler.postDelayed({
+                if (webView.isAttachedToWindow) {
+                    dispatchTap(webView, point.xPx.toFloat(), point.yPx.toFloat())
+                }
+            }, delayMs)
+            delayMs += TAP_GAP_MS
+        }
+    }
+
+    /**
+     * 派发一次「轻微移动」的点击：DOWN 后 50ms 带 2px 位移的 MOVE、120ms 抬起。
+     * 位移让输入序列看起来像手指轻点而非纯程序点，且符合触摸判定（无 MOVE 的
+     * DOWN/UP 在部分内核里会被当成 tap 的退化情况处理）。
+     */
+    private fun dispatchTap(webView: WebView, x: Float, y: Float) {
+        val downAt = SystemClock.uptimeMillis()
+        sendMotion(webView, downAt, downAt, MotionEvent.ACTION_DOWN, x, y)
+        mainHandler.postDelayed({
+            sendMotion(
+                webView, downAt, SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_MOVE, x + 2f, y + 1f
+            )
+        }, TAP_MOVE_DELAY_MS)
+        mainHandler.postDelayed({
+            sendMotion(
+                webView, downAt, SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP, x + 2f, y + 1f
+            )
+        }, TAP_UP_DELAY_MS)
+    }
+
+    private fun sendMotion(
+        webView: WebView,
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        x: Float,
+        y: Float
+    ) {
+        if (!webView.isAttachedToWindow) return
+        val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
+        // 标成触摸源：浏览器按触摸手势处理（否则可能被当成未知输入源忽略）
+        runCatching { event.source = InputDevice.SOURCE_TOUCHSCREEN }
+        runCatching { webView.dispatchTouchEvent(event) }
+        event.recycle()
+    }
+
+    /**
+     * 键盘兜底（gamemale 的 `page.keyboard.press('Tab'); press('Space')`）：
+     * interactive 挑战但控件在 shadow DOM 里量不出矩形时，Tab 把焦点移进
+     * Turnstile iframe、Space 勾选复选框。仅在探测明确报告 `cfclick:KB` 时调用，
+     * 不会在 managed/正常页面上乱按键盘。
+     */
+    private fun dispatchKeyboardFallback(webView: WebView) {
+        runCatching {
+            webView.requestFocus()
+            val now = SystemClock.uptimeMillis()
+            for (code in intArrayOf(KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_SPACE)) {
+                webView.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
+                webView.dispatchKeyEvent(KeyEvent(now, now + 40, KeyEvent.ACTION_UP, code, 0))
+            }
+        }.onFailure { AppLog.warning(TAG, "keyboard fallback failed: ${it.javaClass.simpleName}") }
+    }
+}

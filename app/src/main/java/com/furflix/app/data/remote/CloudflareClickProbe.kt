@@ -1,0 +1,185 @@
+package com.furflix.app.data.remote
+
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * CF 挑战页「自动点击」的探测协议（纯 Kotlin，无 Android 依赖，可直接 JVM 单测）。
+ *
+ * 背景：Turnstile 复选框位于 `challenges.cloudflare.com` 的**跨域 iframe** 里，
+ * 页面 JS 拿不到其 DOM（closed shadow root / 跨域边界），所以只能像真人一样
+ * 在控件坐标上派发**真实触摸**——由浏览器命中测试穿透到 iframe 内部。
+ * 本文件负责第一阶段：在页面内定位可点击控件矩形，并换算成 WebView 视图像素
+ * 坐标；派发动作在 [CloudflareClicker]（Android 侧）。
+ *
+ * 借鉴 gamemale `_try_click_turnstile` / `_wait_cloudflare_pass`：
+ *  - 只在**挑战页**上点（`_cf_chl_opt` / `challenge-stage` / 多语言挑战标题），
+ *    正常页面绝不触碰——避免误点链接；
+ *  - 首选 `#turnstile` 控件，其次挑战 iframe；经典 300×65 控件按
+ *    「左侧 +28px、垂直居中」命中复选框热区，再补一次控件中心（等价于
+ *    Playwright 对 iframe 元素的 click）；
+ *  - 控件在视口外时先 `scrollIntoView` 再测量，避免小屏幕点空；
+ *  - interactive 挑战若量不出矩形（shadow DOM），退回键盘 Tab+Space。
+ *
+ * 坐标换算：`getBoundingClientRect()` 给的是视口内 CSS px；Chromium 的
+ * `window.devicePixelRatio` = device_scale × page_scale，即 1 CSS px 对应的
+ * **物理/视图像素**，故 `viewPx = cssPx × dpr`。
+ */
+sealed class CfClickProbe {
+    /** 非挑战页（正常页面/挑战已通过）：绝不派发点击。 */
+    data object NotChallenge : CfClickProbe()
+
+    /** 挑战页但没有可测量的控件（managed 自动阶段）：不点击，静默等待。 */
+    data object NoTarget : CfClickProbe()
+
+    /** interactive 挑战但控件量不出矩形：退回键盘 Tab/Space。 */
+    data object KeyboardOnly : CfClickProbe()
+
+    /** 可点击目标：视图像素坐标，按派发顺序排列。 */
+    data class Targets(val points: List<CfTapPoint>) : CfClickProbe()
+}
+
+/** 单个点击点：WebView 视图像素坐标（相对 WebView 左上角）。 */
+data class CfTapPoint(val xPx: Int, val yPx: Int, val label: String)
+
+/** 一次自动点击最多派发的点数：控件矩形再多也不超过这个数，防误点。 */
+internal const val MAX_CF_TAPS = 5
+
+/** 探测结果协议前缀，与 [CF_CLICK_PROBE_JS] 的返回值一一对应。 */
+private const val PROBE_PREFIX = "cfclick:"
+
+/** 经典 Turnstile 控件（300×65）里复选框中心的水平偏移。 */
+private const val TURNSTILE_CHECKBOX_X = 28f
+
+private const val MIN_DPR = 0.5f
+private const val MAX_DPR = 6f
+
+/** 两点曼哈顿距离小于该值视为同一位置（去重，避免原地连点）。 */
+private const val DEDUPE_DISTANCE_PX = 24
+
+/**
+ * 挑战页控件探测 JS。返回值协议：
+ *  - `cfclick:NONE`  非挑战页；
+ *  - `cfclick:BARE`  挑战页但无可测量控件（managed）；
+ *  - `cfclick:KB`    挑战页 + interactive 但无可测量控件（键盘兜底）；
+ *  - `cfclick:HIT|left,top,w,h;left,top,w,h|dpr=2.75` 可点击矩形。
+ *
+ * 用 raw string 书写：JS 里的 `\u8bf7` 等转义必须原样落到页面里由 JS 解析。
+ */
+internal val CF_CLICK_PROBE_JS: String = """
+(function(){
+try{
+var title=(document.title||'').toLowerCase();
+var opt=window._cf_chl_opt;
+var inter=!!(opt&&String(opt.cType||'').toLowerCase()==='interactive');
+var challenged=!!opt||!!document.getElementById('challenge-stage')||
+!!document.getElementById('cf-challenge-running')||
+title.indexOf('just a moment')>=0||title.indexOf('checking')>=0||
+title.indexOf('attention required')>=0||title.indexOf('security check')>=0||
+title.indexOf('please wait')>=0||title.indexOf('un instant')>=0||
+title.indexOf('einen moment')>=0||title.indexOf('ddos-guard')>=0||
+title.indexOf('\u8bf7\u7a0d\u5019')>=0||
+title.indexOf('\u6b63\u5728\u8fdb\u884c\u5b89\u5168\u9a8c\u8bc1')>=0;
+if(!challenged){return 'cfclick:NONE';}
+var rects=[];
+function add(el){
+if(!el){return;}
+var r=el.getBoundingClientRect();
+if(!r||r.width<12||r.height<8){return;}
+if(r.bottom<=0||r.top>=window.innerHeight){
+try{el.scrollIntoView({block:'center',inline:'center'});}catch(e){return;}
+r=el.getBoundingClientRect();
+if(!r||r.width<12||r.height<8){return;}
+}
+for(var i=0;i<rects.length;i++){
+var p=rects[i];
+if(Math.abs(p[0]-r.left)<4&&Math.abs(p[1]-r.top)<4&&Math.abs(p[2]-r.width)<4){return;}
+}
+rects.push([Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]);
+}
+add(document.getElementById('turnstile'));
+var frames=document.querySelectorAll("iframe[src*='challenges.cloudflare.com'],"+
+"iframe[src*='turnstile'],iframe[title*='Cloudflare'],iframe[title*='Turnstile']");
+for(var j=0;j<frames.length&&j<3;j++){add(frames[j]);}
+if(!rects.length&&inter){add(document.getElementById('challenge-stage'));}
+if(!rects.length){return inter?'cfclick:KB':'cfclick:BARE';}
+var out=[];
+for(var k=0;k<rects.length&&k<4;k++){out.push(rects[k].join(','));}
+return 'cfclick:HIT|'+out.join(';')+'|dpr='+(window.devicePixelRatio||1);
+}catch(e){return 'cfclick:NONE';}
+})();
+""".trimIndent()
+
+/** 解析 [CF_CLICK_PROBE_JS] 的返回值（容忍 evaluateJavascript 的 JSON 引号包裹）。 */
+fun parseCfClickProbe(raw: String?): CfClickProbe {
+    val text = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+    if (!text.startsWith(PROBE_PREFIX)) return CfClickProbe.NotChallenge
+    val body = text.substring(PROBE_PREFIX.length)
+    return when {
+        body == "NONE" -> CfClickProbe.NotChallenge
+        body == "BARE" -> CfClickProbe.NoTarget
+        body == "KB" -> CfClickProbe.KeyboardOnly
+        body.startsWith("HIT|") -> parseHit(body) ?: CfClickProbe.NoTarget
+        else -> CfClickProbe.NotChallenge
+    }
+}
+
+private class ProbeRect(val left: Int, val top: Int, val width: Int, val height: Int)
+
+private fun parseHit(body: String): CfClickProbe.Targets? {
+    val sections = body.split('|')
+    val dpr = sections.getOrNull(2)
+        ?.removePrefix("dpr=")
+        ?.toFloatOrNull()
+        ?.coerceIn(MIN_DPR, MAX_DPR)
+        ?: 1f
+    val rects = sections.getOrNull(1).orEmpty().split(';').mapNotNull(::parseRect)
+    if (rects.isEmpty()) return null
+    val points = mutableListOf<CfTapPoint>()
+
+    fun addPoint(point: CfTapPoint) {
+        if (points.size >= MAX_CF_TAPS) return
+        if (points.any { abs(it.xPx - point.xPx) + abs(it.yPx - point.yPx) < DEDUPE_DISTANCE_PX }) return
+        points += point
+    }
+
+    rects.forEachIndexed { index, rect ->
+        val label = if (index == 0) "widget" else "frame$index"
+        if (isClassicTurnstile(rect)) {
+            // 先打复选框热区（真人第一下必然落在这里），再补控件中心
+            addPoint(
+                CfTapPoint(
+                    xPx = toViewPx(rect.left + TURNSTILE_CHECKBOX_X, dpr),
+                    yPx = toViewPx(rect.top + rect.height / 2f, dpr),
+                    label = "$label/cb"
+                )
+            )
+        }
+        addPoint(
+            CfTapPoint(
+                xPx = toViewPx(rect.left + rect.width / 2f, dpr),
+                yPx = toViewPx(rect.top + rect.height / 2f, dpr),
+                label = "$label/center"
+            )
+        )
+    }
+    return if (points.isEmpty()) null else CfClickProbe.Targets(points)
+}
+
+private fun parseRect(part: String): ProbeRect? {
+    val fields = part.trim().split(',')
+    if (fields.size != 4) return null
+    val left = fields[0].trim().toIntOrNull() ?: return null
+    val top = fields[1].trim().toIntOrNull() ?: return null
+    val width = fields[2].trim().toIntOrNull() ?: return null
+    val height = fields[3].trim().toIntOrNull() ?: return null
+    if (width < 12 || height < 8) return null
+    return ProbeRect(left, top, width, height)
+}
+
+/** 经典 Turnstile 控件尺寸（含 flexible 之外的两种常见布局里的标准款）。 */
+private fun isClassicTurnstile(rect: ProbeRect): Boolean =
+    rect.width in 200..420 && rect.height in 40..110
+
+private fun toViewPx(cssPx: Float, dpr: Float): Int =
+    (cssPx * dpr).roundToInt().coerceAtLeast(0)

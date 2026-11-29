@@ -178,6 +178,20 @@ private fun CloudflareGateWebView(url: String) {
         }
     }
 
+    // 自动点击：人工兜底也不让用户白点——打开后先替用户点两轮复选框
+    // （静默相位已点过但可能点空，这里换新 WebView 重新探测）。只点两轮，
+    // 之后把控制权交给用户，不与用户自己的触摸抢手势。
+    LaunchedEffect(url, webViewRef) {
+        val view = webViewRef ?: return@LaunchedEffect
+        var waited = 0L
+        for (atMs in AUTO_CLICK_AT_MS) {
+            delay(atMs - waited)
+            waited = atMs
+            if (passed.get()) break
+            com.furflix.app.data.remote.CloudflareClicker.attempt(view, "dialog")
+        }
+    }
+
     // 对话框关闭(通过或用户取消)时销毁 WebView，防止后台继续加载占用内存/争抢 cookie
     DisposableEffect(url) {
         onDispose {
@@ -251,3 +265,6 @@ private fun CloudflareGateWebView(url: String) {
 }
 
 private const val LOADED_TAG = "cf_gate_loaded"
+
+/** 对话框内自动点击时刻（相对 WebView 创建，ms）：首帧渲染 + 一次补点后交给用户 */
+private val AUTO_CLICK_AT_MS = longArrayOf(1_800L, 4_600L)

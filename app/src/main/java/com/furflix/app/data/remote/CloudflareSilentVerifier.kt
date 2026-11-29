@@ -33,10 +33,15 @@ import com.furflix.app.data.log.AppLog
  *  - **预置会话 cookie**（`_seed_context_cookies`）：加载挑战页前把 a/b 等写入 CookieManager；
  *  - **主动轮询**（`_wait_cloudflare_pass`）：不只依赖 onPageFinished——XHR/子帧里的
  *    Turnstile 完成不会触发它；每 [POLL_INTERVAL_MS] 轮询通过判据，连续两次 OK 才放行；
+ *  - **自动点击复选框**（`_try_click_turnstile`）：interactive 挑战的复选框在跨域
+ *    iframe 里，JS 点不到——由 [CloudflareClicker] 在控件坐标上派发真实触摸
+ *    （dispatchTouchEvent 穿透 iframe）。[CLICK_FIRST_AT_MS] 起按 [CLICK_REPEAT_MS]
+ *    节拍补点，页面加载完成也会立刻补一轮；
  *  - **中途 reload 一次**（`_pass_cloudflare_in_page` 的重试）：[RELOAD_AT_MS] 仍未决则刷新，
- *    挑战常在后台已签发 clearance，刷新后判据立即接住；
- *  - **早期 interactive 判定**：[INTERACTIVE_PROBE_EARLY_MS] / [INTERACTIVE_PROBE_LATE_MS]
- *    探测 `_cf_chl_opt.cType`，复选框挑战 JS 点不到，立即升级人工而不是傻等到超时；
+ *    挑战常在后台已签发 clearance，刷新后判据立即接住；刚派发过点击时顺延，不打断验证；
+ *  - **interactive 宽限窗口**：[INTERACTIVE_PROBE_EARLY_MS] / [INTERACTIVE_PROBE_LATE_MS]
+ *    探测 `_cf_chl_opt.cType`，interactive 不再立刻升级人工，而是先给自动点击
+ *    [INTERACTIVE_PROMOTE_GRACE_MS] 的宽限——点通了全程无感，点不通才升级对话框；
  *  - **运行时 UA 提取**：通过后读 `navigator.userAgent` 写回单一来源并持久化，
  *    clearance 按 UA 绑定，冷启动后仍与签发时 UA 一致。
  *
@@ -48,8 +53,11 @@ import com.furflix.app.data.log.AppLog
 @SuppressLint("SetJavaScriptEnabled")
 object CloudflareSilentVerifier {
 
-    /** 静默尝试总超时 */
-    private const val TIMEOUT_MS = 22_000L
+    /**
+     * 静默尝试总超时。26s = 首轮点击(2s) + 约 6 轮补点 + 一次 reload(13s) 后仍有
+     * 两轮点击余量；interactive 挑战点不通时由宽限窗口提前升级，不会傻等满窗口。
+     */
+    private const val TIMEOUT_MS = 26_000L
 
     /** 首次轮询延迟（给 loadUrl 留出提交导航的时间） */
     private const val FIRST_POLL_DELAY_MS = 1_000L
@@ -63,8 +71,33 @@ object CloudflareSilentVerifier {
     private const val INTERACTIVE_PROBE_EARLY_MS = 3_500L
     private const val INTERACTIVE_PROBE_LATE_MS = 8_000L
 
-    /** 中途 reload（仅一次） */
-    private const val RELOAD_AT_MS = 12_000L
+    /**
+     * interactive 被探测到后给自动点击的宽限窗口，仍不过才升级人工对话框。
+     * 6s ≈ 点击后 1~3s 完成验证 + 一轮判据轮询的余量；过长会让"点不通"的用户
+     * 多盯着横幅干等。
+     */
+    private const val INTERACTIVE_PROMOTE_GRACE_MS = 6_000L
+
+    /** 首次自动点击时刻（给挑战页与控件渲染留出时间） */
+    private const val CLICK_FIRST_AT_MS = 2_000L
+
+    /** 自动点击节拍：挑战页内周期性补点，非挑战页探测后零动作 */
+    private const val CLICK_REPEAT_MS = 3_500L
+
+    /** 两次点击之间的最小间隔（onPageFinished 与定时节拍可能同时触发） */
+    private const val CLICK_DEBOUNCE_MS = 1_200L
+
+    /** onPageFinished 后延后一轮点击：首帧渲染完控件才有可测量矩形 */
+    private const val CLICK_AFTER_PAGE_FINISH_MS = 600L
+
+    /** 中途 reload（仅一次；与点击冲突时顺延） */
+    private const val RELOAD_AT_MS = 13_000L
+
+    /** reload 与点击的避让窗口：刚点过就先让点击跑完一轮 */
+    private const val RELOAD_AFTER_CLICK_MS = 3_000L
+
+    /** reload 顺延步长 */
+    private const val RELOAD_DEFER_MS = 3_000L
 
     /** 通过后读 UA 的回调兜底时限 */
     private const val UA_READ_FALLBACK_MS = 1_500L
@@ -74,6 +107,18 @@ object CloudflareSilentVerifier {
         var completed = false
         var okCount = 0
         var lastOkAt = 0L
+
+        /** 已派发的自动点击轮数（诊断） */
+        var clickAttempts = 0
+
+        /** 最近一次自动点击时刻（uptimeMillis，防抖与 reload 避让共用） */
+        var lastClickAt = 0L
+
+        /** 是否已探测到 interactive 挑战（宽限窗口只开一次） */
+        var interactiveSeen = false
+
+        /** 是否已用过中途 reload */
+        var reloaded = false
     }
 
     @Volatile
@@ -195,6 +240,21 @@ object CloudflareSilentVerifier {
             }
         }
 
+        /**
+         * 自动点击一轮（借鉴 gamemale `_try_click_turnstile`）：探测挑战页上的
+         * Turnstile 控件并派发真实触摸。**非挑战页/无可测控件时零动作**，因此
+         * 可以在整个静默窗口内周期性触发，不会误点正常页面的链接。
+         */
+        fun autoClick(reason: String) {
+            if (session.settled) return
+            val now = SystemClock.uptimeMillis()
+            if (now - session.lastClickAt < CLICK_DEBOUNCE_MS) return
+            session.lastClickAt = now
+            session.clickAttempts++
+            // 探测/派发/日志都在 CloudflareClicker 内完成（reason 会带进日志便于关联）
+            CloudflareClicker.attempt(webView, "silent#${session.clickAttempts}($reason)")
+        }
+
         fun schedulePoll(delayMs: Long) {
             post(delayMs) {
                 runPassCheck()
@@ -202,14 +262,52 @@ object CloudflareSilentVerifier {
             }
         }
 
-        fun probeInteractive() {
+        /**
+         * interactive 探测（旧实现一到 3.5s 就升级人工）：现在先开一个宽限窗口，
+         * 由自动点击尝试把复选框点掉——点通了用户全程无感；宽限期满仍未通过，
+         * 才升级人工对话框（此时用户往往正盯着顶部横幅，有"人工过验证"入口）。
+         */
+        fun probeInteractive(stage: String) {
             if (session.settled) return
             webView.evaluateJavascript(CF_INTERACTIVE_PROBE_JS) { r ->
                 if (session.settled) return@evaluateJavascript
-                if (r?.contains("INTERACTIVE", ignoreCase = true) == true) {
-                    settle(passed = false, interactive = true)
+                if (r?.contains("INTERACTIVE", ignoreCase = true) != true) {
+                    return@evaluateJavascript
                 }
+                if (!session.interactiveSeen) {
+                    session.interactiveSeen = true
+                    AppLog.info(
+                        "CFSilent",
+                        "interactive challenge detected ($stage): auto-click before promoting"
+                    )
+                    post(INTERACTIVE_PROMOTE_GRACE_MS) {
+                        if (!session.settled) {
+                            AppLog.info(
+                                "CFSilent",
+                                "interactive auto-click did not pass within grace — promoting"
+                            )
+                            settle(passed = false, interactive = true)
+                        }
+                    }
+                }
+                autoClick("interactive-$stage")
             }
+        }
+
+        /**
+         * 中途 reload 一次：挑战常在后台已签发 clearance，刷新后判据立即接住。
+         * 刚派发过点击时顺延——刷新会中断点击引发的验证跳转。
+         */
+        fun maybeReload() {
+            if (session.settled || session.reloaded) return
+            if (SystemClock.uptimeMillis() - session.lastClickAt < RELOAD_AFTER_CLICK_MS) {
+                post(RELOAD_DEFER_MS) { maybeReload() }
+                return
+            }
+            session.reloaded = true
+            session.okCount = 0
+            AppLog.info("CFSilent", "reload once (clearance may already be issued)")
+            runCatching { webView.reload() }
         }
 
         webView.settings.javaScriptEnabled = true
@@ -233,6 +331,8 @@ object CloudflareSilentVerifier {
                 super.onPageFinished(view, finishedUrl)
                 if (session.settled) return
                 post(POLL_INTERVAL_MS) { runPassCheck() }
+                // 挑战页首帧渲染完成即补一轮点击：复选框往往这时才量得出矩形
+                post(CLICK_AFTER_PAGE_FINISH_MS) { autoClick("page-finished") }
             }
         }
         webView.webChromeClient = WebChromeClient()
@@ -261,13 +361,17 @@ object CloudflareSilentVerifier {
         }
 
         schedulePoll(FIRST_POLL_DELAY_MS)
-        post(INTERACTIVE_PROBE_EARLY_MS) { probeInteractive() }
-        post(INTERACTIVE_PROBE_LATE_MS) { probeInteractive() }
-        // 补刀：仍未决则 reload 一次——挑战流程常在后台已签发 cf_clearance
-        post(RELOAD_AT_MS) {
-            session.okCount = 0
-            runCatching { webView.reload() }
+        // 自动点击节拍：2s 起每 3.5s 一轮，直到 settled（post 以 session 为 token，
+        // teardown 时随 removeCallbacksAndMessages 一并清除）
+        fun clickTick() {
+            autoClick("tick")
+            post(CLICK_REPEAT_MS) { clickTick() }
         }
+        post(CLICK_FIRST_AT_MS) { clickTick() }
+        post(INTERACTIVE_PROBE_EARLY_MS) { probeInteractive("early") }
+        post(INTERACTIVE_PROBE_LATE_MS) { probeInteractive("late") }
+        // 补刀：仍未决则 reload 一次——挑战流程常在后台已签发 cf_clearance
+        post(RELOAD_AT_MS) { maybeReload() }
         post(TIMEOUT_MS) { settle(passed = false) }
     }
 }
