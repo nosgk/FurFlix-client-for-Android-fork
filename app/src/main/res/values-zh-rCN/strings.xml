@@ -15,6 +15,7 @@
     <string name="action_cancel">取消</string>
     <string name="action_confirm">确认</string>
     <string name="action_back">返回</string>
+    <string name="action_go_my_page">回到“我的”页</string>
     <string name="action_favorite">收藏</string>
     <string name="action_retry">重试</string>
 
@@ -781,10 +782,10 @@
     <!-- 画廊右上角分页状态与后台缩略图预加载浮窗 -->
     <!-- %1$d = 当前页码 -->
     <string name="gallery_pager_position">位于第 %1$d 页</string>
-    <!-- %1$d = 当前页码, %2$d = 已缓存作品数 -->
-    <string name="gallery_pager_collapsed_unknown">第%1$d页 · %2$d件</string>
-    <!-- %1$d = 当前上下文去重后已缓存略缩图作品总数 -->
-    <string name="gallery_pager_cached_count">已缓存 %1$d 件作品</string>
+    <!-- %1$d = 当前页码, %2$d = 已缓存略缩图数量 -->
+    <string name="gallery_pager_collapsed_unknown">第%1$d页 · %2$d张</string>
+    <!-- %1$d = 当前上下文去重后已缓存略缩图总数 -->
+    <string name="gallery_pager_cached_count">已缓存 %1$d 张缩略图</string>
     <!-- %1$s = 已缓存页码范围，如 1–4 -->
     <string name="gallery_pager_cached_pages">含第 %1$s 页</string>
     <string name="gallery_pager_jump_hint">页码</string>

@@ -11,6 +11,7 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_confirm">Confirm</string>
     <string name="action_back">Back</string>
+    <string name="action_go_my_page">Go to Profile</string>
     <string name="action_favorite">Favorite</string>
     <string name="action_retry">Retry</string>
 
@@ -768,10 +769,10 @@
     <!-- Gallery pagination & thumbnail preload overlay -->
     <!-- %1$d = current page -->
     <string name="gallery_pager_position">Page %1$d</string>
-    <!-- %1$d = current page, %2$d = cached works count -->
-    <string name="gallery_pager_collapsed_unknown">P.%1$d · %2$d cached</string>
+    <!-- %1$d = current page, %2$d = cached thumbnail count -->
+    <string name="gallery_pager_collapsed_unknown">P.%1$d · %2$d thumbs</string>
     <!-- %1$d = deduplicated cached thumbnail count -->
-    <string name="gallery_pager_cached_count">Cached %1$d works</string>
+    <string name="gallery_pager_cached_count">Cached %1$d thumbnails</string>
     <!-- %1$s = compact cached page range, e.g. 1-4 -->
     <string name="gallery_pager_cached_pages">Pages %1$s</string>
     <string name="gallery_pager_jump_hint">Page</string>
