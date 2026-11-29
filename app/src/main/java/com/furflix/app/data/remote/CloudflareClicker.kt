@@ -138,11 +138,17 @@ object CloudflareClicker {
      */
     private fun dispatchKeyboardFallback(webView: WebView) {
         runCatching {
+            // 记下原焦点：静默验证的 WebView 藏在界面底下，抢走输入焦点会顺手
+            // 关掉用户正在用的软键盘——按键派发完立刻还回去
+            val previousFocus = webView.rootView.findFocus()
             webView.requestFocus()
             val now = SystemClock.uptimeMillis()
             for (code in intArrayOf(KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_SPACE)) {
                 webView.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
                 webView.dispatchKeyEvent(KeyEvent(now, now + 40, KeyEvent.ACTION_UP, code, 0))
+            }
+            if (previousFocus != null && previousFocus !== webView) {
+                previousFocus.requestFocus()
             }
         }.onFailure { AppLog.warning(TAG, "keyboard fallback failed: ${it.javaClass.simpleName}") }
     }
