@@ -63,7 +63,8 @@ private const val DEDUPE_DISTANCE_PX = 24
  * 诊断尾巴的来历：2026-11-29 线上实测 FA 返回 `cType:managed` 的挑战页**初始 HTML
  * 里没有任何控件**（`#turnstile`/iframe 都由挑战脚本稍后注入），人工对话框只在
  * 1.8s/4.6s 点两次会整轮错过——修成持续补点后，还需要日志能回答"当时页面长什么
- * 样"，故把 title/cType/stage/turnstile/iframe/readyState 一并带回。
+ * 样"，故把 title/cType/stage/turnstile/iframe/readyState/visibilityState/hasFocus
+ * 一并带回（`vs`/`hf` 用来判定隐藏 WebView 是否因不可见/无焦点而卡在 CF 第二阶段）。
  *
  * interactive 挑战若量不出控件矩形（shadow DOM 等），合成一个视口中央的 300×65
  * 矩形走同一套点击（CF 的复选框就在中央卡片里）；点击器再据诊断尾巴
@@ -90,7 +91,9 @@ function diag(){
 var t=(document.title||'').split('|').join(' ').split(';').join(' ').split('"').join('').slice(0,48);
 return 't='+t+';ct='+(opt?String(opt.cType||''):'-')+';st='+(stage?1:0)+
 ';tw='+(document.getElementById('turnstile')?1:0)+
-';ifr='+document.querySelectorAll('iframe').length+';rs='+document.readyState;
+';ifr='+document.querySelectorAll('iframe').length+';rs='+document.readyState+
+';vs='+(document.visibilityState||'-')+
+';hf='+(document.hasFocus&&document.hasFocus()?1:0);
 }
 if(!challenged){return 'cfclick:NONE|'+diag();}
 var rects=[];

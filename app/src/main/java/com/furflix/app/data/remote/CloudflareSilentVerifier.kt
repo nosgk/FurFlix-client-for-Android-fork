@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -29,6 +30,14 @@ import com.furflix.app.data.log.AppLog
  * 因此本实现：全屏尺寸 + attach 到 decorView + 不透明背景遮挡（用户不可见
  * 但一切照常渲染）。
  *
+ * **2026-11-29 装机日志的修正**：FA 的 managed 挑战在**隐藏** WebView 里会卡在
+ * CF 第二阶段页（标题「请稍候…」，无 `_cf_chl_opt`）超过 21s 不动；同一页面在
+ * **可见且获焦**的验证对话框里 7~10s 就自动通过（全程没点到任何控件）。据此：
+ *  - 静默窗口 26s → [TIMEOUT_MS]（8s），尽快升级到能真正通过的对话框；
+ *  - 删掉中途 reload（日志显示 13s reload 后仍停在「请稍候…」，只耽误时间）；
+ *  - 输入法空闲时让验页 `requestFocus()`，会话结束 `teardown` 归还焦点——
+ *    诊断尾巴的 `vs`/`hf` 会记录这条路径是否有效。
+ *
  * 借鉴 gamemale（Playwright 过盾流程）并适配 Android WebView：
  *  - **预置会话 cookie**（`_seed_context_cookies`）：加载挑战页前把 a/b 等写入 CookieManager；
  *  - **主动轮询**（`_wait_cloudflare_pass`）：不只依赖 onPageFinished——XHR/子帧里的
@@ -37,8 +46,7 @@ import com.furflix.app.data.log.AppLog
  *    iframe 里，JS 点不到——由 [CloudflareClicker] 在控件坐标上派发真实触摸
  *    （dispatchTouchEvent 穿透 iframe）。[CLICK_FIRST_AT_MS] 起按 [CLICK_REPEAT_MS]
  *    节拍补点，页面加载完成也会立刻补一轮；
- *  - **中途 reload 一次**（`_pass_cloudflare_in_page` 的重试）：[RELOAD_AT_MS] 仍未决则刷新，
- *    挑战常在后台已签发 clearance，刷新后判据立即接住；刚派发过点击时顺延，不打断验证；
+ *  - **中途 reload**：已按 2026-11-29 日志移除（reload 后仍停在「请稍候…」，纯耽误时间）；
  *  - **interactive 宽限窗口**：[INTERACTIVE_PROBE_EARLY_MS] / [INTERACTIVE_PROBE_LATE_MS]
  *    探测 `_cf_chl_opt.cType`，interactive 不再立刻升级人工，而是先给自动点击
  *    [INTERACTIVE_PROMOTE_GRACE_MS] 的宽限——点通了全程无感，点不通才升级对话框；
@@ -54,10 +62,12 @@ import com.furflix.app.data.log.AppLog
 object CloudflareSilentVerifier {
 
     /**
-     * 静默尝试总超时。26s = 首轮点击(2s) + 约 6 轮补点 + 一次 reload(13s) 后仍有
-     * 两轮点击余量；interactive 挑战点不通时由宽限窗口提前升级，不会傻等满窗口。
+     * 静默尝试总超时。**8s**（原 26s，2026-11-29 装机日志定案）：隐藏 WebView 里
+     * CF 的 managed 挑战第二阶段（「请稍候…」页）会长期停滞（21s 不动），而同样的
+     * 页在可见对话框里 7~12s 就自动通过——静默相位不再长等，尽早升级到能真正
+     * 通过的可见对话框（用户看到的是"验证窗口一闪而过"而不是干等 38s）。
      */
-    private const val TIMEOUT_MS = 26_000L
+    private const val TIMEOUT_MS = 8_000L
 
     /** 首次轮询延迟（给 loadUrl 留出提交导航的时间） */
     private const val FIRST_POLL_DELAY_MS = 1_000L
@@ -69,14 +79,14 @@ object CloudflareSilentVerifier {
     private const val MIN_OK_GAP_MS = 400L
 
     private const val INTERACTIVE_PROBE_EARLY_MS = 3_500L
-    private const val INTERACTIVE_PROBE_LATE_MS = 8_000L
+    private const val INTERACTIVE_PROBE_LATE_MS = 6_000L
 
     /**
      * interactive 被探测到后给自动点击的宽限窗口，仍不过才升级人工对话框。
-     * 6s ≈ 点击后 1~3s 完成验证 + 一轮判据轮询的余量；过长会让"点不通"的用户
-     * 多盯着横幅干等。
+     * 3s（早先 6s）是配合 [TIMEOUT_MS]=8s 收短：宽限必须落在总超时之前，
+     * 否则这条快速失败路径永远轮不到。
      */
-    private const val INTERACTIVE_PROMOTE_GRACE_MS = 6_000L
+    private const val INTERACTIVE_PROMOTE_GRACE_MS = 3_000L
 
     /** 首次自动点击时刻（给挑战页与控件渲染留出时间） */
     private const val CLICK_FIRST_AT_MS = 2_000L
@@ -90,19 +100,15 @@ object CloudflareSilentVerifier {
     /** onPageFinished 后延后一轮点击：首帧渲染完控件才有可测量矩形 */
     private const val CLICK_AFTER_PAGE_FINISH_MS = 600L
 
-    /** 中途 reload（仅一次；与点击冲突时顺延） */
-    private const val RELOAD_AT_MS = 13_000L
-
-    /** reload 与点击的避让窗口：刚点过就先让点击跑完一轮 */
-    private const val RELOAD_AFTER_CLICK_MS = 3_000L
-
-    /** reload 顺延步长 */
-    private const val RELOAD_DEFER_MS = 3_000L
-
     /** 通过后读 UA 的回调兜底时限 */
     private const val UA_READ_FALLBACK_MS = 1_500L
 
-    private class Session(val webView: WebView, val container: FrameLayout) {
+    private class Session(
+        val webView: WebView,
+        val container: FrameLayout,
+        /** 会话开始前界面的输入焦点（隐藏验证夺焦后要还原，别关掉用户软键盘） */
+        val previousFocus: View?
+    ) {
         var settled = false
         var completed = false
         var okCount = 0
@@ -111,14 +117,11 @@ object CloudflareSilentVerifier {
         /** 已派发的自动点击轮数（诊断） */
         var clickAttempts = 0
 
-        /** 最近一次自动点击时刻（uptimeMillis，防抖与 reload 避让共用） */
+        /** 最近一次自动点击时刻（uptimeMillis，点击防抖用） */
         var lastClickAt = 0L
 
         /** 是否已探测到 interactive 挑战（宽限窗口只开一次） */
         var interactiveSeen = false
-
-        /** 是否已用过中途 reload */
-        var reloaded = false
     }
 
     @Volatile
@@ -155,6 +158,13 @@ object CloudflareSilentVerifier {
         (wv.parent as? ViewGroup)?.removeView(wv)
         (session.container.parent as? ViewGroup)?.removeView(session.container)
         runCatching { wv.destroy() }
+        // 还原界面原焦点：验证会话可能为此短暂夺焦（见 begin 的焦点说明）
+        val previous = session.previousFocus
+        runCatching {
+            if (previous != null && previous !== wv && previous.isAttachedToWindow) {
+                previous.requestFocus()
+            }
+        }
     }
 
     private fun begin(appContext: Context, url: String) {
@@ -165,11 +175,20 @@ object CloudflareSilentVerifier {
         }
         val activity = com.furflix.app.data.lifecycle.AppLifecycleTracker.currentActivity(appContext)
         if (activity == null || activity.isFinishing || activity.window == null) {
-            // 无前台窗口可挂载：静默路径不可用，直接升级（不白等 22s）
+            // 无前台窗口可挂载：静默路径不可用，直接升级
             AppLog.info("CFSilent", "No foreground window for silent verification — promoting")
             CloudflareGate.promoteToInteractive()
             return
         }
+        // 焦点与可见性试验（2026-11-29 装机日志：隐藏 WebView 里 CF 的"请稍候…"
+        // 第二阶段页停滞 21s 不动，同一页面在可见且获焦的对话框里 7~10s 就通过）。
+        // 若输入法当前没在用，就让验证 WebView 取得焦点——诊断尾巴的 vs/hf 与
+        // 是否早点通过会在下一份日志里给出结论；teardown 时归还焦点。
+        val imeTyping = runCatching {
+            (appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.isAcceptingText == true
+        }.getOrDefault(false)
+        val previousFocus = activity.currentFocus
 
         // 全屏容器 + 不透明背景：真实视口让 Turnstile 容器拿到实际尺寸，
         // 不透明底色保证用户全程看不到挑战页内容
@@ -178,7 +197,7 @@ object CloudflareSilentVerifier {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val webView = WebView(appContext)
-        val session = Session(webView, container)
+        val session = Session(webView, container, previousFocus)
         active = session
 
         fun post(delayMs: Long, block: () -> Unit) {
@@ -294,22 +313,6 @@ object CloudflareSilentVerifier {
             }
         }
 
-        /**
-         * 中途 reload 一次：挑战常在后台已签发 clearance，刷新后判据立即接住。
-         * 刚派发过点击时顺延——刷新会中断点击引发的验证跳转。
-         */
-        fun maybeReload() {
-            if (session.settled || session.reloaded) return
-            if (SystemClock.uptimeMillis() - session.lastClickAt < RELOAD_AFTER_CLICK_MS) {
-                post(RELOAD_DEFER_MS) { maybeReload() }
-                return
-            }
-            session.reloaded = true
-            session.okCount = 0
-            AppLog.info("CFSilent", "reload once (clearance may already be issued)")
-            runCatching { webView.reload() }
-        }
-
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         // UA 不覆盖：原生 WebView UA 与平台/TLS 指纹一致（同站实测 FA 照样放行）；
@@ -357,6 +360,11 @@ object CloudflareSilentVerifier {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
+            // 夺焦试验：输入法空闲时让验页取得焦点（CF 第二阶段页可能等 focus/
+            // visibility 才继续；见 begin 注释），会话结束由 teardown 归还
+            if (!imeTyping) {
+                runCatching { webView.requestFocus() }
+            }
             webView.loadUrl(url)
         }
 
@@ -370,8 +378,6 @@ object CloudflareSilentVerifier {
         post(CLICK_FIRST_AT_MS) { clickTick() }
         post(INTERACTIVE_PROBE_EARLY_MS) { probeInteractive("early") }
         post(INTERACTIVE_PROBE_LATE_MS) { probeInteractive("late") }
-        // 补刀：仍未决则 reload 一次——挑战流程常在后台已签发 cf_clearance
-        post(RELOAD_AT_MS) { maybeReload() }
         post(TIMEOUT_MS) { settle(passed = false) }
     }
 }

@@ -159,10 +159,13 @@ class CloudflareClickProbeTest {
         // 非挑战页必须返回 NONE（探测层就拦住误点）
         assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:NONE"))
         assertTrue(CF_CLICK_PROBE_JS.contains("cfclick:BARE"))
-        // 诊断尾巴：title/cType/stage/turnstile/iframe/readyState 随每次都带回
+        // 诊断尾巴：title/cType/stage/turnstile/iframe/readyState/visibility/focus 随每次都带回
         assertTrue(CF_CLICK_PROBE_JS.contains("function diag()"))
         assertTrue(CF_CLICK_PROBE_JS.contains("';st='"))
         assertTrue(CF_CLICK_PROBE_JS.contains("';tw='"))
+        // 可见性/焦点（判定隐藏 WebView 是否卡在 CF 第二阶段页）
+        assertTrue(CF_CLICK_PROBE_JS.contains("';vs='"))
+        assertTrue(CF_CLICK_PROBE_JS.contains("';hf='"))
         // interactive 无控件时合成视口中央矩形（兜底点击）
         assertTrue(CF_CLICK_PROBE_JS.contains("window.innerWidth/2-150"))
     }
