@@ -15,8 +15,11 @@ import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.remote.FurAffinityScraper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +40,66 @@ class FurRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val userNotesSerializer = MapSerializer(String.serializer(), String.serializer())
     private val prefsSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val singleFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightRequests = SingleFlight(singleFlightScope)
+
+    /**
+     * 引用计数单飞器：同一时刻同一 key 只发起一次远端抓取；
+     * 若某个调用方被取消但仍有其他调用方在等待，底层抓取继续运行；
+     * 仅当全部等待方均取消时才取消底层任务。
+     */
+    private class SingleFlight(private val scope: CoroutineScope) {
+        private class Entry<T>(
+            val deferred: Deferred<T>,
+            var waiters: Int = 0
+        )
+
+        private val lock = Any()
+        private val entries = HashMap<String, Entry<*>>()
+
+        suspend fun <T> run(key: String, block: suspend () -> T): T {
+            val entry = synchronized(lock) {
+                @Suppress("UNCHECKED_CAST")
+                val existing = entries[key] as? Entry<T>
+                if (existing != null && existing.deferred.isActive) {
+                    existing.waiters++
+                    existing
+                } else {
+                    lateinit var holder: Entry<T>
+                    val created = scope.async(start = CoroutineStart.LAZY) {
+                        try {
+                            block()
+                        } finally {
+                            synchronized(lock) {
+                                if (entries[key] === holder) {
+                                    entries.remove(key)
+                                }
+                            }
+                        }
+                    }
+                    holder = Entry(deferred = created, waiters = 1)
+                    entries[key] = holder
+                    holder
+                }
+            }
+            entry.deferred.start()
+            return try {
+                entry.deferred.await()
+            } finally {
+                var toCancel: Deferred<*>? = null
+                synchronized(lock) {
+                    entry.waiters--
+                    if (entry.waiters <= 0) {
+                        if (entries[key] === entry) {
+                            entries.remove(key)
+                        }
+                        toCancel = entry.deferred
+                    }
+                }
+                toCancel?.cancel()
+            }
+        }
+    }
 
     private val _viewModeState = MutableStateFlow(com.furflix.app.data.model.GalleryViewMode.GRID)
     /** 热流版画廊视图模式：冷启动预热后首帧即准确值，避免详情页返回时首帧落回默认 GRID 重建状态 */
@@ -342,7 +405,9 @@ class FurRepository(private val context: Context) {
 
 
     suspend fun getSubmission(id: String, loadStoryText: Boolean = true): Submission? {
-        return FurAffinityScraper.getSubmissionDetails(id, loadStoryText)
+        return inFlightRequests.run("submission:$id:story=$loadStoryText") {
+            FurAffinityScraper.getSubmissionDetails(id, loadStoryText)
+        }
     }
 
     /** 拉取作品文件原件（PDF 等），走会话 cookie 与 PC UA；超限返回 null。 */
@@ -395,8 +460,7 @@ class FurRepository(private val context: Context) {
     }
 
     suspend fun getUserGallery(username: String, page: Int): List<Submission> {
-        val nsfwEnabled = nsfwEnabledFlow.first()
-        return filterSubmissions(FurAffinityScraper.getUserGallery(username, page, nsfwEnabled))
+        return getUserGalleryWithPagination(username, page).submissions
     }
 
     suspend fun getUserGalleryWithPagination(
@@ -404,8 +468,10 @@ class FurRepository(private val context: Context) {
         page: Int
     ): com.furflix.app.data.model.GalleryPagePayload {
         val nsfwEnabled = nsfwEnabledFlow.first()
-        val raw = FurAffinityScraper.getUserGalleryWithPagination(username, page, nsfwEnabled)
-        return raw.copy(submissions = filterSubmissions(raw.submissions))
+        return inFlightRequests.run("user_gallery:${username.lowercase()}:$page:nsfw=$nsfwEnabled") {
+            val raw = FurAffinityScraper.getUserGalleryWithPagination(username, page, nsfwEnabled)
+            raw.copy(submissions = filterSubmissions(raw.submissions))
+        }
     }
 
     /** 用户 Scraps（草稿箱）：与主画廊同一套 NSFW + 屏蔽词过滤。 */

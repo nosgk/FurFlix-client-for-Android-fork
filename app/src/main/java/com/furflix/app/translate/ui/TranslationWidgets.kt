@@ -24,19 +24,26 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,9 +52,46 @@ import com.furflix.app.R
 import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationDisplayMode
 import com.furflix.app.translate.data.TranslationErrors
+import com.furflix.app.translate.data.TranslationPriority
 import com.furflix.app.translate.data.TranslationSettings
 import com.furflix.app.translate.data.TranslationUiPrefs
 import com.furflix.app.ui.theme.MutedText
+
+/** 当前页签/详情页是否处于前后台激活态（非当前页签自动取消并跳过后台自动翻译）。 */
+val LocalTranslationActive = compositionLocalOf { true }
+
+/** 当前容器是否正处于快速滚动中（滚动期间暂缓新建并中止离屏自动任务）。 */
+val LocalTranslationScrolling = compositionLocalOf { false }
+
+/**
+ * 追踪组件是否处于当前屏幕视口及微小预加载窗口（[lookaheadDp]）内；
+ * 初始为 `false`，待首次布局测量确认落在可视区间后再开启，避免可滚容器内的离屏条目在首帧偷跑。
+ */
+@Composable
+fun rememberViewportVisibility(): MutableState<Boolean> = remember { mutableStateOf(false) }
+
+@Composable
+fun Modifier.trackViewportVisibility(
+    visibilityState: MutableState<Boolean>,
+    lookaheadDp: Dp = 120.dp,
+): Modifier {
+    val view = LocalView.current
+    val lookaheadPx = with(LocalDensity.current) { lookaheadDp.toPx() }
+    return this.onGloballyPositioned { coords ->
+        val nextVisible = if (!coords.isAttached || view.height <= 0 || view.width <= 0) {
+            false
+        } else {
+            val bounds = coords.boundsInWindow()
+            bounds.bottom >= -lookaheadPx &&
+                bounds.top <= view.height + lookaheadPx &&
+                bounds.right >= -lookaheadPx &&
+                bounds.left <= view.width + lookaheadPx
+        }
+        if (visibilityState.value != nextVisible) {
+            visibilityState.value = nextVisible
+        }
+    }
+}
 
 /**
  * 页面级标签翻译开关（蓝本 TagTranslationScope 的 CompositionLocal 版）。
@@ -81,14 +125,34 @@ fun rememberTranslationEntry(
     return entry
 }
 
-/** 自动翻译效果：该类别的自动开关打开且未尝试过时触发一次（中文原文会被跳过）。 */
+/**
+ * 视口优先自动翻译效果：
+ * - 仅当页面激活、未在滚动、目标在当前视口及微小窗口内且对应开关启用时才发起翻译；
+ * - 切页、滑动、滑出视口或关闭开关时，立即中止运行中的自动翻译，避免后台无效占用并发槽位与带宽。
+ */
 @Composable
-fun TranslatableAutoEffect(entry: TranslationEntry, prefs: TranslationUiPrefs) {
+fun TranslatableAutoEffect(
+    entry: TranslationEntry,
+    prefs: TranslationUiPrefs,
+    isVisible: Boolean = true,
+    priority: TranslationPriority = TranslationPriority.VIEWPORT_ITEM,
+    delayMs: Long = 0L,
+) {
+    val active = LocalTranslationActive.current
+    val scrolling = LocalTranslationScrolling.current
     val autoForCategory = prefs.autoFor(entry.category)
-    LaunchedEffect(prefs.enabled, autoForCategory) {
-        if (prefs.enabled && autoForCategory) {
-            val s = entry.state.value
-            if (s is TranslationUiState.Idle && !s.autoAttempted) entry.translateAuto()
+    LaunchedEffect(entry, prefs.enabled, autoForCategory, active, scrolling, isVisible, priority, delayMs) {
+        if (!prefs.enabled || !autoForCategory || !active || scrolling || !isVisible) {
+            entry.cancelAutoIfRunning()
+            return@LaunchedEffect
+        }
+        val s = entry.state.value
+        if (s is TranslationUiState.Idle && !s.autoAttempted) {
+            if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+            val latest = entry.state.value
+            if (latest is TranslationUiState.Idle && !latest.autoAttempted) {
+                entry.translateAuto(priority)
+            }
         }
     }
 }

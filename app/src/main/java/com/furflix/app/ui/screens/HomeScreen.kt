@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import com.furflix.app.R
 import kotlinx.coroutines.coroutineScope
@@ -695,7 +696,17 @@ fun HomeScreen(
                                 val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
                                 val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
-                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
+                                val pageThumbCtx = remember(pagePagination.contextKey, pagePagination.currentPage) {
+                                    pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                        com.furflix.app.ui.components.GalleryThumbContext(it, pagePagination.currentPage)
+                                    }
+                                }
+                                CompositionLocalProvider(
+                                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides pageThumbCtx,
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == page),
+                                    com.furflix.app.translate.ui.LocalTranslationScrolling provides staggeredState.isScrollInProgress
+                                ) {
                                 GalleryScrollMemory(
                                     galleryKey = if (page == 0) "home_browse" else "home_latest",
                                     handle = timelineHandle,
@@ -794,7 +805,17 @@ fun HomeScreen(
                                 val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
                                 val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
-                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
+                                val pageThumbCtx = remember(pagePagination.contextKey, pagePagination.currentPage) {
+                                    pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                        com.furflix.app.ui.components.GalleryThumbContext(it, pagePagination.currentPage)
+                                    }
+                                }
+                                CompositionLocalProvider(
+                                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides pageThumbCtx,
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == page),
+                                    com.furflix.app.translate.ui.LocalTranslationScrolling provides gridState.isScrollInProgress
+                                ) {
                                 GalleryScrollMemory(
                                     galleryKey = if (page == 0) "home_browse" else "home_latest",
                                     handle = timelineHandle,
@@ -1311,7 +1332,17 @@ fun HomeScreen(
                                 val timelineHandle = remember(searchStaggeredState) { lazyStaggeredHandle(searchStaggeredState) }
                                 val timelineNodes = remember(searchSubmissions) { buildTimelineNodes(searchSubmissions) }
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = searchColumnsPref, isList = isList)
-                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
+                                val searchThumbCtx = remember(searchPagination.contextKey, searchPagination.currentPage) {
+                                    searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                        com.furflix.app.ui.components.GalleryThumbContext(it, searchPagination.currentPage)
+                                    }
+                                }
+                                CompositionLocalProvider(
+                                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides searchThumbCtx,
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == 2),
+                                    com.furflix.app.translate.ui.LocalTranslationScrolling provides searchStaggeredState.isScrollInProgress
+                                ) {
                                 GalleryScrollMemory(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
@@ -1407,7 +1438,17 @@ fun HomeScreen(
                                 val timelineHandle = remember(searchGridState) { lazyGridHandle(searchGridState) }
                                 val timelineNodes = remember(searchSubmissions) { buildTimelineNodes(searchSubmissions) }
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = searchColumnsPref, isList = isList)
-                                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
+                                val searchThumbCtx = remember(searchPagination.contextKey, searchPagination.currentPage) {
+                                    searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                        com.furflix.app.ui.components.GalleryThumbContext(it, searchPagination.currentPage)
+                                    }
+                                }
+                                CompositionLocalProvider(
+                                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides searchThumbCtx,
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == 2),
+                                    com.furflix.app.translate.ui.LocalTranslationScrolling provides searchGridState.isScrollInProgress
+                                ) {
                                 GalleryScrollMemory(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
@@ -1487,6 +1528,9 @@ fun HomeScreen(
                         LaunchedEffect(isLoggedIn) {
                             watchlistViewModel.refreshIfNeeded()
                         }
+                        CompositionLocalProvider(
+                            com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == 3)
+                        ) {
                         ProfileScreen(
                             viewMode = viewMode,
                             columnsPref = gridColumnsPref,
@@ -1514,6 +1558,7 @@ fun HomeScreen(
                             onMyFavoritesActiveChanged = { profileFavoritesActive = it },
                             viewModel = watchlistViewModel
                         )
+                        }
                     }
                 }
             }
@@ -1721,8 +1766,9 @@ private fun MasonryPrefetchEffect(
     val context = LocalContext.current
     val density = LocalDensity.current
     val quality = LocalThumbnailQuality.current
+    val thumbFidelity = com.furflix.app.ui.components.thumbnailFidelity()
     val latestSubmissions by rememberUpdatedState(submissions)
-    LaunchedEffect(active, gridState, laneCount, quality) {
+    LaunchedEffect(active, gridState, laneCount, quality, thumbFidelity) {
         if (!active) return@LaunchedEffect
         val lanes = laneCount.coerceAtLeast(1)
         val dm = context.resources.displayMetrics
@@ -1751,6 +1797,18 @@ private fun MasonryPrefetchEffect(
                 val request = ImageRequest.Builder(context)
                     .data(negotiated)
                     .size(laneWidthPx.toInt(), heightPx.toInt())
+                    .diskCacheKey(negotiated)
+                    .apply {
+                        if (!thumbFidelity) memoryCacheKey(negotiated)
+                        if (sub.thumbnailUrl.isNotBlank()) {
+                            httpHeaders(
+                                coil3.network.NetworkHeaders.Builder()
+                                    .set(DynamicThumbnail.NATIVE_THUMB_HEADER, sub.thumbnailUrl)
+                                    .build()
+                            )
+                        }
+                    }
+                    .applyFidelity(thumbFidelity)
                     .build()
                 runCatching { loader.execute(request) }
             }

@@ -1,5 +1,6 @@
 package com.furflix.app.data.log
 
+import coil3.network.HttpException
 import okhttp3.Response
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -68,19 +69,13 @@ object LogHttpSummary {
         var cur: Throwable? = t
         repeat(6) {
             val c = cur ?: return@repeat
-            val className = c.javaClass.name
-            if (className == "coil3.network.HttpException") {
-                val code = runCatching {
-                    val resp = c.javaClass.getMethod("getResponse").invoke(c)
-                    resp?.javaClass?.getMethod("getCode")?.invoke(resp) as? Int
-                }.getOrNull()
-                if (code != null) {
-                    return FailureDiagnosis(
-                        kind = FailureKind.HTTP_STATUS,
-                        httpCode = code,
-                        summary = "HTTP $code"
-                    )
-                }
+            if (c is HttpException) {
+                val code = c.response.code
+                return FailureDiagnosis(
+                    kind = FailureKind.HTTP_STATUS,
+                    httpCode = code,
+                    summary = "HTTP $code"
+                )
             }
             if (c is SocketTimeoutException) {
                 return FailureDiagnosis(

@@ -1,6 +1,8 @@
 package com.furflix.app.data.local
 
 import android.content.Context
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.furflix.app.data.lifecycle.AppLifecycleTracker
@@ -89,6 +91,7 @@ object GalleryThumbnailPreheater {
                     ResolvedThumbnail(
                         dedupeKey = "$url|f=${spec.thumbnailFidelity}",
                         url = url,
+                        nativeUrl = submission.thumbnailUrl,
                         widthPx = widthPx,
                         heightPx = heightPx
                     )
@@ -99,6 +102,17 @@ object GalleryThumbnailPreheater {
                 val request = ImageRequest.Builder(appContext)
                     .data(item.url)
                     .size(item.widthPx, item.heightPx)
+                    .diskCacheKey(item.url)
+                    .apply {
+                        if (!spec.thumbnailFidelity) memoryCacheKey(item.url)
+                        if (item.nativeUrl.isNotBlank()) {
+                            httpHeaders(
+                                NetworkHeaders.Builder()
+                                    .set(DynamicThumbnail.NATIVE_THUMB_HEADER, item.nativeUrl)
+                                    .build()
+                            )
+                        }
+                    }
                     .applyFidelity(spec.thumbnailFidelity)
                     .build()
                 loader.execute(request) is SuccessResult
@@ -115,6 +129,7 @@ object GalleryThumbnailPreheater {
     internal data class ResolvedThumbnail(
         val dedupeKey: String,
         val url: String,
+        val nativeUrl: String = "",
         val widthPx: Int,
         val heightPx: Int
     )
@@ -171,6 +186,62 @@ object GalleryThumbnailPreheater {
             warmedIds = warmedIds.toSet(),
             failedCount = failedCount.get()
         )
+    }
+
+    fun recordWarmed(url: String, fidelity: Boolean) {
+        val clean = url.substringBefore('#').trim()
+        if (clean.isNotEmpty()) {
+            warmedUrlKeys.add("$clean|f=$fidelity")
+        }
+    }
+
+    fun isThumbInCoilCache(
+        context: Context,
+        submission: Submission,
+        spec: ThumbnailWarmingSpec
+    ): Boolean {
+        val (url, _, _) = resolveThumbnailRequestSpec(submission, spec) ?: return false
+        val clean = url.substringBefore('#').trim()
+        if (clean.isEmpty()) return false
+        val dedupeKey = "$clean|f=${spec.thumbnailFidelity}"
+        if (warmedUrlKeys.contains(dedupeKey)) return true
+
+        val loader = ImageLoaderFactory.getInstance(context.applicationContext)
+        val inMemory = !spec.thumbnailFidelity &&
+            loader.memoryCache?.get(coil3.memory.MemoryCache.Key(clean)) != null
+        if (inMemory) {
+            warmedUrlKeys.add(dedupeKey)
+            return true
+        }
+        val onDisk = runCatching {
+            loader.diskCache?.openSnapshot(clean)?.let { snapshot ->
+                try {
+                    true
+                } finally {
+                    runCatching { snapshot.close() }
+                }
+            } == true
+        }.getOrDefault(false)
+        if (onDisk) {
+            warmedUrlKeys.add(dedupeKey)
+            return true
+        }
+        return false
+    }
+
+    fun filterAlreadyCachedIds(
+        context: Context,
+        submissions: List<Submission>,
+        spec: ThumbnailWarmingSpec
+    ): List<String> {
+        if (submissions.isEmpty()) return emptyList()
+        val cachedIds = ArrayList<String>(submissions.size)
+        for (submission in submissions) {
+            if (submission.id.isNotEmpty() && isThumbInCoilCache(context, submission, spec)) {
+                cachedIds.add(submission.id)
+            }
+        }
+        return cachedIds
     }
 
     fun clear() {

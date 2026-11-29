@@ -5,6 +5,7 @@ import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationConfig
 import com.furflix.app.translate.data.TranslationErrors
 import com.furflix.app.translate.data.TranslationException
+import com.furflix.app.translate.data.TranslationPriority
 import com.furflix.app.translate.data.TranslationProvider
 import com.furflix.app.translate.data.TranslationService
 import com.furflix.app.translate.data.TranslationSettings
@@ -60,6 +61,9 @@ class TranslationEntry(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
 
+    @Volatile
+    private var lastRequestAuto: Boolean = false
+
     private val _state = MutableStateFlow<TranslationUiState>(TranslationUiState.Idle())
     val state: StateFlow<TranslationUiState> = _state.asStateFlow()
 
@@ -71,23 +75,52 @@ class TranslationEntry(
         TranslationSettings.getInstance(FurFlixApp.instance)
     }
 
-    /** 手动触发（按钮点击）。Success 态下等效于切换显示/原文。 */
-    fun translate() = start(auto = false)
+    /** 手动触发（按钮点击，最高优先级）。Success 态下等效于切换显示/原文。 */
+    fun translate(priority: TranslationPriority = TranslationPriority.MANUAL) =
+        start(auto = false, priority = priority)
 
-    /** 自动触发：目标语言 zh* 且原文判中文时跳过并标记 autoAttempted。 */
-    fun translateAuto() = start(auto = true)
+    /** 自动触发：视口内条目默认按 [TranslationPriority.VIEWPORT_ITEM] 调度。 */
+    fun translateAuto(priority: TranslationPriority = TranslationPriority.VIEWPORT_ITEM) =
+        start(auto = true, priority = priority)
 
-    private fun start(auto: Boolean) {
+    /** 触发并挂起等待当前尝试完成；若等待方被取消（滑出/切页），同步中止本次未完成加载。 */
+    suspend fun translateAndWait(
+        auto: Boolean = false,
+        priority: TranslationPriority = if (auto) TranslationPriority.VIEWPORT_ITEM else TranslationPriority.MANUAL,
+    ) {
+        val launched = startAndReturnJob(auto = auto, priority = priority) ?: return
+        try {
+            launched.join()
+        } catch (e: CancellationException) {
+            if (auto) cancelAutoIfRunning() else cancelIfLoading()
+            throw e
+        }
+    }
+
+    private fun start(auto: Boolean, priority: TranslationPriority) {
+        startAndReturnJob(auto = auto, priority = priority)
+    }
+
+    private fun startAndReturnJob(auto: Boolean, priority: TranslationPriority): Job? {
         val current = _state.value
-        if (current is TranslationUiState.Loading) return
+        if (current is TranslationUiState.Loading) {
+            if (!auto && lastRequestAuto) {
+                // 用户手动点击覆盖自动任务：取消旧自动排队，以 MANUAL 优先级立即重发
+                job?.cancel()
+                job = null
+            } else {
+                return job
+            }
+        }
         if (current is TranslationUiState.Success) {
             _state.value = current.copy(showing = !current.showing)
-            return
+            return null
         }
-        if (text.isBlank()) return
+        if (text.isBlank()) return null
         job?.cancel()
+        lastRequestAuto = auto
         _state.value = TranslationUiState.Loading
-        job = scope.launch {
+        val newJob = scope.launch {
             try {
                 val config = (configOverride ?: settings.config).first()
                 if (auto &&
@@ -98,7 +131,7 @@ class TranslationEntry(
                     return@launch
                 }
                 if (!auto) ensureKeyPresent(config)
-                val translated = service.translate(text, config, singleRequest, contentIsHtml)
+                val translated = service.translate(text, config, singleRequest, contentIsHtml, priority)
                 _state.value = TranslationUiState.Success(
                     translated = translated,
                     providerLabel = providerLabel(config),
@@ -109,13 +142,32 @@ class TranslationEntry(
                     e.message ?: TranslationErrors.NETWORK, e.code, e.detail,
                 )
             } catch (_: CancellationException) {
-                _state.value = TranslationUiState.Idle(autoAttempted = true)
+                // 被滑出/切页取消时重置为未尝试，回到视口后可再次触发
+                if (_state.value is TranslationUiState.Loading) {
+                    _state.value = TranslationUiState.Idle(autoAttempted = false)
+                }
             } catch (e: Exception) {
                 _state.value = TranslationUiState.Failed(
                     TranslationErrors.NETWORK, null, e.message?.take(200),
                 )
             }
         }
+        job = newJob
+        return newJob
+    }
+
+    /** 仅取消自动触发中的加载任务并恢复空闲，不打断用户手动触发的翻译。 */
+    fun cancelAutoIfRunning() {
+        if (!lastRequestAuto) return
+        cancelIfLoading()
+    }
+
+    /** 取消正在进行中的加载任务并恢复空闲（不销毁 scope）。 */
+    fun cancelIfLoading() {
+        if (_state.value !is TranslationUiState.Loading) return
+        job?.cancel()
+        job = null
+        _state.value = TranslationUiState.Idle(autoAttempted = false)
     }
 
     private fun ensureKeyPresent(config: TranslationConfig) {

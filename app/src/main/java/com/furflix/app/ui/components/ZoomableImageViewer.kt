@@ -162,10 +162,16 @@ fun ZoomableImageViewer(
                 }
             }
     ) {
-        SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(localSource ?: retryState.effectiveUrl)
+        val viewerModelData = localSource ?: retryState.effectiveUrl
+        val bypassCache = localSource == null && (retryState.attempt > 0 || retryState.manualRound > 0)
+        val viewerRequest = remember(context, viewerModelData, detailQuality, fidelity, bypassCache) {
+            ImageRequest.Builder(context)
+                .data(viewerModelData)
                 .apply {
+                    if (bypassCache) {
+                        memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                        diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
+                    }
                     when {
                         detailQuality == FurRepository.DETAIL_QUALITY_ORIGINAL ->
                             size(coil3.size.Size.ORIGINAL)
@@ -178,7 +184,10 @@ fun ZoomableImageViewer(
                 // CPU 重采样要读回像素，硬件位图读不回（getPixels 直接抛异常），
                 // 所以这个查看器的解码一律走可读的软件位图
                 .allowHardware(false)
-                .build(),
+                .build()
+        }
+        SubcomposeAsyncImage(
+            model = viewerRequest,
             imageLoader = ImageLoaderFactory.getInstance(context),
             contentDescription = stringResource(R.string.cd_artwork),
             contentScale = ContentScale.Fit,

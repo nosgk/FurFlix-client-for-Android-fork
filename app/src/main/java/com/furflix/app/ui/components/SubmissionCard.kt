@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -68,15 +70,12 @@ import com.furflix.app.ui.theme.*
  */
 @Composable
 private fun CardTitleAutoEffect(entry: TranslationEntry, prefs: TranslationUiPrefs) {
-    LaunchedEffect(entry, prefs.enabled, prefs.titleAuto) {
-        if (prefs.enabled && prefs.titleAuto) {
-            kotlinx.coroutines.delay(500)
-            val state = entry.state.value
-            if (state is TranslationUiState.Idle && !state.autoAttempted) {
-                entry.translateAuto()
-            }
-        }
-    }
+    com.furflix.app.translate.ui.TranslatableAutoEffect(
+        entry = entry,
+        prefs = prefs,
+        priority = com.furflix.app.translate.data.TranslationPriority.VIEWPORT_ITEM,
+        delayMs = 500L
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -192,26 +191,52 @@ fun SubmissionCard(
                 }
                 val targetBaseUrl = upgradedUrl ?: displayUrl
                 val thumbFidelity = thumbnailFidelity()
-                // 自动重试收紧到 1 次（叠加底层 RetryInterceptor 共最多 4 次，404 即刻终止）
-                val retryState = rememberRetryImageState(targetBaseUrl, maxRetries = 1)
-                AsyncImage(
-                    model = ImageRequest.Builder(cardContext)
+                val galleryThumbCtx = LocalGalleryThumbContext.current
+                val retryState = rememberRetryImageState(targetBaseUrl, maxRetries = 2)
+                val bypassCache = targetBaseUrl.isNotEmpty() &&
+                    (retryState.attempt > 0 || retryState.manualRound > 0)
+                val requestWidth = boxWidthPx.toInt().coerceAtLeast(100)
+                val requestHeight = boxHeightPx.toInt().coerceAtLeast(100)
+                val cardRequest = remember(
+                    cardContext,
+                    retryState.effectiveUrl,
+                    targetBaseUrl,
+                    submission.thumbnailUrl,
+                    requestWidth,
+                    requestHeight,
+                    thumbFidelity,
+                    bypassCache
+                ) {
+                    ImageRequest.Builder(cardContext)
                         .data(retryState.effectiveUrl)
-                        .size(boxWidthPx.toInt().coerceAtLeast(100), boxHeightPx.toInt().coerceAtLeast(100))
+                        .size(requestWidth, requestHeight)
                         .apply {
                             if (targetBaseUrl.isNotEmpty()) {
                                 diskCacheKey(targetBaseUrl)
                                 if (!thumbFidelity) memoryCacheKey(targetBaseUrl)
-                                if (retryState.manualRound > 0) {
+                                if (bypassCache) {
                                     memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                                     diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                                 }
+                            }
+                            if (submission.thumbnailUrl.isNotBlank()) {
+                                httpHeaders(
+                                    NetworkHeaders.Builder()
+                                        .set(
+                                            com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER,
+                                            submission.thumbnailUrl
+                                        )
+                                        .build()
+                                )
                             }
                         }
                         .crossfade(220)
                         // 缩略图保真由"总开关 + 子开关"共同决定（默认不应用）
                         .applyFidelity(thumbFidelity)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = cardRequest,
                     imageLoader = ImageLoaderFactory.getInstance(cardContext),
                     contentDescription = submission.title,
                     modifier = Modifier
@@ -222,10 +247,34 @@ fun SubmissionCard(
                     filterQuality = imageFilterQuality(LocalImageInterpolation.current),
                     placeholder = ColorPainter(DarkSurfaceVariant),
                     error = ColorPainter(DarkSurfaceVariant),
-                    onLoading = { imageLoaded = false },
+                    onLoading = {
+                        if (imageLoaded) imageLoaded = false
+                    },
                     onSuccess = {
                         retryState.onSuccess()
                         imageLoaded = true
+                        if (displayUrl.isNotEmpty()) {
+                            com.furflix.app.data.local.GalleryThumbnailPreheater.recordWarmed(
+                                displayUrl,
+                                thumbFidelity
+                            )
+                        }
+                        if (targetBaseUrl.isNotEmpty() && targetBaseUrl != displayUrl) {
+                            com.furflix.app.data.local.GalleryThumbnailPreheater.recordWarmed(
+                                targetBaseUrl,
+                                thumbFidelity
+                            )
+                        }
+                        galleryThumbCtx?.let { thumbCtx ->
+                            if (thumbCtx.contextKey.isNotEmpty() && submission.id.isNotEmpty()) {
+                                com.furflix.app.data.local.GalleryPageCache.store.markThumbWarmed(
+                                    thumbCtx.contextKey,
+                                    thumbCtx.page,
+                                    submission.id
+                                )
+                                com.furflix.app.data.local.GalleryPageCache.persistDebounced(cardContext)
+                            }
+                        }
                     },
                     onError = { errorState ->
                         retryState.onError(errorState.result.throwable)

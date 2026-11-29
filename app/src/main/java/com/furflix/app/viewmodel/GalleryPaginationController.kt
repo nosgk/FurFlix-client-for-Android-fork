@@ -18,6 +18,7 @@ import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.SearchFilters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -77,6 +78,7 @@ class GalleryPaginationController(
     private var reachedEndByPreload = false
     private var preloadError: String? = null
     private var lastFailedAction: FailedAction? = null
+    private var thumbSyncJob: Job? = null
 
     init {
         GalleryPageCache.ensureLoaded(context)
@@ -90,7 +92,13 @@ class GalleryPaginationController(
     }
 
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) {
+        val changed = warmingSpec != spec
         warmingSpec = spec
+        if (changed && currentContextKey.isNotEmpty()) {
+            cache.getPage(currentContextKey, activePage)?.let { current ->
+                syncExistingCachedThumbsAsync(currentContextKey, activePage, current.submissions)
+            }
+        }
     }
 
     fun configureContext(
@@ -104,6 +112,7 @@ class GalleryPaginationController(
 
         cancelPreloadInternal()
         pageJob?.cancel()
+        thumbSyncJob?.cancel()
         currentContextKey = contextKey
         currentMode = mode
         activePage = 1
@@ -140,6 +149,7 @@ class GalleryPaginationController(
             activePage = 1
             onPageApplied(payload)
             emitState()
+            syncExistingCachedThumbsAsync(contextKey, payload.page, payload.submissions)
         }
     }
 
@@ -166,8 +176,10 @@ class GalleryPaginationController(
                 cache.setActivePage(ctxKey, targetPage)
                 isPageLoading = false
                 onLoadingChanged(false)
-                onPageApplied(cached.toPayload())
+                val cachedPayload = cached.toPayload()
+                onPageApplied(cachedPayload)
                 emitState()
+                syncExistingCachedThumbsAsync(ctxKey, targetPage, cachedPayload.submissions)
                 return
             }
         } else if (targetPage == 1) {
@@ -214,6 +226,7 @@ class GalleryPaginationController(
                     onFirstPageFetchedFromNetwork?.invoke(payload)
                 }
                 onPageApplied(payload)
+                syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
                 if (!payload.hasNext && cache.getCachedPageNumbersSet(ctxKey).containsAll((1..payload.page).toList())) {
                     reachedEndByPreload = true
                 }
@@ -536,6 +549,27 @@ class GalleryPaginationController(
         }
         // 回退翻上一页时，下一页条目可能已缓存了 prevUrl
         return cache.getPage(ctxKey, targetPage + 1)?.prevUrl
+    }
+
+    private fun syncExistingCachedThumbsAsync(
+        ctxKey: String,
+        page: Int,
+        submissions: List<com.furflix.app.data.model.Submission>
+    ) {
+        if (ctxKey.isEmpty() || submissions.isEmpty()) return
+        val specSnapshot = warmingSpec
+        thumbSyncJob?.cancel()
+        thumbSyncJob = scope.launch(Dispatchers.IO) {
+            val cachedIds = GalleryThumbnailPreheater.filterAlreadyCachedIds(
+                context = context,
+                submissions = submissions,
+                spec = specSnapshot
+            )
+            if (cachedIds.isNotEmpty() && ctxKey == currentContextKey) {
+                cache.markThumbsWarmed(ctxKey, page, cachedIds)
+                GalleryPageCache.persistDebounced(context)
+            }
+        }
     }
 
     private fun emitState() {

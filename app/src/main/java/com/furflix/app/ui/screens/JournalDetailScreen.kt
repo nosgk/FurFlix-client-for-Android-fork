@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -76,6 +77,7 @@ fun JournalDetailScreen(
     journalId: String,
     viewModel: JournalDetailViewModel,
     onBack: () -> Unit,
+    onNavigateToMyPage: (() -> Unit)? = null,
     onAuthorClick: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
@@ -101,8 +103,21 @@ fun JournalDetailScreen(
             },
             hazeState = hazeState,
             navigationIcon = {
-                androidx.compose.material3.IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back)
+                        )
+                    }
+                    if (onNavigateToMyPage != null) {
+                        androidx.compose.material3.IconButton(onClick = onNavigateToMyPage) {
+                            Icon(
+                                Icons.Default.Home,
+                                contentDescription = stringResource(R.string.action_go_my_page)
+                            )
+                        }
+                    }
                 }
             }
         )
@@ -139,6 +154,9 @@ private fun JournalDetailContent(
     onAuthorClick: (String) -> Unit
 ) {
     val scrollState = rememberScrollState()
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.furflix.app.translate.ui.LocalTranslationScrolling provides scrollState.isScrollInProgress
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -153,7 +171,11 @@ private fun JournalDetailContent(
             category = TranslationCategory.TITLE,
             singleRequest = true
         )
-        TranslatableAutoEffect(titleEntry, prefs)
+        TranslatableAutoEffect(
+            entry = titleEntry,
+            prefs = prefs,
+            priority = com.furflix.app.translate.data.TranslationPriority.VIEWPORT_PRIMARY
+        )
         val titleState by titleEntry.state.collectAsStateWithLifecycle()
         val titleMode = prefs.displayMode(TranslationCategory.TITLE)
         val titleSuccess = titleState as? TranslationUiState.Success
@@ -271,7 +293,12 @@ private fun JournalDetailContent(
             )
             val bodyState by bodyEntry.state.collectAsStateWithLifecycle()
             val bodyMode = prefs.displayMode(TranslationCategory.JOURNAL)
-            TranslatableAutoEffect(bodyEntry, prefs)
+            TranslatableAutoEffect(
+                entry = bodyEntry,
+                prefs = prefs,
+                priority = com.furflix.app.translate.data.TranslationPriority.VIEWPORT_PRIMARY,
+                delayMs = 150L
+            )
 
             Column(
                 modifier = Modifier
@@ -365,5 +392,6 @@ private fun JournalDetailContent(
         }
 
         Spacer(modifier = Modifier.height(40.dp))
+    }
     }
 }

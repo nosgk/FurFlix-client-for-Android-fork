@@ -86,6 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationDisplayMode
 import com.furflix.app.translate.ui.TranslatableAutoEffect
+import com.furflix.app.translate.ui.trackViewportVisibility
 import com.furflix.app.translate.ui.TranslatableText
 import com.furflix.app.translate.ui.TranslationCaption
 import com.furflix.app.translate.ui.TranslationIconButton
@@ -467,7 +468,23 @@ fun UserProfileScreen(
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.weight(1f)
                 ) {
-                CompositionLocalProvider(LocalEstimatedCardWidthPx provides cardWidthPx) {
+                val userThumbCtx = remember(selectedTab, paginationState.contextKey, paginationState.currentPage) {
+                    if ((selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES) &&
+                        paginationState.contextKey.isNotEmpty()
+                    ) {
+                        com.furflix.app.ui.components.GalleryThumbContext(
+                            paginationState.contextKey,
+                            paginationState.currentPage
+                        )
+                    } else {
+                        null
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                    com.furflix.app.ui.components.LocalGalleryThumbContext provides userThumbCtx,
+                    com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
+                ) {
                 GalleryScrollMemory(
                     galleryKey = galleryScrollKey,
                     handle = timelineHandle,
@@ -1815,7 +1832,14 @@ private fun BioCard(
     var translatedOverflow by remember { mutableStateOf(false) }
     val translationPrefs = rememberTranslationPrefs()
     val entry = rememberTranslationEntry(text, text, TranslationCategory.USER_PROFILE)
-    TranslatableAutoEffect(entry, translationPrefs)
+    val bioVisible = com.furflix.app.translate.ui.rememberViewportVisibility()
+    TranslatableAutoEffect(
+        entry = entry,
+        prefs = translationPrefs,
+        isVisible = bioVisible.value,
+        priority = com.furflix.app.translate.data.TranslationPriority.VIEWPORT_PRIMARY,
+        delayMs = 150L
+    )
     val state by entry.state.collectAsStateWithLifecycle()
     val mode = translationPrefs.displayMode(TranslationCategory.USER_PROFILE)
     // 富文本（HtmlTextView）给不出"已溢出"信号：按长度阈值近似判断折叠需求
@@ -1828,6 +1852,7 @@ private fun BioCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .trackViewportVisibility(bioVisible)
             .clip(RoundedCornerShape(20.dp))
             .background(DarkSurface)
             .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
@@ -2169,16 +2194,13 @@ private fun JournalCard(
         text = journal.title,
         category = TranslationCategory.TITLE
     )
-    // 与卡片标题同款防抖：快速滑动时不打翻译服务，停稳 500ms 才送翻
-    LaunchedEffect(entry, prefs.enabled, prefs.titleAuto) {
-        if (prefs.enabled && prefs.titleAuto) {
-            kotlinx.coroutines.delay(500)
-            val s = entry.state.value
-            if (s is com.furflix.app.translate.ui.TranslationUiState.Idle && !s.autoAttempted) {
-                entry.translateAuto()
-            }
-        }
-    }
+    // 与卡片标题同款防抖：停稳、处于激活页且未在滚动时送翻，离开即取消
+    TranslatableAutoEffect(
+        entry = entry,
+        prefs = prefs,
+        priority = com.furflix.app.translate.data.TranslationPriority.VIEWPORT_ITEM,
+        delayMs = 500L
+    )
 
     Card(
         shape = RoundedCornerShape(16.dp),

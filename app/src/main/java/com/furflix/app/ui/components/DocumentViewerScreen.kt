@@ -445,13 +445,25 @@ fun DocumentViewerScreen(
                 }
                 else -> {
                     // 翻译控制条（复用小说阅读器：段落数 + 粒度快切 + 全文翻译）
+                    val blockEntriesList = remember(paragraphBlocks) { paragraphBlocks.map { it.entries } }
                     AnimatedVisibility(
                         visible = controlsVisible,
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
                         Column {
-                            StoryReaderHeader(allEntries, paragraphs.size, prefs, settings, scope)
+                            StoryReaderHeader(
+                                entries = allEntries,
+                                paragraphCount = paragraphs.size,
+                                prefs = prefs,
+                                settings = settings,
+                                scope = scope,
+                                blockEntries = blockEntriesList,
+                                visibleRangeProvider = {
+                                    val vis = listState.layoutInfo.visibleItemsInfo
+                                    if (vis.isEmpty()) 0..0 else vis.first().index..vis.last().index
+                                }
+                            )
                             androidx.compose.material3.HorizontalDivider(color = BorderDark, thickness = 1.dp)
                         }
                     }

@@ -15,11 +15,11 @@ class GalleryPageStoreTest {
     )
 
     @Test
-    fun `cached works count deduplicates across visited and preloaded warmed pages`() {
+    fun `cached works count deduplicates only actually cached thumbnails across visited and preloaded pages`() {
         val store = GalleryPageStore()
         val ctx = "search:fox"
 
-        // Page 1 visited: 3 unique works
+        // Page 1 visited HTML loaded, before any thumbnail finishes caching count stays 0
         store.putVisitedPage(
             ctx,
             GalleryPagePayload(
@@ -29,8 +29,15 @@ class GalleryPageStoreTest {
                 hasPrev = false
             )
         )
-        assertEquals(3, store.getCachedWorksCount(ctx))
+        assertEquals(0, store.getCachedWorksCount(ctx))
         assertEquals(listOf(1), store.getCachedPageNumbers(ctx))
+
+        // Foreground rendering caches 2 thumbnails on page 1, then batch syncs "103"
+        store.markThumbWarmed(ctx, 1, "101")
+        store.markThumbWarmed(ctx, 1, "102")
+        assertEquals(2, store.getCachedWorksCount(ctx))
+        store.markThumbsWarmed(ctx, 1, listOf("102", "103"))
+        assertEquals(3, store.getCachedWorksCount(ctx))
 
         // Page 2 preloaded, shares id "103" with page 1 and introduces "104", "105"
         store.putPreloadedPage(
@@ -42,7 +49,7 @@ class GalleryPageStoreTest {
                 hasPrev = true
             )
         )
-        // Before any thumbnail finishes warming, count stays 3 and cached pages stay [1]
+        // Before page 2 thumbnails finish warming, count stays 3 and cached pages stay [1]
         assertEquals(3, store.getCachedWorksCount(ctx))
         assertEquals(listOf(1), store.getCachedPageNumbers(ctx))
 
@@ -57,7 +64,7 @@ class GalleryPageStoreTest {
         assertEquals(5, store.getCachedWorksCount(ctx))
         assertEquals(listOf(1, 2), store.getCachedPageNumbers(ctx))
 
-        // Flipping to page 2 does not zero out page 1's cached count
+        // Flipping to page 2 preserves page 1's cached thumbnail count
         store.setActivePage(ctx, 2)
         assertEquals(5, store.getCachedWorksCount(ctx))
         assertEquals(listOf(1, 2), store.getCachedPageNumbers(ctx))
@@ -73,10 +80,12 @@ class GalleryPageStoreTest {
             ctxA,
             GalleryPagePayload(page = 1, submissions = listOf(sub("1"), sub("2")))
         )
+        store.markThumbsWarmed(ctxA, 1, listOf("1", "2"))
         store.putVisitedPage(
             ctxB,
             GalleryPagePayload(page = 1, submissions = listOf(sub("9")))
         )
+        store.markThumbWarmed(ctxB, 1, "9")
 
         assertEquals(2, store.getCachedWorksCount(ctxA))
         assertEquals(1, store.getCachedWorksCount(ctxB))
@@ -93,6 +102,7 @@ class GalleryPageStoreTest {
         val ctx = "user:exter512|favorites|nsfw=true"
 
         store.putVisitedPage(ctx, GalleryPagePayload(page = 1, submissions = listOf(sub("1")), hasNext = true, nextUrl = "https://www.furaffinity.net/favorites/exter512/100/next"))
+        store.markThumbWarmed(ctx, 1, "1")
         store.putPreloadedPage(ctx, GalleryPagePayload(page = 2, submissions = listOf(sub("2")), hasNext = true, nextUrl = "https://www.furaffinity.net/favorites/exter512/90/next"))
         store.markThumbWarmed(ctx, 2, "2")
         store.markPagePreheatCompleted(ctx, 2)

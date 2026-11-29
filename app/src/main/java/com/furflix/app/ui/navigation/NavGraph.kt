@@ -167,6 +167,11 @@ fun FurFlixNavGraph(
             modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
                 .zIndex(2f)
         )
+        val navigateToMyPage: () -> Unit = {
+            com.furflix.app.data.selection.SelectionStore.exit()
+            mainViewModel.setSelectedTab(com.furflix.app.viewmodel.MainViewModel.TAB_PROFILE)
+            navController.popBackStack(Routes.HOME, inclusive = false)
+        }
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
@@ -294,6 +299,7 @@ fun FurFlixNavGraph(
                 sourceKey = source,
                 onLoadMore = onLoadMore,
                 onBack = { navController.popBackStack() },
+                onNavigateToMyPage = navigateToMyPage,
                 onAuthorClick = { username -> navController.navigate(Routes.userProfile(username)) },
                 onNavigateToPost = { id -> navController.navigate(Routes.postDetail(id, source)) },
                 onOpenFolder = { folder ->
@@ -489,6 +495,7 @@ fun FurFlixNavGraph(
                 journalId = journalId,
                 viewModel = journalViewModel,
                 onBack = { navController.popBackStack() },
+                onNavigateToMyPage = navigateToMyPage,
                 onAuthorClick = { username -> navController.navigate(Routes.userProfile(username)) }
             )
         }

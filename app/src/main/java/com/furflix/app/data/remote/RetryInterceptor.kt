@@ -9,16 +9,24 @@ import java.io.IOException
  * GET 请求自动重试：网络异常 / 5xx / 429 时按 300/600/1200ms 退避重试，
  * 最多额外重试 [maxRetries] 次。图片（Coil fetcher）与页面抓取共用。
  */
-class RetryInterceptor(private val maxRetries: Int = 3) : Interceptor {
+class RetryInterceptor(
+    private val maxRetries: Int = 3,
+    private val retry5xxAnd429: Boolean = true
+) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        val call = chain.call()
         val url = request.url.toString()
         val attempts = if (request.method == "GET") maxRetries + 1 else 1
 
         var response: Response? = null
         var lastError: IOException? = null
         repeat(attempts) { attempt ->
+            if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                response?.close()
+                throw lastError ?: IOException("Canceled")
+            }
             try {
                 response?.close()
                 response = null
@@ -33,20 +41,28 @@ class RetryInterceptor(private val maxRetries: Int = 3) : Interceptor {
                     response = candidate
                     return candidate
                 }
-                if (attempt < attempts - 1 && (candidate.code >= 500 || candidate.code == 429)) {
-                    // 可重试状态：丢掉本次响应，退避后再来
+                val retryAfterSec = candidate.header("Retry-After")?.trim()?.toLongOrNull()
+                val shouldRetryStatus = retry5xxAnd429 &&
+                    (candidate.code >= 500 || candidate.code == 429) &&
+                    candidate.code != 513 &&
+                    (retryAfterSec == null || retryAfterSec <= 5L)
+                if (attempt < attempts - 1 && shouldRetryStatus) {
+                    // 可重试状态：丢掉本次响应，退避后再来（513 与长 Retry-After 交由上层或降档处理）
                     val backoffMs = BACKOFF_MS shl attempt.coerceIn(0, 2)
                     AppLog.warning(
                         "HttpRetry",
                         "HTTP ${candidate.code} retry ${attempt + 1}/$maxRetries in ${backoffMs}ms: $url"
                     )
                     candidate.close()
-                    Thread.sleep(backoffMs)
+                    sleepCancellable(call, backoffMs)
                     return@repeat
                 }
                 response = candidate
                 return candidate
             } catch (e: IOException) {
+                if (isCallCanceled(call, e)) {
+                    throw e
+                }
                 lastError = e
                 if (attempt < attempts - 1) {
                     val backoffMs = BACKOFF_MS shl attempt.coerceIn(0, 2)
@@ -54,7 +70,7 @@ class RetryInterceptor(private val maxRetries: Int = 3) : Interceptor {
                         "HttpRetry",
                         "IO ${e.javaClass.simpleName} retry ${attempt + 1}/$maxRetries in ${backoffMs}ms: $url (${e.message})"
                     )
-                    Thread.sleep(backoffMs)
+                    sleepCancellable(call, backoffMs)
                 } else {
                     AppLog.error(
                         "HttpRetry",
@@ -64,6 +80,29 @@ class RetryInterceptor(private val maxRetries: Int = 3) : Interceptor {
             }
         }
         throw lastError ?: IOException("Retry exhausted")
+    }
+
+    private fun isCallCanceled(call: okhttp3.Call, error: IOException): Boolean {
+        if (call.isCanceled() || Thread.currentThread().isInterrupted) return true
+        val msg = error.message ?: return false
+        return msg.contains("Canceled", ignoreCase = true)
+    }
+
+    private fun sleepCancellable(call: okhttp3.Call, totalMs: Long) {
+        var remaining = totalMs
+        while (remaining > 0L) {
+            if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                throw IOException("Canceled")
+            }
+            val slice = remaining.coerceAtMost(50L)
+            try {
+                Thread.sleep(slice)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("Canceled")
+            }
+            remaining -= slice
+        }
     }
 
     private companion object {

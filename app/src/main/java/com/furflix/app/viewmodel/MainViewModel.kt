@@ -586,6 +586,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val TAB_LATEST = 1
         const val TAB_SEARCH = 2
         const val TAB_WATCHLIST = 3
+        const val TAB_PROFILE = TAB_WATCHLIST
 
         /** 筛选连续调整的防抖窗口：最后一次调整后 450ms 才真正发请求。 */
         private const val SEARCH_RELOAD_DEBOUNCE_MS = 450L

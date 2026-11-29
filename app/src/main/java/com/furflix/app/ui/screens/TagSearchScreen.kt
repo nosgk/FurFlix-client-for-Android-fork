@@ -346,7 +346,15 @@ fun TagSearchScreen(
                     },
                     isList = effectiveSearchView == com.furflix.app.data.model.SearchResultView.LIST
                 )
-                CompositionLocalProvider(LocalEstimatedCardWidthPx provides tagCardWidthPx) {
+                val tagThumbCtx = remember(paginationState.contextKey, paginationState.currentPage) {
+                    paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                        com.furflix.app.ui.components.GalleryThumbContext(it, paginationState.currentPage)
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalEstimatedCardWidthPx provides tagCardWidthPx,
+                    com.furflix.app.ui.components.LocalGalleryThumbContext provides tagThumbCtx
+                ) {
                 Crossfade(targetState = effectiveSearchView, animationSpec = tween(300), label = "tagViewMode") { mode ->
                     when (mode) {
                         com.furflix.app.data.model.SearchResultView.MASONRY -> {
@@ -376,6 +384,9 @@ fun TagSearchScreen(
                                 detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
                             ) {
+                            CompositionLocalProvider(
+                                com.furflix.app.translate.ui.LocalTranslationScrolling provides staggeredState.isScrollInProgress
+                            ) {
                             LazyVerticalStaggeredGrid(
                                 columns = masonryGridCells(gridColumnsPref),
                                 state = staggeredState,
@@ -400,6 +411,7 @@ fun TagSearchScreen(
                                         onNextPage = { viewModel.nextPage() }
                                     )
                                 }
+                            }
                             }
                             }
                         }
@@ -430,6 +442,9 @@ fun TagSearchScreen(
                                 detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
                             ) {
+                            CompositionLocalProvider(
+                                com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
+                            ) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
@@ -448,6 +463,7 @@ fun TagSearchScreen(
                                         onNextPage = { viewModel.nextPage() }
                                     )
                                 }
+                            }
                             }
                             }
                         }
@@ -478,6 +494,9 @@ fun TagSearchScreen(
                                 detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
                             ) {
+                            CompositionLocalProvider(
+                                com.furflix.app.translate.ui.LocalTranslationScrolling provides gridState.isScrollInProgress
+                            ) {
                             LazyVerticalGrid(
                                 modifier = Modifier.fillMaxSize(),
                                 // 紧凑 = 自适应多列（160dp 下限），大图 = 固定 2 列
@@ -507,6 +526,7 @@ fun TagSearchScreen(
                                         onNextPage = { viewModel.nextPage() }
                                     )
                                 }
+                            }
                             }
                             }
                         }

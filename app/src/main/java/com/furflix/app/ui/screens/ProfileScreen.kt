@@ -307,11 +307,16 @@ fun ProfileScreen(
             )
         }
 
+        val parentTranslationActive = com.furflix.app.translate.ui.LocalTranslationActive.current
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = false,
             modifier = Modifier.weight(1f)
         ) { page ->
+            val subTabActive = parentTranslationActive && pagerState.currentPage == page
+            CompositionLocalProvider(
+                com.furflix.app.translate.ui.LocalTranslationActive provides subTabActive
+            ) {
             when (page) {
                 0 -> FavoritesContent(
                     submissions = favoritesList,
@@ -402,6 +407,7 @@ fun ProfileScreen(
                     scrollToTopTrigger = scrollToTopTrigger,
                     onWarmVisibleStats = onWarmVisibleStats
                 )
+            }
             }
         }
     }
@@ -573,7 +579,15 @@ private fun MyFavoritesContent(
                 columnsPref = columnsPref,
                 isList = viewMode == GalleryViewMode.LIST
             )
-            CompositionLocalProvider(LocalEstimatedCardWidthPx provides favCardWidthPx) {
+            val favThumbCtx = remember(paginationState.contextKey, paginationState.currentPage) {
+                paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                    com.furflix.app.ui.components.GalleryThumbContext(it, paginationState.currentPage)
+                }
+            }
+            CompositionLocalProvider(
+                LocalEstimatedCardWidthPx provides favCardWidthPx,
+                com.furflix.app.ui.components.LocalGalleryThumbContext provides favThumbCtx
+            ) {
             Crossfade(targetState = viewMode, animationSpec = tween(300), label = "favViewMode") { mode ->
                 when (mode) {
                     GalleryViewMode.MASONRY -> {
@@ -607,6 +621,9 @@ private fun MyFavoritesContent(
                             submissions = displaySubmissions,
                             detailSourceKey = "favorites",
                             modifier = Modifier.fillMaxSize()
+                        ) {
+                        CompositionLocalProvider(
+                            com.furflix.app.translate.ui.LocalTranslationScrolling provides staggeredState.isScrollInProgress
                         ) {
                         LazyVerticalStaggeredGrid(
                             state = staggeredState,
@@ -655,6 +672,7 @@ private fun MyFavoritesContent(
                             }
                         }
                         }
+                        }
                     }
                     GalleryViewMode.GRID -> {
                     val gridState = rememberLazyGridState()
@@ -687,6 +705,9 @@ private fun MyFavoritesContent(
                         submissions = displaySubmissions,
                         detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
+                    ) {
+                    CompositionLocalProvider(
+                        com.furflix.app.translate.ui.LocalTranslationScrolling provides gridState.isScrollInProgress
                     ) {
                     LazyVerticalGrid(
                         state = gridState,
@@ -731,6 +752,7 @@ private fun MyFavoritesContent(
                     }
                     }
                     }
+                    }
                     GalleryViewMode.LIST -> {
                     val listState = rememberLazyListState()
                     var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
@@ -762,6 +784,9 @@ private fun MyFavoritesContent(
                         submissions = displaySubmissions,
                         detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
+                    ) {
+                    CompositionLocalProvider(
+                        com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
                     ) {
                     LazyColumn(
                         state = listState,
@@ -796,6 +821,7 @@ private fun MyFavoritesContent(
                                 onNextPage = onNextPage
                             )
                         }
+                    }
                     }
                     }
                     }
@@ -1019,6 +1045,9 @@ private fun HistorySubmissionsContent(
                     indexOffset = 1,
                     modifier = Modifier.fillMaxSize()
                 ) {
+                CompositionLocalProvider(
+                    com.furflix.app.translate.ui.LocalTranslationScrolling provides staggeredState.isScrollInProgress
+                ) {
                 LazyVerticalStaggeredGrid(
                     state = staggeredState,
                     modifier = Modifier.fillMaxSize(),
@@ -1060,6 +1089,7 @@ private fun HistorySubmissionsContent(
                     }
                 }
                 }
+                }
             }
             GalleryViewMode.GRID -> {
                 val gridState = rememberLazyGridState()
@@ -1087,6 +1117,9 @@ private fun HistorySubmissionsContent(
                     submissions = displaySubmissions,
                     indexOffset = 1,
                     modifier = Modifier.fillMaxSize()
+                ) {
+                CompositionLocalProvider(
+                    com.furflix.app.translate.ui.LocalTranslationScrolling provides gridState.isScrollInProgress
                 ) {
                 LazyVerticalGrid(
                     state = gridState,
@@ -1120,6 +1153,7 @@ private fun HistorySubmissionsContent(
                     }
                 }
                 }
+                }
             }
             GalleryViewMode.LIST -> {
                 val listState = rememberLazyListState()
@@ -1148,6 +1182,9 @@ private fun HistorySubmissionsContent(
                     indexOffset = 1,
                     modifier = Modifier.fillMaxSize()
                 ) {
+                CompositionLocalProvider(
+                    com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1175,6 +1212,7 @@ private fun HistorySubmissionsContent(
                             onAuthorClick = { onNavigateToUser(it) }
                         )
                     }
+                }
                 }
                 }
             }

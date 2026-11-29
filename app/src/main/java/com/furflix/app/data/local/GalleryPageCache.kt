@@ -7,7 +7,9 @@ import com.furflix.app.data.model.SearchQueryStats
 import com.furflix.app.data.model.Submission
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +25,7 @@ import java.util.TreeMap
  * 全画廊共享的内存分页缓存（纯 Kotlin 实现，可直接做 JVM 单测）：
  * - 按 `contextKey`（画廊类型 + 查询词 + 筛选 + 排序 + 用户名/文件夹 + NSFW 口径）隔离上下文；
  * - 同一上下文内保存已访问页与后台预加载页，翻页直接命中内存列表（零重抓），切换上下文自然重置计数；
- * - 去重统计口诀：当前/已访问渲染页全部作品 ID + 后台预加载页已完成缩略图预热的作品 ID（按作品 ID 去重）。
+ * - 去重统计口径：仅统计已完成缩略图缓存/预热的作品 ID（含前台渲染成功与后台预热），按作品 ID 去重。
  */
 class GalleryPageStore(
     private val maxContexts: Int = DEFAULT_MAX_CONTEXTS,
@@ -171,6 +173,23 @@ class GalleryPageStore(
         if (changed) bumpRevision()
     }
 
+    fun markThumbsWarmed(contextKey: String, page: Int, submissionIds: Collection<String>) {
+        if (contextKey.isBlank() || submissionIds.isEmpty()) return
+        var changed = false
+        synchronized(lock) {
+            val bucket = buckets[contextKey] ?: return
+            val existing = bucket.pages[page] ?: return
+            val missing = submissionIds.filter { it.isNotEmpty() && it !in existing.warmedThumbIds }
+            if (missing.isNotEmpty()) {
+                bucket.pages[page] = existing.copy(
+                    warmedThumbIds = existing.warmedThumbIds + missing
+                )
+                changed = true
+            }
+        }
+        if (changed) bumpRevision()
+    }
+
     fun markPagePreheatCompleted(contextKey: String, page: Int) {
         var changed = false
         synchronized(lock) {
@@ -277,19 +296,13 @@ class GalleryPageStore(
         const val DEFAULT_MAX_PAGES_PER_CONTEXT = 80
 
         /**
-         * 统计口诀：已访问/当前渲染页的所有作品 + 后台预加载页已完成缩略图预热的作品，按作品 ID 去重。
+         * 统计口径：仅统计各页（当前/已访问渲染页与后台预加载页）真实已完成缩略图缓存/预热的作品，按作品 ID 去重。
          */
         fun computeCachedWorksCount(pages: Map<Int, CachedGalleryPage>): Int {
             val uniqueIds = HashSet<String>()
             for (entry in pages.values) {
-                if (entry.visited) {
-                    for (sub in entry.submissions) {
-                        if (sub.id.isNotEmpty()) uniqueIds.add(sub.id)
-                    }
-                } else {
-                    for (id in entry.warmedThumbIds) {
-                        if (id.isNotEmpty()) uniqueIds.add(id)
-                    }
+                for (id in entry.warmedThumbIds) {
+                    if (id.isNotEmpty()) uniqueIds.add(id)
                 }
             }
             return uniqueIds.size
@@ -314,9 +327,26 @@ object GalleryPageCache {
     @Volatile
     private var loadedFromDisk = false
 
-    fun ensureLoaded(context: Context) {
-        val target = cacheFile ?: File(context.applicationContext.cacheDir, "gallery_page_cache_v1.json")
+    private val persistLock = Any()
+    private val persistWriteLock = Any()
+    private var persistDebounceJob: Job? = null
+
+    private fun resolveCacheFile(context: Context): File =
+        cacheFile ?: File(context.applicationContext.cacheDir, "gallery_page_cache_v1.json")
             .also { cacheFile = it }
+
+    private fun writeSnapshotLocked(target: File) {
+        synchronized(persistWriteLock) {
+            runCatching {
+                val snap = store.snapshotForDisk()
+                val encoded = json.encodeToString(diskSerializer, snap)
+                target.writeText(encoded, Charsets.UTF_8)
+            }
+        }
+    }
+
+    fun ensureLoaded(context: Context) {
+        val target = resolveCacheFile(context)
         if (loadedFromDisk) return
         loadedFromDisk = true
         runCatching {
@@ -331,13 +361,19 @@ object GalleryPageCache {
     }
 
     fun persistAsync(context: Context) {
-        val target = cacheFile ?: File(context.applicationContext.cacheDir, "gallery_page_cache_v1.json")
-            .also { cacheFile = it }
+        val target = resolveCacheFile(context)
         diskScope.launch {
-            runCatching {
-                val snap = store.snapshotForDisk()
-                val encoded = json.encodeToString(diskSerializer, snap)
-                target.writeText(encoded, Charsets.UTF_8)
+            writeSnapshotLocked(target)
+        }
+    }
+
+    fun persistDebounced(context: Context, delayMs: Long = 800L) {
+        val target = resolveCacheFile(context)
+        synchronized(persistLock) {
+            persistDebounceJob?.cancel()
+            persistDebounceJob = diskScope.launch {
+                delay(delayMs)
+                writeSnapshotLocked(target)
             }
         }
     }

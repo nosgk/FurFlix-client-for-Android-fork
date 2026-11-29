@@ -141,6 +141,20 @@ data class TranslationConfig(
 )
 
 /**
+ * 翻译任务调度优先级（rank 越小越优先）：
+ * - [MANUAL]: 用户主动点击触发（最高优先）
+ * - [VIEWPORT_PRIMARY]: 当前主内容（作品/日志标题与正文描述等）
+ * - [VIEWPORT_ITEM]: 当前可视视口内条目（卡片标题、可视评论、标签等）
+ * - [PREFETCH_WINDOW]: 视口前后极小预加载窗口
+ */
+enum class TranslationPriority(val rank: Int) {
+    MANUAL(0),
+    VIEWPORT_PRIMARY(1),
+    VIEWPORT_ITEM(2),
+    PREFETCH_WINDOW(3),
+}
+
+/**
  * 中文跳过检测（蓝本 §10.4）：非空白码点中汉字占比 >25% 且不含假名或谚文 → 判中文。
  * 目标语言为 zh* 且原文判中文时跳过自动翻译。
  */

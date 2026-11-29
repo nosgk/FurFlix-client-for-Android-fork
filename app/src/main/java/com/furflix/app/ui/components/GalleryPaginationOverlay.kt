@@ -88,6 +88,13 @@ import com.furflix.app.data.model.GalleryPaginationState
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
+data class GalleryThumbContext(
+    val contextKey: String,
+    val page: Int
+)
+
+val LocalGalleryThumbContext = androidx.compose.runtime.compositionLocalOf<GalleryThumbContext?> { null }
+
 /**
  * 根据当前屏宽、列数设置与视图模式，算出与 [SubmissionCard] 同口径的缩略图预热参数，
  * 确保后台预热的 URL 档位与真正在屏幕绘制时完全一致。

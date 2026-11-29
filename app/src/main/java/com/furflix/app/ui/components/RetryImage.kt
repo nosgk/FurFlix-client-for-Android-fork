@@ -33,6 +33,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
 import coil3.network.HttpException
@@ -120,7 +122,7 @@ internal fun isNonRetryableImageError(t: Throwable?): Boolean {
 }
 
 @Composable
-fun rememberRetryImageState(url: String, maxRetries: Int = 1): RetryImageState =
+fun rememberRetryImageState(url: String, maxRetries: Int = 2): RetryImageState =
     remember(url, maxRetries) { RetryImageState(url, maxRetries) }
 
 /** 失败后的自动退避重试循环；成功/重试耗尽时静默；CF 通行证签发后自动再拉一次。 */
@@ -138,7 +140,13 @@ fun RetryEffect(state: RetryImageState) {
     }
     LaunchedEffect(state.lastError, state.attempt) {
         if (state.lastError == null || state.exhausted) return@LaunchedEffect
-        delay(300L shl state.attempt.coerceIn(0, 2))
+        val baseMs = when (state.attempt) {
+            0 -> 1500L
+            1 -> 3500L
+            else -> 6000L
+        }
+        val jitterMs = kotlin.random.Random.nextLong(0L, 451L)
+        delay(baseMs + jitterMs)
         state.retry()
     }
 }
@@ -160,6 +168,8 @@ fun RetrySubcomposeAsyncImage(
     interpolation: Int? = null,
     /** 高保真解码：强制 ARGB_8888 + 精确采样；null = 跟随组合树 */
     fidelity: Boolean? = null,
+    /** FA HTML 原生缩略图 URL（可选），供多档降级回落拦截器使用 */
+    nativeThumbUrl: String? = null,
     onLoading: () -> Unit = {},
     onSuccess: () -> Unit = {},
     onSettledError: () -> Unit = {},
@@ -170,19 +180,40 @@ fun RetrySubcomposeAsyncImage(
     // 组合树注入：调用点未显式传参时跟随 NavGraph 提供的全局偏好
     val effectiveInterpolation = interpolation ?: LocalImageInterpolation.current
     val effectiveFidelity = fidelity ?: LocalImageFidelity.current
+    val context = LocalContext.current
     val canonicalUrl = state.url.substringBefore('#')
-    SubcomposeAsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
-            .data(dataOverride ?: state.effectiveUrl)
+    val modelData = dataOverride ?: state.effectiveUrl
+    val bypassCache = dataOverride == null && canonicalUrl.isNotEmpty() &&
+        (state.attempt > 0 || state.manualRound > 0)
+    val request = remember(
+        context,
+        modelData,
+        canonicalUrl,
+        dataOverride,
+        bypassCache,
+        effectiveFidelity,
+        requestSize,
+        crossfadeMs,
+        nativeThumbUrl
+    ) {
+        ImageRequest.Builder(context)
+            .data(modelData)
             .apply {
                 if (dataOverride == null && canonicalUrl.isNotEmpty()) {
                     // 规范缓存键绑定到原 URL，消除重试片段导致的磁盘/内存缓存撕裂
                     diskCacheKey(canonicalUrl)
                     if (!effectiveFidelity) memoryCacheKey(canonicalUrl)
-                    if (state.manualRound > 0) {
+                    if (bypassCache) {
                         memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                         diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                     }
+                }
+                if (!nativeThumbUrl.isNullOrBlank()) {
+                    httpHeaders(
+                        NetworkHeaders.Builder()
+                            .set(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER, nativeThumbUrl)
+                            .build()
+                    )
                 }
                 // 详情页画质档位注入点：null = 默认按布局约束解码；
                 // Size.ORIGINAL = 不限解码尺寸（原图档）
@@ -190,8 +221,11 @@ fun RetrySubcomposeAsyncImage(
             }
             .crossfade(crossfadeMs)
             .applyImageQuality(effectiveFidelity)
-            .build(),
-        imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+            .build()
+    }
+    SubcomposeAsyncImage(
+        model = request,
+        imageLoader = ImageLoaderFactory.getInstance(context),
         contentDescription = contentDescription,
         modifier = modifier,
         contentScale = contentScale,

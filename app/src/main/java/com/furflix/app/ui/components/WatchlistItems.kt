@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.furflix.app.R
@@ -155,11 +156,23 @@ fun WatchlistGridItem(
             val displayUrl = remember(bannerUrl, cardWidthPx, quality) {
                 DynamicThumbnail(bannerUrl).bestThumbnailUrl(cardWidthPx, cardWidthPx * 0.75f, quality)
             }
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val bannerRequest = remember(context, displayUrl, bannerUrl) {
+                ImageRequest.Builder(context)
                     .data(displayUrl)
+                    .apply {
+                        if (bannerUrl.isNotBlank()) {
+                            httpHeaders(
+                                coil3.network.NetworkHeaders.Builder()
+                                    .set(DynamicThumbnail.NATIVE_THUMB_HEADER, bannerUrl)
+                                    .build()
+                            )
+                        }
+                    }
                     .crossfade(200)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = bannerRequest,
                 imageLoader = ImageLoaderFactory.getInstance(context),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,

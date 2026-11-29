@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.furflix.app.R
@@ -126,7 +127,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationDisplayMode
+import com.furflix.app.translate.data.TranslationPriority
 import com.furflix.app.translate.ui.LocalTagTranslationEnabled
+import com.furflix.app.translate.ui.LocalTranslationActive
+import com.furflix.app.translate.ui.LocalTranslationScrolling
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.TranslatableAutoEffect
 import com.furflix.app.translate.ui.TranslatableText
@@ -135,6 +139,11 @@ import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationIconButton
 import com.furflix.app.translate.ui.rememberTranslationEntry
 import com.furflix.app.translate.ui.rememberTranslationPrefs
+import com.furflix.app.translate.ui.rememberViewportVisibility
+import com.furflix.app.translate.ui.trackViewportVisibility
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.furflix.app.translate.ui.translationErrorBase
 import com.furflix.app.translate.ui.translationErrorText
 
@@ -145,6 +154,7 @@ fun PostDetailScreen(
     submissions: List<Submission>,
     onLoadMore: () -> Unit,
     onBack: () -> Unit,
+    onNavigateToMyPage: (() -> Unit)? = null,
     sourceKey: String = "main",
     onAuthorClick: (String) -> Unit = {},
     onNavigateToPost: (String) -> Unit = {},
@@ -246,10 +256,12 @@ fun PostDetailScreen(
         val currentPostId = effectiveSubmissions.getOrNull(page)?.id ?: initialPostId
 
         LaunchedEffect(currentPostId) {
+            val hadCachedDetail = viewModel.submissionDetails.value.containsKey(currentPostId)
             viewModel.loadSubmission(currentPostId)
-            // 与网页端对齐收藏状态：内存里的详情可能来自若干分钟前的预取，
-            // 收藏在站点/其它设备上改过时本地会滞后，进入详情页时后台重抓一次
-            viewModel.syncSubmissionFromRemote(currentPostId)
+            // 仅当进入时命中预取/内存缓存，才在后台复核收藏状态；冷加载已抓取最新远端 HTML，避免双发 /view/ 请求
+            if (hadCachedDetail) {
+                viewModel.syncSubmissionFromRemote(currentPostId)
+            }
         }
 
         val submission = submissionDetailsMap[currentPostId]
@@ -285,6 +297,11 @@ fun PostDetailScreen(
         // 点空白处切换底栏显隐：tap 不被子级 clickable 消费时冒泡到这里
         // （图片/按钮/卡片等可点元素不受影响），沉浸式看图再点一下唤回
         var bottomBarVisible by remember { mutableStateOf(true) }
+        val isActiveDetailPage = pagerState.currentPage == page && !pagerState.isScrollInProgress
+        CompositionLocalProvider(
+            LocalTranslationActive provides isActiveDetailPage,
+            LocalTranslationScrolling provides scrollState.isScrollInProgress
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -377,7 +394,11 @@ fun PostDetailScreen(
                                     category = TranslationCategory.TITLE,
                                     singleRequest = true
                                 )
-                                TranslatableAutoEffect(titleEntry, translationPrefs)
+                                TranslatableAutoEffect(
+                                    entry = titleEntry,
+                                    prefs = translationPrefs,
+                                    priority = TranslationPriority.VIEWPORT_PRIMARY
+                                )
                                 val titleState by titleEntry.state.collectAsStateWithLifecycle()
                                 val titleSuccess = titleState as? TranslationUiState.Success
                                 val titleMode = translationPrefs.displayMode(TranslationCategory.TITLE)
@@ -672,22 +693,44 @@ fun PostDetailScreen(
                 }
             }
 
-            // Back arrow top-left
-            Box(
+            // Back arrow & optional My Page ("小房子") shortcut top-left
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(top = 48.dp, start = 16.dp)
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center
+                    .padding(top = 48.dp, start = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = Color.White
-                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = Color.White
+                    )
+                }
+                if (onNavigateToMyPage != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .clickable { onNavigateToMyPage() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Home,
+                            contentDescription = stringResource(R.string.action_go_my_page),
+                            tint = Color.White
+                        )
+                    }
+                }
             }
 
             // 详情页右上角此处原有一个悬浮的标题翻译开关，已按要求移除：标题旁的
@@ -859,6 +902,7 @@ fun PostDetailScreen(
                     onClose = { showDescriptionStory = false }
                 )
             }
+        }
         }
     }
 }
@@ -1208,13 +1252,17 @@ private fun FlashHeroContent(
         contentAlignment = Alignment.Center
     ) {
         if (posterUrl.isNotEmpty()) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val posterContext = LocalContext.current
+            val posterRequest = remember(posterContext, posterUrl) {
+                ImageRequest.Builder(posterContext)
                     .data(posterUrl)
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = posterRequest,
                 contentDescription = null,
-                imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+                imageLoader = ImageLoaderFactory.getInstance(posterContext),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1283,12 +1331,16 @@ private fun AuthorCard(
                     )
             )
             if (sub.authorAvatar.isNotEmpty()) {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val avatarContext = LocalContext.current
+                val avatarRequest = remember(avatarContext, sub.authorAvatar) {
+                    ImageRequest.Builder(avatarContext)
                         .data(sub.authorAvatar)
                         .crossfade(true)
-                        .build(),
-                    imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+                        .build()
+                }
+                SubcomposeAsyncImage(
+                    model = avatarRequest,
+                    imageLoader = ImageLoaderFactory.getInstance(avatarContext),
                     contentDescription = sub.author,
                     modifier = Modifier
                         .size(48.dp)
@@ -1605,6 +1657,9 @@ private fun TagsSection(
 ) {
     val prefs = rememberTranslationPrefs()
     val tagToggle = LocalTagTranslationEnabled.current
+    val translationActive = LocalTranslationActive.current
+    val scrolling = LocalTranslationScrolling.current
+    val tagsVisible = rememberViewportVisibility()
     // 页面开关存在时完全接管；否则读全局 translateTagsAuto（蓝本两层开关）
     val auto = tagToggle?.value ?: prefs.tagsAuto
     val entries = remember(tags) {
@@ -1614,14 +1669,31 @@ private fun TagsSection(
         onDispose { entries.forEach { it.cancel() } }
     }
 
-    // 批量翻译靠缓存 + in-flight 合并；键含 prefs.enabled：偏好晚到（首帧默认值）时补触发；
-    // 页面开关再次打开时对失败条目重试
-    LaunchedEffect(prefs.enabled, auto) {
-        if (prefs.enabled && auto) {
-            entries.forEach { entry ->
+    // 视口优先 + 受限并发：标签区进入可视窗口且非滑动/切页状态才发起（并发封顶 4 路），滑走或关开关立即中止自动请求
+    LaunchedEffect(entries, prefs.enabled, auto, translationActive, scrolling, tagsVisible.value) {
+        if (!prefs.enabled || !auto || !translationActive || scrolling || !tagsVisible.value) {
+            entries.forEach { it.cancelAutoIfRunning() }
+            return@LaunchedEffect
+        }
+        delay(250L)
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            for (entry in entries) {
                 val s = entry.state.value
-                if (s is TranslationUiState.Idle && !s.autoAttempted || s is TranslationUiState.Failed) {
-                    entry.translate()
+                if ((s is TranslationUiState.Idle && !s.autoAttempted) || s is TranslationUiState.Failed) {
+                    launch {
+                        semaphore.withPermit {
+                            val latest = entry.state.value
+                            if ((latest is TranslationUiState.Idle && !latest.autoAttempted) ||
+                                latest is TranslationUiState.Failed
+                            ) {
+                                entry.translateAndWait(
+                                    auto = true,
+                                    priority = TranslationPriority.VIEWPORT_ITEM
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1661,6 +1733,7 @@ private fun TagsSection(
     }
     Spacer(modifier = Modifier.height(10.dp))
     FlowRow(
+        modifier = Modifier.trackViewportVisibility(tagsVisible),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1925,18 +1998,32 @@ private fun AuthorGalleryTile(
             )
             .clickable(onClick = onClick)
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+        val tilePxInt = tilePx.toInt().coerceAtLeast(100)
+        val tileRequest = remember(context, thumbUrl, submission.thumbnailUrl, tilePxInt) {
+            ImageRequest.Builder(context)
                 .data(thumbUrl)
-                .size(tilePx.toInt().coerceAtLeast(100), tilePx.toInt().coerceAtLeast(100))
+                .size(tilePxInt, tilePxInt)
                 .apply {
                     if (thumbUrl.isNotEmpty()) {
                         diskCacheKey(thumbUrl)
                         memoryCacheKey(thumbUrl)
                     }
+                    if (submission.thumbnailUrl.isNotBlank()) {
+                        httpHeaders(
+                            coil3.network.NetworkHeaders.Builder()
+                                .set(
+                                    com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER,
+                                    submission.thumbnailUrl
+                                )
+                                .build()
+                        )
+                    }
                 }
                 .crossfade(180)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = tileRequest,
             imageLoader = ImageLoaderFactory.getInstance(context),
             contentDescription = submission.title,
             placeholder = ColorPainter(DarkSurfaceVariant),
@@ -2077,11 +2164,19 @@ private fun DescriptionContent(
     )
     val state by entry.state.collectAsStateWithLifecycle()
     val mode = prefs.displayMode(TranslationCategory.DESCRIPTION)
-    TranslatableAutoEffect(entry, prefs)
+    val descVisible = rememberViewportVisibility()
+    TranslatableAutoEffect(
+        entry = entry,
+        prefs = prefs,
+        isVisible = descVisible.value,
+        priority = TranslationPriority.VIEWPORT_PRIMARY,
+        delayMs = 200L
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .trackViewportVisibility(descVisible)
             .clip(RoundedCornerShape(16.dp))
             .background(CardBackground)
             .border(1.dp, BorderDark, RoundedCornerShape(16.dp))

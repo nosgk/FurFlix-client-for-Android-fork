@@ -20,9 +20,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,8 +41,10 @@ import com.furflix.app.data.model.Submission
 import com.furflix.app.translate.data.StoryGranularity
 import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationDisplayMode
+import com.furflix.app.translate.data.TranslationPriority
 import com.furflix.app.translate.data.TranslationSettings
 import com.furflix.app.translate.data.TranslationUiPrefs
+import com.furflix.app.translate.ui.LocalTranslationActive
 import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.rememberTranslationPrefs
@@ -49,7 +54,8 @@ import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.MutedText
 import com.furflix.app.ui.theme.SubtleGray
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -98,7 +104,14 @@ fun StoryReader(sub: Submission) {
             .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
             .padding(16.dp)
     ) {
-        StoryReaderHeader(allEntries, paragraphs.size, prefs, settings, scope)
+        StoryReaderHeader(
+            entries = allEntries,
+            paragraphCount = paragraphs.size,
+            prefs = prefs,
+            settings = settings,
+            scope = scope,
+            blockEntries = entriesByParagraph
+        )
         Spacer(Modifier.height(12.dp))
         paragraphs.forEachIndexed { pIndex, paragraph ->
             StoryParagraph(
@@ -119,12 +132,31 @@ fun StoryReaderHeader(
     paragraphCount: Int,
     prefs: TranslationUiPrefs,
     settings: TranslationSettings,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    blockEntries: List<List<TranslationEntry>>? = null,
+    visibleRangeProvider: (() -> IntRange)? = null,
 ) {
     val states = entries.map { it.state.collectAsStateWithLifecycle().value }
     val successCount = states.count { it is TranslationUiState.Success }
     val loading = states.any { it is TranslationUiState.Loading }
     val hasPending = states.any { it is TranslationUiState.Idle || it is TranslationUiState.Failed }
+    var batchJob by remember(entries) { mutableStateOf<Job?>(null) }
+    val translationActive = LocalTranslationActive.current
+
+    DisposableEffect(entries) {
+        onDispose {
+            batchJob?.cancel()
+            batchJob = null
+            entries.forEach { it.cancelIfLoading() }
+        }
+    }
+    LaunchedEffect(translationActive) {
+        if (!translationActive) {
+            batchJob?.cancel()
+            batchJob = null
+            entries.forEach { it.cancelIfLoading() }
+        }
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Icon(
@@ -166,24 +198,78 @@ fun StoryReaderHeader(
                 )
             }
             Spacer(Modifier.width(4.dp))
-            // 全文翻译：有未译单元 → 探针首发（失败不空发剩余）；全部完成 → 整体切换显示
+            // 全文翻译：加载中再次点击立即取消；有未译单元按当前视口最近优先+受限并发推进，绝不一次性轰炸全篇
             TextButton(
                 onClick = {
-                    if (loading) return@TextButton
+                    if (loading || batchJob?.isActive == true) {
+                        batchJob?.cancel()
+                        batchJob = null
+                        entries.forEach { it.cancelIfLoading() }
+                        return@TextButton
+                    }
                     if (!hasPending) {
                         entries.forEach { it.translate() } // Success 态 = 切换显示
                     } else {
-                        scope.launch {
-                            val pending = entries.filter {
-                                it.state.value is TranslationUiState.Idle ||
-                                    it.state.value is TranslationUiState.Failed
+                        val blocks = blockEntries ?: entries.map { listOf(it) }
+                        val indexedItems = blocks.flatMapIndexed { blockIdx, blockList ->
+                            blockList.mapIndexed { innerIdx, item ->
+                                Triple(blockIdx, innerIdx, item)
                             }
-                            if (pending.isEmpty()) return@launch
-                            pending.first().translate()
-                            val firstResult = pending.first().state.first { it !is TranslationUiState.Loading }
-                            // 首单元失败（如未配 key）：错误已落在对应段落上，不批量空发
-                            if (firstResult is TranslationUiState.Failed) return@launch
-                            pending.drop(1).forEach { it.translate() }
+                        }
+                        fun isPendingState(state: TranslationUiState): Boolean =
+                            state is TranslationUiState.Idle || state is TranslationUiState.Failed
+
+                        fun distanceToRange(blockIdx: Int, range: IntRange): Int = when {
+                            blockIdx < range.first -> range.first - blockIdx
+                            blockIdx > range.last -> blockIdx - range.last
+                            else -> 0
+                        }
+
+                        batchJob?.cancel()
+                        batchJob = scope.launch {
+                            val claimed = HashSet<TranslationEntry>()
+                            fun nextNearestPending(): Pair<TranslationEntry, TranslationPriority>? {
+                                val range = visibleRangeProvider?.invoke() ?: 0..0
+                                val best = indexedItems
+                                    .asSequence()
+                                    .filter { (_, _, e) ->
+                                        e !in claimed && isPendingState(e.state.value)
+                                    }
+                                    .minWithOrNull(
+                                        compareBy<Triple<Int, Int, TranslationEntry>>(
+                                            { distanceToRange(it.first, range) },
+                                            { it.first },
+                                            { it.second }
+                                        )
+                                    ) ?: return null
+                                claimed.add(best.third)
+                                val dist = distanceToRange(best.first, range)
+                                val priority = when {
+                                    dist == 0 -> TranslationPriority.VIEWPORT_PRIMARY
+                                    dist <= 3 -> TranslationPriority.VIEWPORT_ITEM
+                                    else -> TranslationPriority.PREFETCH_WINDOW
+                                }
+                                return best.third to priority
+                            }
+
+                            val (probeEntry, _) = nextNearestPending() ?: return@launch
+                            probeEntry.translateAndWait(
+                                auto = false,
+                                priority = TranslationPriority.MANUAL
+                            )
+                            if (probeEntry.state.value is TranslationUiState.Failed) return@launch
+
+                            coroutineScope {
+                                val workerCount = 3
+                                repeat(workerCount) {
+                                    launch {
+                                        while (true) {
+                                            val next = synchronized(claimed) { nextNearestPending() } ?: break
+                                            next.first.translateAndWait(auto = false, priority = next.second)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 },

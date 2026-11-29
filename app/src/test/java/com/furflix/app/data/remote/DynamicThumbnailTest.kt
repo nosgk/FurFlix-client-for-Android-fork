@@ -79,4 +79,42 @@ class DynamicThumbnailTest {
         assertEquals(odd, DynamicThumbnail(odd).bestThumbnailUrl(500f, 500f, 600))
         assertEquals(odd, DynamicThumbnail(odd).bestThumbnailUrl(500f, 500f, 200))
     }
+
+    @Test
+    fun `fallbackUrls puts requested then native then prioritizes 200`() {
+        val requested = "https://t.furaffinity.net/66586891@600-1791160058.jpg#retry=1"
+        val native = "https://t.furaffinity.net/66586891@300-1791160058.jpg"
+        assertEquals(
+            listOf(
+                "https://t.furaffinity.net/66586891@600-1791160058.jpg",
+                "https://t.furaffinity.net/66586891@300-1791160058.jpg",
+                "https://t.furaffinity.net/66586891@200-1791160058.jpg",
+                "https://t.furaffinity.net/66586891@400-1791160058.jpg",
+            ),
+            DynamicThumbnail.fallbackUrls(requested, native)
+        )
+    }
+
+    @Test
+    fun `fallbackUrls deduplicates identical requested and native tiers`() {
+        val requested = "https://t.furaffinity.net/66586891@200-1791160058.jpg"
+        assertEquals(
+            listOf(
+                "https://t.furaffinity.net/66586891@200-1791160058.jpg",
+                "https://t.furaffinity.net/66586891@300-1791160058.jpg",
+                "https://t.furaffinity.net/66586891@400-1791160058.jpg",
+                "https://t.furaffinity.net/66586891@600-1791160058.jpg",
+            ),
+            DynamicThumbnail.fallbackUrls(requested, requested)
+        )
+    }
+
+    @Test
+    fun `fallbackUrls returns clean url unchanged when pattern is non tiered`() {
+        val odd = "https://a.furaffinity.net/someuser.gif#retry=2"
+        assertEquals(
+            listOf("https://a.furaffinity.net/someuser.gif"),
+            DynamicThumbnail.fallbackUrls(odd)
+        )
+    }
 }

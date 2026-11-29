@@ -63,6 +63,7 @@ object ImageLoaderFactory {
     private fun buildFaImageRequest(original: Request): Request {
         val host = original.url.host
         val builder = original.newBuilder()
+            .removeHeader(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
             .header("User-Agent", UserAgent.current())
             .header("Referer", "https://www.furaffinity.net/")
         // 图片端 Fetch Metadata 拟真：*.furaffinity.net 为 same-site，其余域为 cross-site，
@@ -73,6 +74,95 @@ object ImageLoaderFactory {
             builder.header("Cookie", cookiesStr)
         }
         return builder.build()
+    }
+
+    /**
+     * 对 `t.furaffinity.net` 缩略图执行受限超时（10s 连接 / 8s 读取）与多档降级回落：
+     * 请求档位 -> HTML 原生档位 -> @200（边缘缓存命中率最高）等（单次加载最多尝试 3 档）。
+     * 调用已取消时立即中止，绝不发起额外回落请求。
+     */
+    private fun proceedWithThumbFallback(
+        chain: okhttp3.Interceptor.Chain,
+        firstRequest: Request,
+        nativeThumbHint: String?
+    ): okhttp3.Response {
+        val isThumbHost = firstRequest.method == "GET" &&
+            firstRequest.url.host.equals("t.furaffinity.net", ignoreCase = true)
+        if (!isThumbHost) {
+            return chain.proceed(firstRequest)
+        }
+
+        val candidates = com.furflix.app.data.remote.DynamicThumbnail
+            .fallbackUrls(firstRequest.url.toString(), nativeThumbHint)
+            .take(3)
+        if (candidates.size <= 1) {
+            val timedChain = chain
+                .withConnectTimeout(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .withReadTimeout(8_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return timedChain.proceed(firstRequest)
+        }
+
+        val call = chain.call()
+        val timedChain = chain
+            .withConnectTimeout(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .withReadTimeout(8_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        val cleanNative = nativeThumbHint?.substringBefore('#')?.trim()
+        var lastError: java.io.IOException? = null
+
+        for (idx in candidates.indices) {
+            if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                throw lastError ?: java.io.IOException("Canceled")
+            }
+            val candidateUrl = candidates[idx]
+            val attemptReq = if (idx == 0) {
+                firstRequest
+            } else {
+                firstRequest.newBuilder().url(candidateUrl).build()
+            }
+            try {
+                val resp = timedChain.proceed(attemptReq)
+                val cfMitigated = resp.header("Cf-Mitigated")?.lowercase()
+                if (cfMitigated == "challenge" || cfMitigated == "block") {
+                    return resp
+                }
+                if (resp.isSuccessful) {
+                    if (idx > 0) {
+                        com.furflix.app.data.log.AppLog.info(
+                            "ImageFallback",
+                            "Recovered thumb tier ${idx + 1}/${candidates.size}: $candidateUrl"
+                        )
+                    }
+                    return resp
+                }
+                val shouldFallback = resp.code >= 500 ||
+                    resp.code == 429 ||
+                    (resp.code == 404 && idx == 0 && !cleanNative.isNullOrEmpty() && candidateUrl != cleanNative)
+                if (idx < candidates.lastIndex && shouldFallback) {
+                    com.furflix.app.data.log.AppLog.warning(
+                        "ImageFallback",
+                        "HTTP ${resp.code} on $candidateUrl -> trying fallback tier"
+                    )
+                    resp.close()
+                    continue
+                }
+                return resp
+            } catch (e: java.io.IOException) {
+                val canceled = call.isCanceled() ||
+                    Thread.currentThread().isInterrupted ||
+                    (e.message?.contains("Canceled", ignoreCase = true) == true)
+                if (canceled) throw e
+                lastError = e
+                if (idx < candidates.lastIndex) {
+                    com.furflix.app.data.log.AppLog.warning(
+                        "ImageFallback",
+                        "${e.javaClass.simpleName} on $candidateUrl -> trying fallback tier"
+                    )
+                } else {
+                    throw e
+                }
+            }
+        }
+        throw lastError ?: java.io.IOException("Thumbnail fallback exhausted")
     }
 
     private fun isCfChallengeResponse(response: Response): Boolean {
@@ -107,10 +197,17 @@ object ImageLoaderFactory {
             }
             .addInterceptor { chain ->
                 val original = chain.request()
+                val nativeThumbHint = original.header(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
                 val faHost = FaMediaClient.isFaHost(original.url.host)
-                val firstRequest = if (faHost) buildFaImageRequest(original) else original
+                val firstRequest = if (faHost) {
+                    buildFaImageRequest(original)
+                } else {
+                    original.newBuilder()
+                        .removeHeader(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
+                        .build()
+                }
                 val startedAt = System.currentTimeMillis()
-                val response = chain.proceed(firstRequest)
+                val response = proceedWithThumbFallback(chain, firstRequest, nativeThumbHint)
                 val elapsedMs = System.currentTimeMillis() - startedAt
                 val hdrs = if (faHost) LogHttpSummary.formatResponseHeaders(response) else ""
                 // 图片 CDN 命中 CF 挑战：合并到 CloudflareGate 仅静默飞行（不主动弹模态框），
@@ -162,8 +259,8 @@ object ImageLoaderFactory {
                 }
                 response
             }
-            // 图片请求底层只额外重试 1 次（5xx/429/IO），避免与 UI RetryImageState 叠加产生 16x 重试风暴
-            .addInterceptor(RetryInterceptor(maxRetries = 1))
+            // 网络瞬断/连接重置允许底层重试 1 次；5xx/429 与 513 交给上层 CDN 降档与 UI 重试，避免叠加重试风暴
+            .addInterceptor(RetryInterceptor(maxRetries = 1, retry5xxAnd429 = false))
             .addInterceptor(ImageLoadProgressInterceptor())
             .build()
         okHttpClient = client

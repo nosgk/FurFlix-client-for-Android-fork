@@ -33,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import com.furflix.app.R
 import com.furflix.app.data.remote.DynamicThumbnail
@@ -94,16 +95,39 @@ fun ProgressiveImageContent(
         }
 
         val imageModifier = if (fixedSized) Modifier.matchParentSize() else Modifier.fillMaxWidth()
+        val heroContext = LocalContext.current
+        val fidelity = LocalImageFidelity.current
+        val placeholderRequest = remember(heroContext, placeholderUrl, resolvedLocal, fidelity, listThumbnailUrl) {
+            if (placeholderUrl != null && resolvedLocal == null) {
+                ImageRequest.Builder(heroContext)
+                    .data(placeholderUrl)
+                    .diskCacheKey(placeholderUrl)
+                    .apply {
+                        if (!fidelity) memoryCacheKey(placeholderUrl)
+                        if (!listThumbnailUrl.isNullOrBlank()) {
+                            httpHeaders(
+                                coil3.network.NetworkHeaders.Builder()
+                                    .set(
+                                        com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER,
+                                        listThumbnailUrl
+                                    )
+                                    .build()
+                            )
+                        }
+                    }
+                    .applyImageQuality(fidelity)
+                    .build()
+            } else {
+                null
+            }
+        }
 
         // 底层占位（缓存命中即零流量出图）。有本地副本时跳过：本地解码是瞬时的事，
         // 占位只会白白多拉一次网络缩略图——那正是"已下载还要联网"的一部分。
-        if (placeholderUrl != null && resolvedLocal == null) {
+        if (placeholderRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(placeholderUrl)
-                    .applyImageQuality(LocalImageFidelity.current)
-                    .build(),
-                imageLoader = ImageLoaderFactory.getInstance(LocalContext.current),
+                model = placeholderRequest,
+                imageLoader = ImageLoaderFactory.getInstance(heroContext),
                 contentDescription = null,
                 contentScale = contentScale,
                 // 占位只在原图就位前短暂可见：插值档位跟随全局，放大时同样平滑

@@ -2,21 +2,24 @@ package com.furflix.app.translate.data
 
 import android.content.Context
 import android.os.SystemClock
+import com.furflix.app.data.lifecycle.AppLifecycleTracker
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.jsoup.parser.Parser
 import java.io.IOException
 import java.net.ConnectException
@@ -70,8 +73,9 @@ class TranslationService private constructor(private val context: Context) {
     private val settings = TranslationSettings.getInstance(context)
     private val cache = TranslationCache.getInstance(context)
 
-    // 请求在自有 scope 中执行：调用方（UI entry）取消不影响在飞请求，结果照常入缓存
+    // 共享作用域供引用计数单飞协程承载：当最后一个等待方取消时自动取消底层任务
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scheduler = TranslationTaskScheduler(scope = scope, nowMs = SystemClock::elapsedRealtime)
 
     private val baseClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -92,86 +96,36 @@ class TranslationService private constructor(private val context: Context) {
         }
     }
 
-    // ---- 全局并发槽位（maxConcurrency 服务级生效，公平队列）----
-
-    private val slotMutex = Mutex()
-    private var activeSlots = 0
-    private val slotWaiters = ArrayDeque<CompletableDeferred<Unit>>()
-
-    private suspend fun acquireSlot(max: Int) {
-        val waiter = slotMutex.withLock {
-            if (activeSlots < max.coerceAtLeast(1)) {
-                activeSlots++
-                null
-            } else {
-                CompletableDeferred<Unit>().also { slotWaiters.add(it) }
-            }
-        }
-        waiter?.await() // 由 release 直接移交槽位，不再触碰 activeSlots
-    }
-
-    private suspend fun releaseSlot() {
-        slotMutex.withLock {
-            val next = slotWaiters.removeFirstOrNull()
-            if (next != null) next.complete(Unit)
-            else activeSlots--
-        }
-    }
-
-    // ---- 两次请求"发起"之间的最小间隔 ----
-
-    private val intervalMutex = Mutex()
-
-    @Volatile
-    private var lastStartAt = 0L
-
-    private suspend fun paceInterval(intervalMs: Int) {
-        if (intervalMs <= 0) return
-        intervalMutex.withLock {
-            val wait = lastStartAt + intervalMs - SystemClock.elapsedRealtime()
-            if (wait > 0) delay(wait)
-            lastStartAt = SystemClock.elapsedRealtime()
-        }
-    }
-
-    // ---- in-flight 合并（key 与缓存 key 同构；批量标签翻译收益巨大）----
-
-    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    // ---- 视口优先调度 + 引用计数单飞去重（全部等待方离开即取消底层 HTTP）----
 
     suspend fun translate(
         text: String,
         config: TranslationConfig,
         singleRequest: Boolean = false,
         contentIsHtml: Boolean = false,
+        priority: TranslationPriority = TranslationPriority.VIEWPORT_ITEM,
     ): String {
         if (text.isBlank()) throw TranslationException(TranslationErrors.NOTHING)
         val key = cacheKey(config, text)
         cache.get(key)?.let { return it }
 
-        inFlight[key]?.let { return it.await() }
-
-        val deferred = CompletableDeferred<String>()
-        val winner = inFlight.putIfAbsent(key, deferred)
-        if (winner != null) return winner.await()
-
-        scope.launch {
-            try {
-                val translated = runPipeline(text, config, singleRequest, contentIsHtml)
-                cache.put(key, translated, config.cacheLimit)
-                deferred.complete(translated)
-            } catch (e: Throwable) {
-                deferred.completeExceptionally(
-                    if (e is CancellationException) {
-                        TranslationException(TranslationErrors.CANCELLED)
-                    } else {
-                        e
-                    }
-                )
-            } finally {
-                inFlight.remove(key, deferred)
-            }
+        if (priority != TranslationPriority.MANUAL) {
+            AppLifecycleTracker.suspendUntilForeground()
         }
-        return deferred.await() // 调用方取消只中断等待，管道照常完成并写缓存
+        currentCoroutineContext().ensureActive()
+
+        return scheduler.runDeduplicated(key, priority) { effectivePriority ->
+            cache.get(key)?.let { return@runDeduplicated it }
+            val translated = runPipeline(
+                text = text,
+                config = config,
+                singleRequest = singleRequest,
+                contentIsHtml = contentIsHtml,
+                priorityProvider = effectivePriority,
+            )
+            cache.put(key, translated, config.cacheLimit)
+            translated
+        }
     }
 
     /** 缓存 key：provider|model|目标语言|原文（model 仅 openai 参与，防换模型串结果）。 */
@@ -187,6 +141,7 @@ class TranslationService private constructor(private val context: Context) {
         config: TranslationConfig,
         singleRequest: Boolean,
         contentIsHtml: Boolean,
+        priorityProvider: () -> TranslationPriority,
     ): String {
         when (config.provider) {
             TranslationProvider.OPENAI -> if (config.apiKey.isBlank()) {
@@ -219,12 +174,12 @@ class TranslationService private constructor(private val context: Context) {
             val payload = if (contentIsHtml && !profile.htmlIn) htmlToText(chunk) else chunk
             parts.add(
                 try {
-                    executeChunk(payload, profile, config)
+                    executeChunk(payload, profile, config, priorityProvider)
                 } catch (e: TranslationException) {
                     // [FurFlix] Google translateHtml 会拒绝 FA 畸形 HTML 块（属性缺空格、
                     // 空属性值紧跟无引号值等，规则无法穷举）→ 400 时降级为剥标签纯文本重译
                     if (contentIsHtml && profile.htmlIn && e.code == 400) {
-                        executeChunk(htmlToText(chunk), profile, config)
+                        executeChunk(htmlToText(chunk), profile, config, priorityProvider)
                     } else {
                         throw e
                     }
@@ -238,25 +193,26 @@ class TranslationService private constructor(private val context: Context) {
         content: String,
         profile: TranslationRequestProfile,
         config: TranslationConfig,
+        priorityProvider: () -> TranslationPriority,
     ): String {
         var last: TranslationException? = null
         for (attempt in 0..config.retryCount) {
-            acquireSlot(config.maxConcurrency)
-            try {
-                paceInterval(config.requestIntervalMs)
-                val record = executeRecord(content, profile, config)
-                if (record.ok) return record.parsed.orEmpty()
-                val e = TranslationException(
-                    record.errorMessage ?: TranslationErrors.NETWORK,
-                    record.errorCode,
-                    record.errorDetail,
-                )
-                last = e
-                if (!e.isRetryable) throw e
-                if (attempt < config.retryCount) delay(minOf(500L * (attempt + 1), 3000L))
-            } finally {
-                releaseSlot()
+            currentCoroutineContext().ensureActive()
+            val priority = priorityProvider()
+            val record = scheduler.withSlot(config.maxConcurrency, priority) {
+                currentCoroutineContext().ensureActive()
+                scheduler.paceInterval(config.requestIntervalMs)
+                executeRecord(content, profile, config)
             }
+            if (record.ok) return record.parsed.orEmpty()
+            val e = TranslationException(
+                record.errorMessage ?: TranslationErrors.NETWORK,
+                record.errorCode,
+                record.errorDetail,
+            )
+            last = e
+            if (!e.isRetryable) throw e
+            if (attempt < config.retryCount) delay(minOf(500L * (attempt + 1), 3000L))
         }
         throw last ?: TranslationException(TranslationErrors.NETWORK)
     }
@@ -321,8 +277,10 @@ class TranslationService private constructor(private val context: Context) {
         }
 
         return try {
-            withContext(Dispatchers.IO) {
-                clientFor(config.timeoutSeconds).newCall(builder.build()).execute().use { resp ->
+            val call = clientFor(config.timeoutSeconds).newCall(builder.build())
+            executeAsync(call).use { resp ->
+                currentCoroutineContext().ensureActive()
+                withContext(Dispatchers.IO) {
                     val status = resp.code
                     val respBody = resp.body.string()
                     val respHeaders = resp.headers.names().map { it to resp.header(it).orEmpty() }
@@ -360,7 +318,7 @@ class TranslationService private constructor(private val context: Context) {
                             val parsed = try {
                                 extractTranslation(respBody, profile)
                             } catch (e: TranslationException) {
-                                return@use base.copy(
+                                return@withContext base.copy(
                                     ok = false,
                                     errorMessage = e.message,
                                     errorCode = status,
@@ -372,10 +330,33 @@ class TranslationService private constructor(private val context: Context) {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
             failRecord(startedAt, mapIOExceptionMessage(e), null, null)
         }
     }
+
+    private suspend fun executeAsync(call: Call): Response =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.failure(e))
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.success(response))
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
 
     private fun failRecord(startedAt: Long, message: String, code: Int?, detail: String?) =
         TranslationProbeResult(

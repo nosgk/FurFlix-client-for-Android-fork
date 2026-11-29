@@ -64,11 +64,14 @@ import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.MutedText
 import com.furflix.app.ui.theme.SubtleGray
 import com.furflix.app.translate.data.TranslationCategory
+import com.furflix.app.translate.data.TranslationPriority
 import com.furflix.app.translate.ui.TranslatableAutoEffect
 import com.furflix.app.translate.ui.TranslatableText
 import com.furflix.app.translate.ui.TranslationIconButton
 import com.furflix.app.translate.ui.rememberTranslationEntry
 import com.furflix.app.translate.ui.rememberTranslationPrefs
+import com.furflix.app.translate.ui.rememberViewportVisibility
+import com.furflix.app.translate.ui.trackViewportVisibility
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -322,7 +325,14 @@ private fun CommentThreadRow(
 ) {
     val prefs = rememberTranslationPrefs()
     val entry = rememberTranslationEntry(comment.id, comment.text, TranslationCategory.COMMENT)
-    TranslatableAutoEffect(entry, prefs)
+    val isNearViewport = rememberViewportVisibility()
+    TranslatableAutoEffect(
+        entry = entry,
+        prefs = prefs,
+        isVisible = isNearViewport.value,
+        priority = TranslationPriority.VIEWPORT_ITEM,
+        delayMs = 350L
+    )
 
     var flashOn by remember(comment.id) { mutableStateOf(false) }
     val flashColor by animateColorAsState(
@@ -344,6 +354,7 @@ private fun CommentThreadRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .trackViewportVisibility(isNearViewport)
             // flash 底色最先画：连接线与内容都压在其上，高亮脉冲不再盖掉指示线
             .background(flashColor)
             .drawWithContent {
