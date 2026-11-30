@@ -96,7 +96,7 @@ object DownloadManager {
         val host = runCatching { java.net.URI(workUrl).host.orEmpty() }.getOrDefault("")
         val sameSite = com.furflix.app.data.remote.FaMediaClient.isSameSiteFaHost(host)
         val requestBuilder = Request.Builder().url(workUrl)
-            .header("User-Agent", com.furflix.app.data.remote.UserAgent.current())
+            .header("User-Agent", com.furflix.app.data.remote.UserAgent.requestUa())
             .header("Referer", REFERER)
         when {
             ext in AUDIO_EXTS -> com.furflix.app.data.remote.FurHeaders.applyMediaHints(requestBuilder, sameSite)

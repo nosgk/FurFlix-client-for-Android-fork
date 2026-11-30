@@ -65,8 +65,9 @@ object FurAffinityScraper {
     // UA 全链路单一来源（UserAgent）：设备真实 WebView UA。cf_clearance 按 UA
     // 绑定校验，抓取与验证两链路必须同 UA，否则验证通过后重试仍被拒、验证
     // 对话框循环弹出（2026-10-08 实机事故）；解析层以该 UA 下 FA 的实际形态为准。
+    // requestUa() 在复用窗口内锁定签发 clearance 的那个 UA（弱网/多 WebView 时序防漂移）。
     val USER_AGENT: String
-        get() = UserAgent.current()
+        get() = UserAgent.requestUa()
 
     const val FA_BASE = "https://www.furaffinity.net"
 

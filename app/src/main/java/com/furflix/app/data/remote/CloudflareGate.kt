@@ -189,11 +189,14 @@ sealed class CloudflareGatePhase {
  *  - 并发命中拦截的任意多个请求通过 [acquireAndAwait] **合并为同一次验证飞行**
  *    （同一时刻最多一个静默 WebView / 一个人工对话框），统一等待同一个
  *    [CompletableDeferred]，通过后各自带新凭证恰好重试一次；
- *  - **复用窗口**：请求发出后、验证恰在其返回前完成（`lastResolvedAtMs > requestStartedAtMs`），
- *    或刚通过不久（[RECENT_PASS_GRACE_MS] 内）——直接复用刚签发的凭证重试，
- *    不再为"迟到的 403"重新拉起验证；
- *  - **冷却**：用户关闭验证框 / 连续失败后进入冷却窗口，窗口内新请求直接失败，
- *    杜绝"弹窗风暴 / 死循环重试"；
+ *  - **复用窗口**：请求发出后、验证恰在其返回前完成（`lastResolvedAtMs > requestStartedAtMs`，
+ *    弱网下迟到数十秒也认，见 [LATE_RESPONSE_REUSE_MS]），或刚通过不久
+ *    （[RECENT_PASS_GRACE_MS] 内）——直接复用刚签发的凭证重试，不再为"迟到的 403" 重新拉起验证；
+ *  - **失败冷却**：只有验证**失败过**才进入冷却——连续失败 2 次后固定 20 秒内
+ *    新请求直接失败（成功即清零计数），杜绝"弱网下反复过验证"的死循环；
+ *    用户主动关闭对话框有 45s 最低冷却；
+ *  - **断网短路**：[networkAvailable] 探测到无可用出口时直接失败，不拉起注定超时的
+ *    静默 WebView；
  *  - 仅静默模式（`allowInteractive = false`，后台图片/预取请求）永不弹模态框。
  *
  * 验证 cookie 由 WebView 落入系统 CookieManager，getCookiesString 合并读取，
@@ -207,11 +210,18 @@ object CloudflareGate {
      */
     private const val AWAIT_TIMEOUT_MS = 210_000L
 
-    /** 用户关闭人工验证框后的冷却：期内不再重新拉起验证 */
+    /** 用户主动关闭人工验证框后的冷却（期内不再重新拉起验证） */
     const val INTERACTIVE_CANCEL_COOLDOWN_MS = 45_000L
 
-    /** 静默/超时连续失败 2 次后的冷却 */
+    /** 静默/超时连续失败 2 次后的固定冷却 */
     const val FAILURE_COOLDOWN_MS = 20_000L
+
+    /**
+     * 迟到响应的复用窗口：请求在验证通过**之前**发出、因弱网直到通过后才收到
+     * 挑战/403——它带的是旧请求头，此时直接复用刚签发的 clearance 重试一次，
+     * 而不是为一条迟到响应再拉起一轮验证。
+     */
+    const val LATE_RESPONSE_REUSE_MS = 60_000L
 
     /** 刚通过验证后的复用宽限：期内到达的迟到拦截直接复用新凭证 */
     const val RECENT_PASS_GRACE_MS = 2_500L
@@ -233,6 +243,13 @@ object CloudflareGate {
      * 不会互相争抢 CookieManager。
      */
     var silentCanceller: (() -> Unit)? = null
+
+    /**
+     * 弱网/断网探测（应用壳注入）：网络不可用/未验证时静默 WebView 必然失败，
+     * 直接短路不发飞行（如实失败给调用方，由 UI 出网络错误），避免"明知不通
+     * 还一轮轮过验证"。
+     */
+    var networkAvailable: (() -> Boolean)? = null
 
     /**
      * 验证通过回执的收尾钩子（应用壳注入）：执行各 HTTP 客户端的连接池驱逐——
@@ -285,6 +302,7 @@ object CloudflareGate {
         clockMs = { System.currentTimeMillis() }
         silentLauncher = null
         silentCanceller = null
+        networkAvailable = null
         onResolved = null
     }
 
@@ -330,18 +348,28 @@ object CloudflareGate {
         var needLaunch = false
         var merged = false
         val deferred: CompletableDeferred<Boolean>
+        // 网络探测放在锁外：跨进程 binder 调用不该占住单飞锁
+        val networkOk = networkAvailable?.invoke() ?: true
         synchronized(this) {
             val idle = _phase.value is CloudflareGatePhase.Idle
             val now = clockMs()
-            if (idle && lastResolutionPassed && lastResolvedAtMs > 0L &&
-                (lastResolvedAtMs > requestStartedAtMs || now - lastResolvedAtMs <= RECENT_PASS_GRACE_MS)
-            ) {
-                AppLog.debug("CFGate", "Reusing recent CF clearance within grace window for $url")
+            val lateResponseFromBeforePass = lastResolutionPassed && lastResolvedAtMs > 0L &&
+                lastResolvedAtMs > requestStartedAtMs &&
+                now - lastResolvedAtMs <= LATE_RESPONSE_REUSE_MS
+            val justPassed = lastResolutionPassed && lastResolvedAtMs > 0L &&
+                now - lastResolvedAtMs <= RECENT_PASS_GRACE_MS
+            if (idle && (lateResponseFromBeforePass || justPassed)) {
+                AppLog.debug("CFGate", "Reusing recent CF clearance for $url (late=$lateResponseFromBeforePass)")
                 return true
             }
             if (idle && now < cooldownUntilMs) {
                 val remainMs = (cooldownUntilMs - now).coerceAtLeast(0L)
                 AppLog.warning("CFGate", "CF gate in cooldown (${remainMs}ms left); skipping flight for $url")
+                return false
+            }
+            if (idle && !networkOk) {
+                // 弱网/断网：验证 WebView 起不来，拉起只会白耗 20s 并加剧"频繁过验证"
+                AppLog.warning("CFGate", "Network unavailable; skipping CF flight for $url")
                 return false
             }
             if (idle) {
@@ -427,7 +455,10 @@ object CloudflareGate {
         }
     }
 
-    /** 当前飞行失败（静默失败/超时）：计入失败计数，连续 2 次进入冷却。 */
+    /**
+     * 当前飞行失败（静默失败/超时/网络不可用）：计入失败计数，
+     * 连续失败 2 次后进入固定 [FAILURE_COOLDOWN_MS] 冷却（成功即清零）。
+     */
     private fun failFlight(onlyIf: CompletableDeferred<Boolean>? = null) {
         var cancelSilent = false
         var failures = 0

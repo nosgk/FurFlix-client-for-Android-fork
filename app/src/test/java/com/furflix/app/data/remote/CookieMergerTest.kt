@@ -118,6 +118,37 @@ class CookieMergerTest {
         assertTrue(out.contains("sfw=1"))
     }
 
+    // ---------------------------------------------------------------- 已验证快照回落（弱网）
+
+    @Test
+    fun `verified snapshot fills missing runtime cf cookies`() {
+        val out = CookieMerger.merge(
+            session = session,
+            runtime = emptyMap(),
+            verifiedCf = mapOf("cf_clearance" to "VERIFIED", "a" to "must-not-leak"),
+        )
+
+        // 弱网下运行时读不到 clearance 时，必须由已验证快照接住
+        assertTrue(out.contains("cf_clearance=VERIFIED"))
+        // 快照只收 CF 系键，非 CF 项不得混入
+        assertFalse(out.contains("must-not-leak"))
+    }
+
+    @Test
+    fun `verified snapshot beats stale session but never runtime`() {
+        val out = CookieMerger.merge(
+            session = session + mapOf("cf_clearance" to "SESSION-OLD"),
+            runtime = mapOf("cf_clearance" to "RUNTIME-NEW"),
+            verifiedCf = mapOf("cf_clearance" to "VERIFIED", "__cf_bm" to "bm-verified"),
+        )
+
+        assertTrue("运行时仍最权威", out.contains("cf_clearance=RUNTIME-NEW"))
+        assertFalse(out.contains("SESSION-OLD"))
+        assertFalse(out.contains("cf_clearance=VERIFIED"))
+        // 运行时缺失的其它 CF 键由已验证快照补齐
+        assertTrue(out.contains("__cf_bm=bm-verified"))
+    }
+
     // ---------------------------------------------------------------- 脏键清理
 
     @Test

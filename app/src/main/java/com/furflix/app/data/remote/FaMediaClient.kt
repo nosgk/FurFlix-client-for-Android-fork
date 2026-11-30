@@ -83,7 +83,7 @@ object FaMediaClient {
 
     private fun buildMediaRequest(original: Request): Request {
         val builder = original.newBuilder()
-            .header("User-Agent", UserAgent.current())
+            .header("User-Agent", UserAgent.requestUa())
             .header("Referer", "https://www.furaffinity.net/")
         FurHeaders.applyMediaHints(builder, sameSite = isSameSiteFaHost(original.url.host))
         val cookies = runCatching { FurAffinityScraper.getCookiesString() }.getOrDefault("")

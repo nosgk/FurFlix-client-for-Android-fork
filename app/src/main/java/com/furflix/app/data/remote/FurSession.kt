@@ -72,6 +72,9 @@ object FurSession {
         CookieMerger.merge(
             session = sessionCookies,
             runtime = parseCm(),
+            // 弱网下 CookieManager 读取可能滞后/为空：用最近一次验证通过时
+            // 被 CF 实际认可的 CF cookie 快照接住，避免误判成需要重新过验证
+            verifiedCf = CloudflareCredentialStore.cfCookies(),
             forceNsfw = forceNsfw,
         )
 
@@ -95,6 +98,8 @@ object FurSession {
      * FCCDCF / FCNEC 等只是 Cloudflare/consent cookie,不算登录。
      */
     fun setCookiesFromWebView(cookiesString: String) {
+        // 新登录/身份切换：上一条凭证快照不再代表当前会话
+        CloudflareCredentialStore.clear()
         sessionCookies.clear()
         cookiesString.split(";").forEach { cookie ->
             val parts = cookie.trim().split("=", limit = 2)
@@ -107,6 +112,9 @@ object FurSession {
             }
         }
         applySessionCookiesToCookieManager()
+        // 登录 WebView 可能已顺带通过挑战：把其中的 CF 凭证也快照下来，
+        // 后续抓取/图片请求直接复用同一套已生效的请求头
+        CloudflareCredentialStore.capture(UserAgent.current(), parseCm())
 
         val hasAuthCookie = sessionCookies.containsKey("a")
         loggedIn = hasAuthCookie
@@ -157,10 +165,14 @@ object FurSession {
         }
         dropStaleCfSessionCookies()
         cookieManager.flush()
+        // 快照"被 CF 实际认可"的请求头（CF cookie + 签发时 UA）：
+        // 弱网下现取 CookieManager 可能滞后，后续请求优先复用这份凭证
+        CloudflareCredentialStore.capture(UserAgent.current(), runtime)
     }
 
     fun clearSession() {
         sessionCookies.clear()
+        CloudflareCredentialStore.clear()
         loggedIn = false
         username = ""
         cookieManager.removeAllCookies(null)

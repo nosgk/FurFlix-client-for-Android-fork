@@ -83,9 +83,16 @@ object UserAgent {
     /** 网络请求使用的 UA：设备真实 WebView UA */
     fun current(): String = current.value
 
-    /** 从当前 UA 解析 Chromium 主版本（Client Hints 与其保持自洽） */
+    /**
+     * 出站 FA 请求的 User-Agent：最近一次验证通过时签发 clearance 的那个 UA 仍
+     * 在复用窗口内时优先用它（cf_clearance 按 UA 绑定，弱网/多 WebView 时序下
+     * 任何 UA 漂移都会让请求被判挑战，进而触发不必要的重新验证）。
+     */
+    fun requestUa(): String = CloudflareCredentialStore.validUserAgent() ?: current()
+
+    /** 从请求 UA 解析 Chromium 主版本（Client Hints 与其保持自洽） */
     fun chromiumMajorVersion(): Int =
-        Regex("""Chrome/(\d+)""").find(current())?.groupValues?.get(1)?.toIntOrNull() ?: 131
+        Regex("""Chrome/(\d+)""").find(requestUa())?.groupValues?.get(1)?.toIntOrNull() ?: 131
 
     /** 低熵 Client Hint 品牌三元组（与 [current] 版本/平台自洽，Android WebView 形态） */
     fun secChUa(): String {

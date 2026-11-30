@@ -57,6 +57,19 @@ class FurFlixApp : Application() {
         com.furflix.app.data.remote.CloudflareGate.silentCanceller = {
             com.furflix.app.data.remote.CloudflareSilentVerifier.cancelActive()
         }
+        // 弱网/断网短路：验证 WebView 在无可用出口时必然超时失败，一轮轮拉起
+        // 只会表现为"反复过验证"。只认 VALIDATED（系统已确认能连通互联网）的
+        // 活动网络；探测异常时按可用处理，不误伤验证链路。
+        com.furflix.app.data.remote.CloudflareGate.networkAvailable = {
+            runCatching {
+                val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                val network = cm?.activeNetwork
+                val caps = network?.let { cm.getNetworkCapabilities(it) }
+                caps != null &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }.getOrDefault(true)
+        }
         // 验证通过即驱逐全链路 OkHttp 连接池（抓取 / 图片 / 媒体流 / 下载）：
         // 旧连接带被拒历史，不清池重试仍 403
         com.furflix.app.data.remote.CloudflareGate.onResolved = {

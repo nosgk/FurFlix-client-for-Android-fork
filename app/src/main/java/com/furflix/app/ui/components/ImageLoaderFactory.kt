@@ -64,7 +64,7 @@ object ImageLoaderFactory {
         val host = original.url.host
         val builder = original.newBuilder()
             .removeHeader(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
-            .header("User-Agent", UserAgent.current())
+            .header("User-Agent", UserAgent.requestUa())
             .header("Referer", "https://www.furaffinity.net/")
         // 图片端 Fetch Metadata 拟真：*.furaffinity.net 为 same-site，其余域为 cross-site，
         // 与 UA 同源自洽，避免矛盾的 Fetch Metadata 触发 Cloudflare/CDN 拦截

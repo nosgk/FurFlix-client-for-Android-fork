@@ -242,6 +242,110 @@ class CloudflareChallengeTest {
         }
     }
 
+    // ------------------------------------------------ 弱网：失败冷却（连续 2 次、固定 20s）/ 断网短路
+
+    @Test
+    fun `cooldown starts only after two consecutive failures`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            var now = 1_000L
+            CloudflareGate.clockMs = { now }
+            CloudflareGate.silentLauncher = { /* 静默验证悬置，由 promote 触发失败 */ }
+
+            // 第一次失败：按旧语义不进入冷却
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                CloudflareGate.acquireAndAwait(
+                    url = "https://t.furaffinity.net/example.jpg",
+                    allowInteractive = false
+                )
+            }
+            CloudflareGate.promoteToInteractive()
+            assertFalse(first.await())
+            assertFalse(CloudflareGate.isCoolingDown())
+
+            // 连续第二次失败：进入固定 20s 冷却
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                CloudflareGate.acquireAndAwait(
+                    url = "https://t.furaffinity.net/example.jpg",
+                    allowInteractive = false
+                )
+            }
+            CloudflareGate.promoteToInteractive()
+            assertFalse(second.await())
+            assertTrue(CloudflareGate.isCoolingDown())
+
+            now += CloudflareGate.FAILURE_COOLDOWN_MS - 1
+            assertTrue(CloudflareGate.isCoolingDown())
+            now += 1
+            assertFalse(CloudflareGate.isCoolingDown())
+        } finally {
+            CloudflareGate.resetForTest()
+        }
+    }
+
+    @Test
+    fun `offline network skips verification flight`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            val launches = AtomicInteger(0)
+            CloudflareGate.silentLauncher = { launches.incrementAndGet() }
+            CloudflareGate.networkAvailable = { false }
+
+            assertFalse(
+                CloudflareGate.acquireAndAwait(
+                    url = "https://www.furaffinity.net/",
+                    allowInteractive = true
+                )
+            )
+            assertEquals("断网时不得拉起验证 WebView", 0, launches.get())
+        } finally {
+            CloudflareGate.resetForTest()
+        }
+    }
+
+    @Test
+    fun `verification success resets consecutive failure counter`() = runBlocking {
+        CloudflareGate.resetForTest()
+        try {
+            var now = 1_000L
+            CloudflareGate.clockMs = { now }
+            CloudflareGate.silentLauncher = { CloudflareGate.promoteToInteractive() }
+
+            // 连续两次失败 → 冷却
+            repeat(2) {
+                CloudflareGate.acquireAndAwait(
+                    url = "https://t.furaffinity.net/a.jpg",
+                    allowInteractive = false
+                )
+            }
+            assertTrue(CloudflareGate.isCoolingDown())
+
+            // 冷却结束后成功通过：失败计数清零、冷却清空
+            now += CloudflareGate.FAILURE_COOLDOWN_MS
+            CloudflareGate.silentLauncher = { CloudflareGate.resolve() }
+            assertTrue(
+                CloudflareGate.acquireAndAwait(
+                    url = "https://www.furaffinity.net/",
+                    allowInteractive = true
+                )
+            )
+            assertFalse(CloudflareGate.isCoolingDown())
+
+            // 计数已清零：越过凭证复用宽限后再单独失败一次，不应触发冷却
+            now += CloudflareGate.LATE_RESPONSE_REUSE_MS + 1
+            CloudflareGate.silentLauncher = { CloudflareGate.promoteToInteractive() }
+            assertFalse(
+                CloudflareGate.acquireAndAwait(
+                    url = "https://t.furaffinity.net/a.jpg",
+                    allowInteractive = false
+                )
+            )
+            assertFalse(CloudflareGate.isCoolingDown())
+        } finally {
+            CloudflareGate.resetForTest()
+        }
+    }
+
     @Test
     fun `simplified chinese security verification title is detected as challenge`() {
         val cnInterstitialHtml = """
