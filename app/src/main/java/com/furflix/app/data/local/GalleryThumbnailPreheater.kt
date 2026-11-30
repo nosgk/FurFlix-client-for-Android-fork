@@ -13,6 +13,7 @@ import com.furflix.app.ui.components.ImageLoaderFactory
 import com.furflix.app.ui.components.applyFidelity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -37,7 +38,8 @@ data class ThumbnailWarmingSpec(
  * - 严格只预热缩略图（[Submission.thumbnailUrl] 协商档位），绝不触碰详情原图；
  * - 单页内限制最大并发为 [MAX_CONCURRENT_THUMBNAILS]（5 路），避免打满网络与内存；
  * - 全局内存 Set 去重，跳过已预热过的同 URL+保真口径缩略图；
- * - 单张加载失败只忽略该张，绝不阻塞整页/后续页预热；响应协程取消立即中止。
+ * - 单张失败按 [ThumbnailRetryPolicy] 自动补拉（1.5s/3.5s/6s + 抖动）；补拉耗尽后
+ *   只忽略该张，绝不阻塞整页/后续页预热；响应协程取消立即中止（含重试等待）。
  */
 object GalleryThumbnailPreheater {
 
@@ -71,6 +73,13 @@ object GalleryThumbnailPreheater {
         return Triple(url, widthPx.toInt(), heightPx.toInt())
     }
 
+    /**
+     * 预热一页缩略图，接入与前台单图加载相同的失败自动重试节奏
+     * （[ThumbnailRetryPolicy]：1.5s/3.5s/6s 三档 + 抖动）：
+     * 首轮失败的图会自动补拉，只有三轮后仍失败的才计入
+     * [WarmBatchResult.failedCount]（无缩略图 URL 的条目除外，那类不重试）。
+     * 协程取消时立即中止（含重试等待），不产生额外请求。
+     */
     suspend fun warmPageThumbnails(
         context: Context,
         submissions: List<Submission>,
@@ -81,43 +90,75 @@ object GalleryThumbnailPreheater {
         if (submissions.isEmpty()) return WarmBatchResult()
         val appContext = context.applicationContext
         val loader = ImageLoaderFactory.getInstance(appContext)
-        val result = warmWithBoundedPool(
-            submissions = submissions,
-            maxConcurrent = MAX_CONCURRENT_THUMBNAILS,
-            perItemTimeoutMs = perItemTimeoutMs,
-            warmedKeys = warmedUrlKeys,
-            keyResolver = { submission ->
-                resolveThumbnailRequestSpec(submission, spec)?.let { (url, widthPx, heightPx) ->
-                    ResolvedThumbnail(
-                        dedupeKey = "$url|f=${spec.thumbnailFidelity}",
-                        url = url,
-                        nativeUrl = submission.thumbnailUrl,
-                        widthPx = widthPx,
-                        heightPx = heightPx
-                    )
-                }
-            },
-            executor = { item ->
-                AppLifecycleTracker.suspendUntilForeground()
-                val request = ImageRequest.Builder(appContext)
-                    .data(item.url)
-                    .size(item.widthPx, item.heightPx)
-                    .diskCacheKey(item.url)
-                    .apply {
-                        if (!spec.thumbnailFidelity) memoryCacheKey(item.url)
-                        if (item.nativeUrl.isNotBlank()) {
-                            httpHeaders(
-                                NetworkHeaders.Builder()
-                                    .set(DynamicThumbnail.NATIVE_THUMB_HEADER, item.nativeUrl)
-                                    .build()
-                            )
-                        }
+        val warmedIds = ConcurrentHashMap.newKeySet<String>()
+        var pending: List<Submission> = submissions
+        var retryIndex = 0
+        var permanentFailures = 0
+
+        while (true) {
+            warmWithBoundedPool(
+                submissions = pending,
+                maxConcurrent = MAX_CONCURRENT_THUMBNAILS,
+                perItemTimeoutMs = perItemTimeoutMs,
+                warmedKeys = warmedUrlKeys,
+                keyResolver = { submission ->
+                    resolveThumbnailRequestSpec(submission, spec)?.let { (url, widthPx, heightPx) ->
+                        ResolvedThumbnail(
+                            dedupeKey = "$url|f=${spec.thumbnailFidelity}",
+                            url = url,
+                            nativeUrl = submission.thumbnailUrl,
+                            widthPx = widthPx,
+                            heightPx = heightPx
+                        )
                     }
-                    .applyFidelity(spec.thumbnailFidelity)
-                    .build()
-                loader.execute(request) is SuccessResult
-            },
-            onSubmissionWarmed = onSubmissionWarmed
+                },
+                executor = { item ->
+                    AppLifecycleTracker.suspendUntilForeground()
+                    val request = ImageRequest.Builder(appContext)
+                        .data(item.url)
+                        .size(item.widthPx, item.heightPx)
+                        .diskCacheKey(item.url)
+                        .apply {
+                            if (!spec.thumbnailFidelity) memoryCacheKey(item.url)
+                            if (item.nativeUrl.isNotBlank()) {
+                                httpHeaders(
+                                    NetworkHeaders.Builder()
+                                        .set(DynamicThumbnail.NATIVE_THUMB_HEADER, item.nativeUrl)
+                                        .build()
+                                )
+                            }
+                        }
+                        .applyFidelity(spec.thumbnailFidelity)
+                        .build()
+                    loader.execute(request) is SuccessResult
+                },
+                onSubmissionWarmed = { id ->
+                    warmedIds.add(id)
+                    onSubmissionWarmed(id)
+                }
+            )
+
+            // 没缩略图 URL 的条目永远拉不到，不计入重试队列（但仍算失败）
+            permanentFailures += pending.count { resolveThumbnailRequestSpec(it, spec) == null }
+            pending = pending.filter { sub ->
+                sub.id !in warmedIds && resolveThumbnailRequestSpec(sub, spec) != null
+            }
+            if (pending.isEmpty()) break
+            if (retryIndex >= ThumbnailRetryPolicy.maxAutoRetries) break
+
+            val waitMs = ThumbnailRetryPolicy.delayForRetry(retryIndex) +
+                ThumbnailRetryPolicy.jitterMs()
+            AppLog.debug(
+                "ThumbPreheater",
+                "Retrying ${pending.size} failed thumbnails in ${waitMs}ms (round ${retryIndex + 1}/${ThumbnailRetryPolicy.maxAutoRetries})"
+            )
+            delay(waitMs)
+            retryIndex++
+        }
+
+        val result = WarmBatchResult(
+            warmedIds = warmedIds.toSet(),
+            failedCount = permanentFailures + pending.size
         )
         AppLog.debug(
             "ThumbPreheater",

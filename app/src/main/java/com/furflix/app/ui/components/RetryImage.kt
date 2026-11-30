@@ -140,13 +140,10 @@ fun RetryEffect(state: RetryImageState) {
     }
     LaunchedEffect(state.lastError, state.attempt) {
         if (state.lastError == null || state.exhausted) return@LaunchedEffect
-        val baseMs = when (state.attempt) {
-            0 -> 1500L
-            1 -> 3500L
-            else -> 6000L
-        }
-        val jitterMs = kotlin.random.Random.nextLong(0L, 451L)
-        delay(baseMs + jitterMs)
+        // 与画廊预热共用同一份失败重试节奏（1.5s/3.5s/6s + 抖动）
+        val waitMs = com.furflix.app.data.local.ThumbnailRetryPolicy.delayForRetry(state.attempt) +
+            com.furflix.app.data.local.ThumbnailRetryPolicy.jitterMs()
+        delay(waitMs)
         state.retry()
     }
 }

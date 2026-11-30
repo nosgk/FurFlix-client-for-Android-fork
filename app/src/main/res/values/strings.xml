@@ -788,7 +788,7 @@
     <string name="gallery_pager_preload_running">Preloading %1$d/%2$d · Cancel</string>
     <string name="gallery_pager_preload_end">Preloaded to end</string>
     <!-- Compact second action next to "Preload next N": warm every thumbnail of the current page -->
-    <string name="gallery_pager_preload_current_action">Preload page</string>
+    <string name="gallery_pager_preload_current_action">Warm page</string>
     <string name="gallery_pager_preload_current_running">Warming…</string>
     <string name="gallery_pager_preload_pages_label">Count</string>
     <string name="gallery_pager_expand">Expand pagination controls</string>

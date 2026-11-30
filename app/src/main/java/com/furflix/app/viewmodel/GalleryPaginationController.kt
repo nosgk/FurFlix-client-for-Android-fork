@@ -65,7 +65,7 @@ class GalleryPaginationController(
 
         data class Preload(val count: Int) : FailedAction
 
-        /** 「预加载本页」失败（网络/限流，保留已完成进度，可直接重试） */
+        /** 「预热本页」失败（网络/限流，保留已完成进度，可直接重试） */
         data object WarmCurrentPage : FailedAction
     }
 
@@ -455,7 +455,7 @@ class GalleryPaginationController(
     }
 
     /**
-     * 「预加载本页」：把**当前页**里仍未进 Coil 缓存的缩略图补齐，不换页、不抓下一页。
+     * 「预热本页」：把**当前页**里仍未进 Coil 缓存的缩略图补齐，不换页、不抓下一页。
      *
      * 与「预加载下 X 页」的分工：网格只按视口懒加载缩略图，屏幕上没露出的卡片
      * 要等滚动时才请求；弱网下这一路请求容易失败/排队。本动作让用户主动把

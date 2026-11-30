@@ -801,7 +801,7 @@
     <string name="gallery_pager_preload_running">预加载中 %1$d/%2$d · 取消</string>
     <string name="gallery_pager_preload_end">已预加载至末页</string>
     <!-- 与「预加载下 N 页」并列的第二动作：把当前页整页缩略图预热齐（不换页） -->
-    <string name="gallery_pager_preload_current_action">预加载本页</string>
+    <string name="gallery_pager_preload_current_action">预热本页</string>
     <string name="gallery_pager_preload_current_running">预热中…</string>
     <string name="gallery_pager_preload_pages_label">页数</string>
     <string name="gallery_pager_expand">展开分页与预加载</string>
