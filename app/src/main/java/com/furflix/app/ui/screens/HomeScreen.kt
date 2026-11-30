@@ -950,44 +950,10 @@ fun HomeScreen(
                         val itemSpacing = if (isList) 12.dp else 4.dp
                         val searchGridState = rememberLazyGridState()
                         val searchStaggeredState = rememberLazyStaggeredGridState()
-                        var isHeaderVisible by remember { mutableStateOf(true) }
 
-                        // Header visibility tracks whichever list owns the scroll.
-                        LaunchedEffect(searchStaggeredState, searchView) {
-                            if (!isMasonry) return@LaunchedEffect
-                            var prevOffset = searchStaggeredState.firstVisibleItemScrollOffset
-                            var prevIndex = searchStaggeredState.firstVisibleItemIndex
-                            snapshotFlow { searchStaggeredState.firstVisibleItemScrollOffset to searchStaggeredState.firstVisibleItemIndex }
-                                .collect { (offset, index) ->
-                                    if (index == 0 && offset < 50) {
-                                        isHeaderVisible = true
-                                    } else {
-                                        val dy = if (index == prevIndex) offset - prevOffset else if (index > prevIndex) 100 else -100
-                                        if (dy > 15) isHeaderVisible = false
-                                        else if (dy < -15) isHeaderVisible = true
-                                    }
-                                    prevOffset = offset
-                                    prevIndex = index
-                                }
-                        }
-
-                        LaunchedEffect(searchGridState, searchView) {
-                            if (isMasonry) return@LaunchedEffect
-                            var prevOffset = searchGridState.firstVisibleItemScrollOffset
-                            var prevIndex = searchGridState.firstVisibleItemIndex
-                            snapshotFlow { searchGridState.firstVisibleItemScrollOffset to searchGridState.firstVisibleItemIndex }
-                                .collect { (offset, index) ->
-                                    if (index == 0 && offset < 50) {
-                                        isHeaderVisible = true
-                                    } else {
-                                        val dy = if (index == prevIndex) offset - prevOffset else if (index > prevIndex) 100 else -100
-                                        if (dy > 15) isHeaderVisible = false
-                                        else if (dy < -15) isHeaderVisible = true
-                                    }
-                                    prevOffset = offset
-                                    prevIndex = index
-                                }
-                        }
+                        // 搜索页头随全局顶底栏显隐状态收起/唤出（与首页/我的同一套
+                        // 阈值 + 切换冷却锁，见 BarsVisibility）；旧实现自建 15px 判定
+                        // 且无冷却，滑到列表底部时会被视口回流带着反复抽搐。
 
                         var showFilters by remember { mutableStateOf(false) }
                         val searchFilters by viewModel.searchFilters.collectAsState()
@@ -1021,9 +987,10 @@ fun HomeScreen(
                         val queryStats by viewModel.searchQueryStats.collectAsState()
 
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = isHeaderVisible || showFilters || !hasSearched,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            // 未搜索时的引导区恒显；筛选面板展开时也保持可见。其余随滚动显隐。
+                            visible = !hasSearched || showFilters || barsVisible,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it },
+                            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it }
                         ) {
                             Column {
                                 SearchBar(

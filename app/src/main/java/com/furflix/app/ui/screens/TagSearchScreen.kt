@@ -1,7 +1,12 @@
 package com.furflix.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,7 +46,9 @@ import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.GalleryPageFooter
 import com.furflix.app.ui.components.GalleryPaginationOverlay
+import com.furflix.app.ui.components.LiveScrollSourceEffect
 import com.furflix.app.ui.components.PawPullRefreshBox
+import com.furflix.app.ui.components.rememberBarsVisibility
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.screens.InlineFiltersRow
 import com.furflix.app.ui.screens.InlineSearchFilters
@@ -107,6 +114,11 @@ fun TagSearchScreen(
     LaunchedEffect(warmingSpec) { viewModel.updateWarmingSpec(warmingSpec) }
     DisposableEffect(Unit) { onDispose { viewModel.cancelPreload() } }
 
+    // 搜索页顶栏（返回 + 搜索框 + 过滤行）随滚动显隐：与首页/我的共用同一套
+    // 阈值与切换冷却锁（BarsVisibility）；视图模式切换时复位可见。
+    val tagScrollSource = remember { mutableStateOf<(() -> Pair<Int, Int>?)?>(null) }
+    val tagBars = rememberBarsVisibility(effectiveSearchView) { tagScrollSource.value?.invoke() }
+
     // 多选批量（与首页/用户页同一 SelectionStore；source 与详情页导航的 tag_ 前缀对齐）
     val selection by com.furflix.app.data.selection.SelectionStore.state.collectAsState()
     val pageSource = "tag_$tag"
@@ -141,6 +153,13 @@ fun TagSearchScreen(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
+                // 搜索页顶栏：下滚收起、上滚唤回；筛选面板展开期间保持可见
+                AnimatedVisibility(
+                    visible = tagBars.visible || showFilters,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it },
+                    exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it }
+                ) {
+                Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
@@ -206,6 +225,8 @@ fun TagSearchScreen(
                         coroutineScope.launch { repository.saveSearchViewMode(next) }
                     }
                 )
+                }
+                }
 
                 // 服务端检索统计（#query-stats）：逐词命中 + 结果区间 + 耗时，恒显
                 val queryStats by viewModel.queryStats.collectAsState()
@@ -359,6 +380,9 @@ fun TagSearchScreen(
                     when (mode) {
                         com.furflix.app.data.model.SearchResultView.MASONRY -> {
                             val staggeredState = rememberLazyStaggeredGridState()
+                            LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
+                                staggeredState.firstVisibleItemIndex to staggeredState.firstVisibleItemScrollOffset
+                            }
                             var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
                             LaunchedEffect(paginationState.currentPage) {
                                 if (lastPageInBranch != paginationState.currentPage) {
@@ -417,6 +441,9 @@ fun TagSearchScreen(
                         }
                         com.furflix.app.data.model.SearchResultView.LIST -> {
                             val listState = rememberLazyListState()
+                            LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
+                                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                            }
                             var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
                             LaunchedEffect(paginationState.currentPage) {
                                 if (lastPageInBranch != paginationState.currentPage) {
@@ -469,6 +496,9 @@ fun TagSearchScreen(
                         }
                         else -> {
                             val gridState = rememberLazyGridState()
+                            LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
+                                gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+                            }
                             var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
                             LaunchedEffect(paginationState.currentPage) {
                                 if (lastPageInBranch != paginationState.currentPage) {

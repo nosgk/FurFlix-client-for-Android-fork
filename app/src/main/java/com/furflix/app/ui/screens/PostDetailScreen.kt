@@ -295,8 +295,9 @@ fun PostDetailScreen(
         }
 
         // 点空白处切换底栏显隐：tap 不被子级 clickable 消费时冒泡到这里
-        // （图片/按钮/卡片等可点元素不受影响），沉浸式看图再点一下唤回
-        var bottomBarVisible by remember { mutableStateOf(true) }
+        // （图片/按钮/卡片等可点元素不受影响），沉浸式看图再点一下唤回。
+        // 默认隐藏：进入详情页先给满屏画面，点一下才唤出操作栏。
+        var bottomBarVisible by remember { mutableStateOf(false) }
         val isActiveDetailPage = pagerState.currentPage == page && !pagerState.isScrollInProgress
         CompositionLocalProvider(
             LocalTranslationActive provides isActiveDetailPage,

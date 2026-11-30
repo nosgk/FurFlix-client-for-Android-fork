@@ -331,6 +331,7 @@ fun ProfileScreen(
                     selectedIds = selection.ids,
                     collectedFavorites = collectedFavorites,
                     paginationState = favoritesPagination,
+                    barsVisible = barsVisible,
                     preloadCount = preloadPageCount,
                     pagerCollapsed = pagerCollapsed,
                     onTogglePagerCollapse = {
@@ -440,6 +441,8 @@ private fun FavoritesContent(
     selectedIds: Set<String>,
     collectedFavorites: List<com.furflix.app.data.local.CollectedFavoritesRecord>,
     paginationState: GalleryPaginationState,
+    /** 顶底栏是否可见（外层随滚动显隐状态）：子栏目行与筛选栏跟随一起收起 */
+    barsVisible: Boolean = true,
     preloadCount: Int,
     pagerCollapsed: Boolean,
     onTogglePagerCollapse: () -> Unit,
@@ -471,21 +474,31 @@ private fun FavoritesContent(
         applySubmissionFilter(submissions, favFilter)
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        CustomTabRow(
-            tabs = listOf(
-                stringResource(R.string.profile_my_favorites),
-                stringResource(R.string.profile_others_favorites)
-            ),
-            selectedTab = favSubTab,
-            onTabSelected = { favSubTab = it },
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-        if (favSubTab == 0 && submissions.isNotEmpty()) {
-            SubmissionFilterBar(
-                state = favFilter,
-                onStateChange = { favFilter = it },
-                resultCount = favVisible.size
-            )
+        // 子栏目行 + 筛选栏属于"收藏页顶栏"：与共享顶栏/底栏同一套滚动显隐，
+        // 下滑沉浸浏览时一起收起（切换冷却锁见 BarsVisibility）。
+        AnimatedVisibility(
+            visible = barsVisible,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it }
+        ) {
+            Column {
+                CustomTabRow(
+                    tabs = listOf(
+                        stringResource(R.string.profile_my_favorites),
+                        stringResource(R.string.profile_others_favorites)
+                    ),
+                    selectedTab = favSubTab,
+                    onTabSelected = { favSubTab = it },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                if (favSubTab == 0 && submissions.isNotEmpty()) {
+                    SubmissionFilterBar(
+                        state = favFilter,
+                        onStateChange = { favFilter = it },
+                        resultCount = favVisible.size
+                    )
+                }
+            }
         }
         Crossfade(targetState = favSubTab, animationSpec = tween(300), label = "favSubTab") { subTab ->
             when (subTab) {
