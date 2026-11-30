@@ -97,15 +97,15 @@ object ImageLoaderFactory {
             .take(3)
         if (candidates.size <= 1) {
             val timedChain = chain
-                .withConnectTimeout(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .withReadTimeout(8_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .withConnectTimeout(6_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .withReadTimeout(5_000, java.util.concurrent.TimeUnit.MILLISECONDS)
             return timedChain.proceed(firstRequest)
         }
 
         val call = chain.call()
         val timedChain = chain
-            .withConnectTimeout(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .withReadTimeout(8_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .withConnectTimeout(6_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .withReadTimeout(5_000, java.util.concurrent.TimeUnit.MILLISECONDS)
         val cleanNative = nativeThumbHint?.substringBefore('#')?.trim()
         var lastError: java.io.IOException? = null
 
@@ -177,8 +177,12 @@ object ImageLoaderFactory {
 
     private fun createLoader(context: Context): ImageLoader {
         val client = OkHttpClient.Builder()
-            .connectTimeout(25, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            // 超时统一收紧（2026-11-30）：连接 8s / 读取 12s；callTimeout 把单张图
+            // （含缩略图多档降级 + RetryInterceptor 重试）整体封顶 25s，
+            // 弱网下宁可失败后由卡片失败态/预热重试接管，也不长时间挂着占并发。
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             // 连接池保活对齐并发上限：快速滑动/回滚时 t.furaffinity.net 的空闲
             // 连接仍在池内，省去反复 TCP+TLS 握手（首字节可提前数百毫秒）
             .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
@@ -259,8 +263,18 @@ object ImageLoaderFactory {
                 }
                 response
             }
-            // 网络瞬断/连接重置允许底层重试 1 次；5xx/429 与 513 交给上层 CDN 降档与 UI 重试，避免叠加重试风暴
-            .addInterceptor(RetryInterceptor(maxRetries = 1, retry5xxAnd429 = false))
+            // 网络层瞬断/连接重置的重试也走缩略图统一节奏（1.5s / 3.5s + 抖动），
+            // 与卡片 RetryEffect、预热补拉共用 ThumbnailRetryPolicy；缩略图单档
+            // read 5s，3 次尝试约 20s，仍在 callTimeout 25s 预算内。
+            // 5xx/429 与 513 交给上层 CDN 降档与 UI 重试，避免叠加重试风暴
+            .addInterceptor(
+                RetryInterceptor(
+                    maxRetries = 2,
+                    retry5xxAnd429 = false,
+                    backoffScheduleMs = com.furflix.app.data.local.ThumbnailRetryPolicy.AUTO_RETRY_DELAYS_MS,
+                    jitterMs = { com.furflix.app.data.local.ThumbnailRetryPolicy.jitterMs() }
+                )
+            )
             .addInterceptor(ImageLoadProgressInterceptor())
             .build()
         okHttpClient = client

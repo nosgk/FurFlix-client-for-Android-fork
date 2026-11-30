@@ -192,7 +192,7 @@ fun SubmissionCard(
                 val targetBaseUrl = upgradedUrl ?: displayUrl
                 val thumbFidelity = thumbnailFidelity()
                 val galleryThumbCtx = LocalGalleryThumbContext.current
-                val retryState = rememberRetryImageState(targetBaseUrl, maxRetries = 2)
+                val retryState = rememberRetryImageState(targetBaseUrl)
                 val bypassCache = targetBaseUrl.isNotEmpty() &&
                     (retryState.attempt > 0 || retryState.manualRound > 0)
                 val requestWidth = boxWidthPx.toInt().coerceAtLeast(100)

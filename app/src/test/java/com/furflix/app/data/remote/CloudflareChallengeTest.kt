@@ -245,6 +245,14 @@ class CloudflareChallengeTest {
     // ------------------------------------------------ 弱网：失败冷却（连续 2 次、固定 20s）/ 断网短路
 
     @Test
+    fun `cf retry windows stay within 25s budget`() {
+        // 2026-11-30 超时收紧：任何冷却/复用窗口都不得超过 25s
+        assertTrue(CloudflareGate.INTERACTIVE_CANCEL_COOLDOWN_MS <= 25_000L)
+        assertTrue(CloudflareGate.FAILURE_COOLDOWN_MS <= 25_000L)
+        assertTrue(CloudflareGate.LATE_RESPONSE_REUSE_MS <= 25_000L)
+    }
+
+    @Test
     fun `cooldown starts only after two consecutive failures`() = runBlocking {
         CloudflareGate.resetForTest()
         try {

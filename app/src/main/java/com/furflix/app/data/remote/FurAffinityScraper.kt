@@ -85,8 +85,12 @@ object FurAffinityScraper {
     private val journalsNextUrls = mutableMapOf<String, String>()
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        // 超时统一收紧（2026-11-30）：单次连接 8s / 读取 10s；callTimeout 把
+        // "单次抓取（含 RetryInterceptor 的退避重试）"整体封顶在 25s 以内，
+        // 弱网下快速失败交给上层错误卡/重试，而不是长时间占着页面加载态。
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         // 页面抓取失败自动重试 3 次（指数退避）
@@ -308,8 +312,10 @@ object FurAffinityScraper {
     suspend fun login(user: String, pass: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val loginClient = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
+                // 登录同样收紧：单次连接 8s / 读取 12s，整次调用（含重定向）≤25s
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .build()
 

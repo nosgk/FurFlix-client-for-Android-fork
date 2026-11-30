@@ -80,8 +80,10 @@ object DownloadManager {
     private val downloadHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(okhttp3.ConnectionPool(4, 5, TimeUnit.MINUTES))
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            // 超时收紧（2026-11-30）：连接 15s；读取按"两次数据块之间"计时，
+            // 30s 对慢速大文件足够，又不会让死连接无限挂着下载任务。
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 

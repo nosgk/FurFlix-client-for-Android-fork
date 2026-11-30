@@ -25,6 +25,13 @@ class ThumbnailRetryPolicyTest {
     }
 
     @Test
+    fun `total auto retry schedule stays within 25s budget`() {
+        // 2026-11-30 约束：所有梯度重试的累计等待不得超过 25s
+        val total = ThumbnailRetryPolicy.AUTO_RETRY_DELAYS_MS.sum()
+        assertTrue("total=$total", total <= 25_000L)
+    }
+
+    @Test
     fun `jitter stays within 0 to 450ms`() {
         repeat(64) {
             val jitter = ThumbnailRetryPolicy.jitterMs()

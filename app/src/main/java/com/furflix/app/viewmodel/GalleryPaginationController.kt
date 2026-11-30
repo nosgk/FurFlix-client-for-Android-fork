@@ -765,7 +765,12 @@ class GalleryPaginationController(
     companion object {
         private const val PRELOAD_PAGE_THROTTLE_MS = 400L
         private const val CURSOR_STEP_THROTTLE_MS = 180L
-        private const val PAGE_FETCH_TIMEOUT_MS = 18_000L
+
+        /**
+         * 单页抓取上限（2026-11-30 由 18s 收紧）：比抓取客户端 callTimeout(25s)
+         * 更早收束，翻页/预加载失败时尽快回到错误卡或下一项。
+         */
+        private const val PAGE_FETCH_TIMEOUT_MS = 15_000L
 
         fun browseContextKey(filters: SearchFilters, nsfw: Boolean): String {
             val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }

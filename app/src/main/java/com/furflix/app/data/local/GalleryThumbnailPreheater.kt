@@ -44,7 +44,12 @@ data class ThumbnailWarmingSpec(
 object GalleryThumbnailPreheater {
 
     const val MAX_CONCURRENT_THUMBNAILS = 5
-    const val THUMBNAIL_WARM_TIMEOUT_MS = 6_000L
+
+    /**
+     * 单张缩略图预热的等待上限（2026-11-30 由 6s 收紧）：超过 5s 视为本次失败，
+     * 交给 [ThumbnailRetryPolicy] 的下一轮补拉，不阻塞整页节奏。
+     */
+    const val THUMBNAIL_WARM_TIMEOUT_MS = 5_000L
 
     data class WarmBatchResult(
         val warmedIds: Set<String> = emptySet(),
@@ -148,7 +153,7 @@ object GalleryThumbnailPreheater {
 
             val waitMs = ThumbnailRetryPolicy.delayForRetry(retryIndex) +
                 ThumbnailRetryPolicy.jitterMs()
-            AppLog.debug(
+            AppLog.info(
                 "ThumbPreheater",
                 "Retrying ${pending.size} failed thumbnails in ${waitMs}ms (round ${retryIndex + 1}/${ThumbnailRetryPolicy.maxAutoRetries})"
             )

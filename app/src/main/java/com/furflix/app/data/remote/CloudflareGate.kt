@@ -190,11 +190,11 @@ sealed class CloudflareGatePhase {
  *    （同一时刻最多一个静默 WebView / 一个人工对话框），统一等待同一个
  *    [CompletableDeferred]，通过后各自带新凭证恰好重试一次；
  *  - **复用窗口**：请求发出后、验证恰在其返回前完成（`lastResolvedAtMs > requestStartedAtMs`，
- *    弱网下迟到数十秒也认，见 [LATE_RESPONSE_REUSE_MS]），或刚通过不久
+ *    弱网下迟到二十余秒也认，见 [LATE_RESPONSE_REUSE_MS]），或刚通过不久
  *    （[RECENT_PASS_GRACE_MS] 内）——直接复用刚签发的凭证重试，不再为"迟到的 403" 重新拉起验证；
  *  - **失败冷却**：只有验证**失败过**才进入冷却——连续失败 2 次后固定 20 秒内
  *    新请求直接失败（成功即清零计数），杜绝"弱网下反复过验证"的死循环；
- *    用户主动关闭对话框有 45s 最低冷却；
+ *    用户主动关闭对话框后冷却 20s；
  *  - **断网短路**：[networkAvailable] 探测到无可用出口时直接失败，不拉起注定超时的
  *    静默 WebView；
  *  - 仅静默模式（`allowInteractive = false`，后台图片/预取请求）永不弹模态框。
@@ -205,13 +205,17 @@ sealed class CloudflareGatePhase {
 object CloudflareGate {
 
     /**
-     * 等待上限 = 静默尝试(约 22s) + 人工验证窗口。人工窗口保持重构前 180s 的
-     * 量级：等待从请求起算，静默阶段先行消耗约 22s，故总上限相应放宽。
+     * 仅静默飞行（后台图片/预取）的等待上限：**25s 封顶**（2026-11-30 超时收紧）。
+     * 静默 WebView 自身 18s 会给结果；即便它升级成人工对话框，后台请求也不该
+     * 陪着用户干等几分钟——到点如实失败，让卡片失败态/预热重试处理。
      */
-    private const val AWAIT_TIMEOUT_MS = 210_000L
+    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 25_000L
+
+    /** 允许人工验证的飞行等待上限（用户亲自操作，按人节奏；较重构前 210s 收紧） */
+    private const val AWAIT_TIMEOUT_INTERACTIVE_MS = 180_000L
 
     /** 用户主动关闭人工验证框后的冷却（期内不再重新拉起验证） */
-    const val INTERACTIVE_CANCEL_COOLDOWN_MS = 45_000L
+    const val INTERACTIVE_CANCEL_COOLDOWN_MS = 20_000L
 
     /** 静默/超时连续失败 2 次后的固定冷却 */
     const val FAILURE_COOLDOWN_MS = 20_000L
@@ -219,9 +223,9 @@ object CloudflareGate {
     /**
      * 迟到响应的复用窗口：请求在验证通过**之前**发出、因弱网直到通过后才收到
      * 挑战/403——它带的是旧请求头，此时直接复用刚签发的 clearance 重试一次，
-     * 而不是为一条迟到响应再拉起一轮验证。
+     * 而不是为一条迟到响应再拉起一轮验证。窗口与"单次重试预算"对齐（25s）。
      */
-    const val LATE_RESPONSE_REUSE_MS = 60_000L
+    const val LATE_RESPONSE_REUSE_MS = 25_000L
 
     /** 刚通过验证后的复用宽限：期内到达的迟到拦截直接复用新凭证 */
     const val RECENT_PASS_GRACE_MS = 2_500L
@@ -391,10 +395,21 @@ object CloudflareGate {
             AppLog.debug("CFGate", "Coalesced onto active CF flight (allowInteractive=$allowInteractive) for $url")
         }
         if (needLaunch) launchSilent(url, allowInteractive)
-        val result = withTimeoutOrNull(AWAIT_TIMEOUT_MS) { deferred.await() }
+        // 仅静默的等待方只等 25s；允许人工的等待方按用户节奏等待。
+        val waitMs = if (allowInteractive) {
+            AWAIT_TIMEOUT_INTERACTIVE_MS
+        } else {
+            AWAIT_TIMEOUT_SILENT_ONLY_MS
+        }
+        val result = withTimeoutOrNull(waitMs) { deferred.await() }
         if (result == null) {
-            AppLog.warning("CFGate", "CF flight timed out after ${AWAIT_TIMEOUT_MS}ms for $url")
-            failFlight(onlyIf = deferred)
+            AppLog.warning(
+                "CFGate",
+                "CF flight wait timed out after ${waitMs}ms (allowInteractive=$allowInteractive) for $url"
+            )
+            // 仅静默的等待方超时只放弃自己：此时飞行可能已升级为人工验证，
+            // 不能把用户正在操作的对话框一并判失败。
+            if (allowInteractive) failFlight(onlyIf = deferred)
             return false
         }
         return result
@@ -420,9 +435,9 @@ object CloudflareGate {
      */
     suspend fun awaitResolution(): Boolean {
         val d = synchronized(this) { activeDeferred } ?: return synchronized(this) { lastResolutionPassed }
-        val result = withTimeoutOrNull(AWAIT_TIMEOUT_MS) { d.await() }
+        val result = withTimeoutOrNull(AWAIT_TIMEOUT_INTERACTIVE_MS) { d.await() }
         if (result == null) {
-            AppLog.warning("CFGate", "Legacy awaitResolution timed out after ${AWAIT_TIMEOUT_MS}ms")
+            AppLog.warning("CFGate", "Legacy awaitResolution timed out after ${AWAIT_TIMEOUT_INTERACTIVE_MS}ms")
             failFlight(onlyIf = d)
             return false
         }

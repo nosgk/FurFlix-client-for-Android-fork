@@ -8,11 +8,27 @@ import java.io.IOException
 /**
  * GET 请求自动重试：网络异常 / 5xx / 429 时按 300/600/1200ms 退避重试，
  * 最多额外重试 [maxRetries] 次。图片（Coil fetcher）与页面抓取共用。
+ *
+ * [backoffScheduleMs] 非空时用调用方给的梯度（如缩略图统一策略
+ * [com.furflix.app.data.local.ThumbnailRetryPolicy] 的 1.5s/3.5s/6s），
+ * 让"图片网络层重试"与"卡片/预热层的失败自动重试"用同一份节奏，而不是两套。
  */
 class RetryInterceptor(
     private val maxRetries: Int = 3,
-    private val retry5xxAnd429: Boolean = true
+    private val retry5xxAnd429: Boolean = true,
+    private val backoffScheduleMs: LongArray? = null,
+    private val jitterMs: () -> Long = { 0L }
 ) : Interceptor {
+
+    /** 第 [attempt] 次重试前的等待：自定义梯度优先，越界收敛到最后一档。 */
+    internal fun backoffFor(attempt: Int): Long {
+        val schedule = backoffScheduleMs
+        return if (schedule.isNullOrEmpty()) {
+            BACKOFF_MS shl attempt.coerceIn(0, 2)
+        } else {
+            schedule[attempt.coerceIn(0, schedule.lastIndex)] + jitterMs()
+        }
+    }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -48,7 +64,7 @@ class RetryInterceptor(
                     (retryAfterSec == null || retryAfterSec <= 5L)
                 if (attempt < attempts - 1 && shouldRetryStatus) {
                     // 可重试状态：丢掉本次响应，退避后再来（513 与长 Retry-After 交由上层或降档处理）
-                    val backoffMs = BACKOFF_MS shl attempt.coerceIn(0, 2)
+                    val backoffMs = backoffFor(attempt)
                     AppLog.warning(
                         "HttpRetry",
                         "HTTP ${candidate.code} retry ${attempt + 1}/$maxRetries in ${backoffMs}ms: $url"
@@ -65,7 +81,7 @@ class RetryInterceptor(
                 }
                 lastError = e
                 if (attempt < attempts - 1) {
-                    val backoffMs = BACKOFF_MS shl attempt.coerceIn(0, 2)
+                    val backoffMs = backoffFor(attempt)
                     AppLog.warning(
                         "HttpRetry",
                         "IO ${e.javaClass.simpleName} retry ${attempt + 1}/$maxRetries in ${backoffMs}ms: $url (${e.message})"

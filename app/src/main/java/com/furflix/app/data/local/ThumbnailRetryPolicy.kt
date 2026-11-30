@@ -3,15 +3,18 @@ package com.furflix.app.data.local
 import kotlin.random.Random
 
 /**
- * 缩略图失败自动重试的统一节奏（前台单图加载与后台预热共用）。
+ * 缩略图失败自动重试的统一节奏。三处消费同一份档位，保证"同一张失败缩略图"
+ * 在任何入口都按同一节奏恢复：
+ *  1. 卡片/详情图片：[com.furflix.app.ui.components.RetryImageState] 的自动重试；
+ *  2. 画廊预热：[GalleryThumbnailPreheater.warmPageThumbnails] 的补拉轮次；
+ *  3. 图片网络层：[com.furflix.app.data.remote.RetryInterceptor] 的瞬时 IO 重试。
  *
  * 第 1/2/3 次重试分别等待 1.5s / 3.5s / 6s，每次叠加 0–450ms 抖动，避免同一屏
  * 失败图在同一毫秒一起冲回服务端。
  *
- * 背景：这两条链路曾各写一套——RetryImageState 的自动退避是 1.5/3.5/6s，而
- * GalleryThumbnailPreheater 对每张图只试一次就直接计入"跳过 N 张"。结果同一张
- * 失败缩略图在列表里会自己恢复，在"预热本页"的结果里却永久失败。抽成同一份策略后，
- * 预热也按同样节奏自动补拉。
+ * 背景：这些链路曾各写一套——RetryImageState 是 1.5/3.5/6s、网络层是 300ms×1、
+ * 预热对每张图只试一次就计入"跳过 N 张"。结果同一张失败缩略图在列表里能自愈、
+ * 在预热结果里却永久失败。统一后三处同节奏。
  */
 object ThumbnailRetryPolicy {
 

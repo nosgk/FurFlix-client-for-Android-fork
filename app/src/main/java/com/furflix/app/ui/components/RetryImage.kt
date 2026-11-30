@@ -48,7 +48,9 @@ import com.furflix.app.ui.theme.FA_Accent
 import kotlinx.coroutines.delay
 
 /**
- * 图片加载重试状态：失败自动退避重试最多 [maxRetries] 次（300/600/1200ms），
+ * 图片加载重试状态：失败自动退避重试最多 [maxRetries] 次，档位与画廊预热/
+ * 图片网络层共用 [com.furflix.app.data.local.ThumbnailRetryPolicy]
+ * （1.5s/3.5s/6s + 抖动；默认 [maxRetries] 即策略的三档）。
  * 重试耗尽后 UI 呈现原始错误码与手动重试按钮。effectiveUrl 用 URL 片段
  * 区分重试轮次，天然形成不同的缓存键，且片段不会发到服务端。
  */
@@ -122,8 +124,10 @@ internal fun isNonRetryableImageError(t: Throwable?): Boolean {
 }
 
 @Composable
-fun rememberRetryImageState(url: String, maxRetries: Int = 2): RetryImageState =
-    remember(url, maxRetries) { RetryImageState(url, maxRetries) }
+fun rememberRetryImageState(
+    url: String,
+    maxRetries: Int = com.furflix.app.data.local.ThumbnailRetryPolicy.maxAutoRetries
+): RetryImageState = remember(url, maxRetries) { RetryImageState(url, maxRetries) }
 
 /** 失败后的自动退避重试循环；成功/重试耗尽时静默；CF 通行证签发后自动再拉一次。 */
 @Composable

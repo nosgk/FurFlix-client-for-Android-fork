@@ -48,8 +48,11 @@ import com.furflix.app.data.log.AppLog
 @SuppressLint("SetJavaScriptEnabled")
 object CloudflareSilentVerifier {
 
-    /** 静默尝试总超时 */
-    private const val TIMEOUT_MS = 22_000L
+    /**
+     * 静默尝试总超时（2026-11-30 由 22s 收紧）：超过 18s 仍未通过就交还上层——
+     * 允许人工的飞行升级对话框，仅静默的飞行直接失败（Gate 侧等待上限 25s）。
+     */
+    private const val TIMEOUT_MS = 18_000L
 
     /** 首次轮询延迟（给 loadUrl 留出提交导航的时间） */
     private const val FIRST_POLL_DELAY_MS = 1_000L
@@ -60,11 +63,11 @@ object CloudflareSilentVerifier {
     /** 两次 OK 之间的最小间隔：躲开 meta-refresh 链的最后一跳 */
     private const val MIN_OK_GAP_MS = 400L
 
-    private const val INTERACTIVE_PROBE_EARLY_MS = 3_500L
-    private const val INTERACTIVE_PROBE_LATE_MS = 8_000L
+    private const val INTERACTIVE_PROBE_EARLY_MS = 3_000L
+    private const val INTERACTIVE_PROBE_LATE_MS = 6_000L
 
     /** 中途 reload（仅一次） */
-    private const val RELOAD_AT_MS = 12_000L
+    private const val RELOAD_AT_MS = 10_000L
 
     /** 通过后读 UA 的回调兜底时限 */
     private const val UA_READ_FALLBACK_MS = 1_500L
@@ -120,7 +123,7 @@ object CloudflareSilentVerifier {
         }
         val activity = com.furflix.app.data.lifecycle.AppLifecycleTracker.currentActivity(appContext)
         if (activity == null || activity.isFinishing || activity.window == null) {
-            // 无前台窗口可挂载：静默路径不可用，直接升级（不白等 22s）
+            // 无前台窗口可挂载：静默路径不可用，直接升级（不白等 18s）
             AppLog.info("CFSilent", "No foreground window for silent verification — promoting")
             CloudflareGate.promoteToInteractive()
             return
