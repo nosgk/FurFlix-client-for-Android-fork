@@ -23,7 +23,7 @@ class RetryInterceptor(
     /** 第 [attempt] 次重试前的等待：自定义梯度优先，越界收敛到最后一档。 */
     internal fun backoffFor(attempt: Int): Long {
         val schedule = backoffScheduleMs
-        return if (schedule.isNullOrEmpty()) {
+        return if (schedule == null || schedule.size == 0) {
             BACKOFF_MS shl attempt.coerceIn(0, 2)
         } else {
             schedule[attempt.coerceIn(0, schedule.lastIndex)] + jitterMs()
