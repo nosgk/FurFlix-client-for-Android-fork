@@ -53,6 +53,7 @@ class GalleryPaginationController(
 
     private var pageJob: Job? = null
     private var preloadJob: Job? = null
+    private var currentPageWarmJob: Job? = null
     private var warmingSpec: ThumbnailWarmingSpec = ThumbnailWarmingSpec()
 
     private sealed interface FailedAction {
@@ -63,6 +64,9 @@ class GalleryPaginationController(
         ) : FailedAction
 
         data class Preload(val count: Int) : FailedAction
+
+        /** 「预加载本页」失败（网络/限流，保留已完成进度，可直接重试） */
+        data object WarmCurrentPage : FailedAction
     }
 
     private var activePage = 1
@@ -71,6 +75,7 @@ class GalleryPaginationController(
     private var jumpCurrentStep = 0
     private var jumpTotalSteps = 0
     private var isPreloading = false
+    private var isPreloadingCurrentPage = false
     private var preloadCompleted = 0
     private var preloadTotal = 0
     private var preloadFailedPages = 0
@@ -111,6 +116,7 @@ class GalleryPaginationController(
         if (!contextChanged) return
 
         cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
         pageJob?.cancel()
         thumbSyncJob?.cancel()
         currentContextKey = contextKey
@@ -163,6 +169,7 @@ class GalleryPaginationController(
         if (ctxKey.isEmpty()) return
 
         cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
         pageJob?.cancel()
         preloadError = null
 
@@ -291,6 +298,7 @@ class GalleryPaginationController(
                 preserveCurrentOnEmptyJump = action.preserveCurrentOnEmptyJump
             )
             is FailedAction.Preload -> preloadNextPages(action.count)
+            FailedAction.WarmCurrentPage -> preloadCurrentPage()
             null -> loadPage(activePage, forceNetwork = true)
         }
     }
@@ -300,6 +308,8 @@ class GalleryPaginationController(
             cancelPreload()
             return
         }
+        // 两条预加载链路共用有限的网络/解码带宽：本页预热先让路
+        cancelCurrentPageWarmInternal()
         val ctxKey = currentContextKey
         val fetcher = currentFetcher ?: return
         if (ctxKey.isEmpty()) return
@@ -444,8 +454,123 @@ class GalleryPaginationController(
         }
     }
 
+    /**
+     * 「预加载本页」：把**当前页**里仍未进 Coil 缓存的缩略图补齐，不换页、不抓下一页。
+     *
+     * 与「预加载下 X 页」的分工：网格只按视口懒加载缩略图，屏幕上没露出的卡片
+     * 要等滚动时才请求；弱网下这一路请求容易失败/排队。本动作让用户主动把
+     * 当前页整页预热好（滚动到页底不再等图），也用于页内部分缩略图失败后的补齐。
+     * 已命中 Coil 内存/磁盘缓存的缩略图走零网络快速命中，不会重复下载。
+     */
+    fun preloadCurrentPage() {
+        if (isPreloadingCurrentPage) {
+            cancelCurrentPageWarm()
+            return
+        }
+        if (isPreloading) return
+        val ctxKey = currentContextKey
+        val fetcher = currentFetcher ?: return
+        if (ctxKey.isEmpty()) return
+
+        cancelCurrentPageWarmInternal()
+        preloadError = null
+        lastFailedAction = null
+        val targetPage = activePage
+        val spec = warmingSpec
+        currentPageWarmJob = scope.launch {
+            isPreloadingCurrentPage = true
+            emitState()
+            AppLog.info("GalleryPager", "Warming current page=$targetPage ctx=${ctxKey.take(64)}")
+            try {
+                AppLifecycleTracker.suspendUntilForeground()
+
+                val cachedEntry = cache.getPage(ctxKey, targetPage)
+                var submissions = cachedEntry?.submissions.orEmpty()
+                if (cachedEntry == null) {
+                    // 缓存被淘汰/上下文刚恢复：先补抓当前页再预热。
+                    // 游标模式不允许按页码直跳，沿游标链走到目标页。
+                    val payload = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
+                        walkCursorToTargetPage(ctxKey, targetPage, fetcher)
+                    } else {
+                        withTimeout(PAGE_FETCH_TIMEOUT_MS) {
+                            fetcher.invoke(targetPage, null)
+                        }
+                    }
+                    if (ctxKey != currentContextKey) return@launch
+                    cache.putVisitedPage(ctxKey, payload)
+                    GalleryPageCache.persistAsync(context)
+                    submissions = if (payload.page == targetPage) {
+                        payload.submissions
+                    } else {
+                        cache.getPage(ctxKey, targetPage)?.submissions.orEmpty()
+                    }
+                }
+                if (submissions.isEmpty()) {
+                    AppLog.warning("GalleryPager", "Current page warm skipped: page=$targetPage empty")
+                    preloadError = context.getString(R.string.gallery_pager_page_empty, targetPage)
+                    return@launch
+                }
+
+                // 不按 warmedThumbIds 过滤：那份标记可能早于磁盘缓存淘汰（冷启动/清缓存后
+                // 会变成"假命中"）。预热器自身按进程内已预热键去重，Coil 命中缓存时
+                // 也只是一次零网络的快速返回，因此全量交给它最稳。
+                val result = GalleryThumbnailPreheater.warmPageThumbnails(
+                    context = context,
+                    submissions = submissions,
+                    spec = spec
+                ) { subId ->
+                    cache.markThumbWarmed(ctxKey, targetPage, subId)
+                }
+                if (ctxKey != currentContextKey) return@launch
+
+                cache.markPagePreheatCompleted(ctxKey, targetPage)
+                GalleryPageCache.persistAsync(context)
+                AppLog.info(
+                    "GalleryPager",
+                    "Current page warm finished page=$targetPage items=${submissions.size} failed=${result.failedCount}"
+                )
+                if (result.failedCount > 0) {
+                    lastFailedAction = FailedAction.WarmCurrentPage
+                    preloadError = context.getString(
+                        R.string.gallery_preload_skipped_thumbs,
+                        result.failedCount
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (ctxKey == currentContextKey) {
+                    AppLog.warning("GalleryPager", "Current page warm timed out page=$targetPage")
+                    lastFailedAction = FailedAction.WarmCurrentPage
+                    preloadError = context.getString(R.string.gallery_preload_error_timeout)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ctxKey == currentContextKey) {
+                    AppLog.warning(
+                        "GalleryPager",
+                        "Current page warm failed page=$targetPage: ${e.javaClass.simpleName}: ${e.message}"
+                    )
+                    lastFailedAction = FailedAction.WarmCurrentPage
+                    preloadError = formatError(e)
+                }
+            } finally {
+                if (ctxKey == currentContextKey) {
+                    isPreloadingCurrentPage = false
+                    emitState()
+                }
+            }
+        }
+    }
+
+    fun cancelCurrentPageWarm() {
+        cancelCurrentPageWarmInternal()
+        emitState()
+    }
+
     fun cancelPreload() {
         cancelPreloadInternal()
+        // 离开页面/切 tab 等广义取消同样收掉本页预热（两条链路共用网络预算）
+        cancelCurrentPageWarmInternal()
         emitState()
     }
 
@@ -456,6 +581,7 @@ class GalleryPaginationController(
 
     fun invalidateCurrentContext() {
         cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
         pageJob?.cancel()
         if (currentContextKey.isNotEmpty()) {
             cache.clearContext(currentContextKey)
@@ -472,6 +598,12 @@ class GalleryPaginationController(
         isPreloading = false
         preloadCompleted = 0
         preloadTotal = 0
+    }
+
+    private fun cancelCurrentPageWarmInternal() {
+        currentPageWarmJob?.cancel()
+        currentPageWarmJob = null
+        isPreloadingCurrentPage = false
     }
 
     private suspend fun walkCursorToTargetPage(
@@ -593,6 +725,7 @@ class GalleryPaginationController(
             cachedWorksCount = cachedCount,
             cachedPageNumbers = cachedPages,
             isPreloading = isPreloading,
+            isPreloadingCurrentPage = isPreloadingCurrentPage,
             preloadCompletedPages = preloadCompleted,
             preloadTotalPages = preloadTotal,
             preloadFailedPages = preloadFailedPages,

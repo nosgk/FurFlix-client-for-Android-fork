@@ -98,6 +98,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun prevFavoritesPage() = favoritesPager.prevPage()
     fun jumpToFavoritesPage(page: Int) = favoritesPager.jumpToPage(page)
     fun preloadNextFavoritesPages(count: Int) = favoritesPager.preloadNextPages(count)
+    fun preloadCurrentFavoritesPage() = favoritesPager.preloadCurrentPage()
     fun cancelFavoritesPreload() = favoritesPager.cancelPreload()
     fun clearFavoritesPreloadError() = favoritesPager.clearPreloadError()
     fun retryFavoritesFailure() = favoritesPager.retryLastFailure()

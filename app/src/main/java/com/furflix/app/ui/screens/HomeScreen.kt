@@ -1674,6 +1674,10 @@ fun HomeScreen(
                     else viewModel.preloadNextPagesForTab(activeTab, preloadPageCount)
                 }
             },
+            onPreloadCurrentPage = {
+                if (activeTab == 3) watchlistViewModel.preloadCurrentFavoritesPage()
+                else viewModel.preloadCurrentPageForTab(activeTab)
+            },
             onRetryError = {
                 if (activeTab == 3) watchlistViewModel.retryFavoritesFailure()
                 else viewModel.retryTabFailure(activeTab)

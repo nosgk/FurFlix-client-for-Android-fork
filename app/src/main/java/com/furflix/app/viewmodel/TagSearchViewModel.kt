@@ -98,6 +98,7 @@ class TagSearchViewModel(
     fun prevPage() = galleryPager.prevPage()
     fun jumpToPage(page: Int) = galleryPager.jumpToPage(page)
     fun preloadNextPages(count: Int) = galleryPager.preloadNextPages(count)
+    fun preloadCurrentPage() = galleryPager.preloadCurrentPage()
     fun cancelPreload() = galleryPager.cancelPreload()
     fun clearPreloadError() = galleryPager.clearPreloadError()
     fun retryFailure() = galleryPager.retryLastFailure()

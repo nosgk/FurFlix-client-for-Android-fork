@@ -995,6 +995,7 @@ fun UserProfileScreen(
                         viewModel.preloadNextGalleryPages(preloadPageCount)
                     }
                 },
+                onPreloadCurrentPage = { viewModel.preloadCurrentGalleryPage() },
                 onRetryError = { viewModel.retryGalleryFailure() },
                 onDismissError = { viewModel.clearGalleryPreloadError() },
                 modifier = Modifier

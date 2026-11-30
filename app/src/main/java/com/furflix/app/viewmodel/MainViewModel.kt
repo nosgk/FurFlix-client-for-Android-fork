@@ -266,6 +266,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 「预加载本页」：补齐当前页尚未进缓存的缩略图（不换页、不抓后续页） */
+    fun preloadCurrentPageForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.preloadCurrentPage()
+            TAB_LATEST -> latestPager.preloadCurrentPage()
+            TAB_SEARCH -> searchPager.preloadCurrentPage()
+        }
+    }
+
     fun cancelPreloadForTab(tab: Int) {
         when (tab) {
             TAB_BROWSE -> browsePager.cancelPreload()

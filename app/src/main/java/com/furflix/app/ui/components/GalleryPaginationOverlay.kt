@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,7 +127,8 @@ fun rememberThumbnailWarmingSpec(
  * - 自适应 Material 3 深浅色与全局强调色；
  * - 支持一键折叠/展开、当前页/总页数展示、去重已缓存缩略图计数与页码角标；
  * - 支持页码直跳（正整数边界校验，游标分页自动禁用并提示）；
- * - 支持调整预加载页数（1..20）并触发/取消后台静默缩略图预热，错误非阻塞且可重试。
+ * - 支持调整预加载页数（1..20）并触发/取消后台静默缩略图预热，两个并列动作：
+ *   预加载下 X 页（跨页预热）与预加载本页（当前页整页预热，不换页）；错误非阻塞且可重试。
  */
 @Composable
 fun GalleryPaginationOverlay(
@@ -141,6 +143,7 @@ fun GalleryPaginationOverlay(
     onJumpToPage: (Int) -> Unit,
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
+    onPreloadCurrentPage: () -> Unit,
     onRetryError: () -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
@@ -224,6 +227,7 @@ fun GalleryPaginationOverlay(
                     onJumpToPage = onJumpToPage,
                     onPreloadCountChange = onPreloadCountChange,
                     onPreloadClick = onPreloadClick,
+                    onPreloadCurrentPage = onPreloadCurrentPage,
                     onRetryError = onRetryError,
                     onDismissError = onDismissError
                 )
@@ -249,7 +253,7 @@ private fun CollapsedPagerPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        if (state.isPreloading || state.isPageLoading) {
+        if (state.isPreloading || state.isPreloadingCurrentPage || state.isPageLoading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(12.dp),
                 strokeWidth = 1.8.dp,
@@ -289,6 +293,7 @@ private fun ExpandedPagerCard(
     onJumpToPage: (Int) -> Unit,
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
+    onPreloadCurrentPage: () -> Unit,
     onRetryError: () -> Unit,
     onDismissError: () -> Unit
 ) {
@@ -310,7 +315,7 @@ private fun ExpandedPagerCard(
 
     Column(
         modifier = Modifier
-            .widthIn(min = 220.dp, max = 258.dp)
+            .widthIn(min = 240.dp, max = 306.dp)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -498,7 +503,9 @@ private fun ExpandedPagerCard(
             )
         }
 
-        // 第 4 行：可调预加载页数 X (1..20) + 预加载下 X 页 / 进度取消 / 已至末页
+        // 第 4 行：可调预加载页数 X (1..20) + 「预加载下 X 页」|「预加载本页」
+        // 两个预加载动作分段并列（竖线分隔）：任一进行中时另一侧禁用，进行中的
+        // 那一侧原位显示进度并兼作取消，避免两条预热链路同时抢占带宽。
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -557,10 +564,14 @@ private fun ExpandedPagerCard(
                 }
             }
 
-            val preloadEnabled = state.isPreloading || (!state.reachedEndByPreload && !state.isPageLoading)
+            val nextEnabled = state.isPreloading || (
+                !state.isPreloadingCurrentPage &&
+                    !state.reachedEndByPreload &&
+                    !state.isPageLoading
+                )
             Button(
                 onClick = onPreloadClick,
-                enabled = preloadEnabled,
+                enabled = nextEnabled,
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 colors = if (state.isPreloading) {
@@ -601,6 +612,40 @@ private fun ExpandedPagerCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            VerticalDivider(
+                modifier = Modifier.height(20.dp),
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f)
+            )
+
+            // 本页预热：补齐全页尚未进缓存的缩略图（不换页、不额外抓页）
+            FilledTonalButton(
+                onClick = onPreloadCurrentPage,
+                enabled = state.isPreloadingCurrentPage || (!state.isPreloading && !state.isPageLoading),
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                if (state.isPreloadingCurrentPage) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(11.dp),
+                        strokeWidth = 1.8.dp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = if (state.isPreloadingCurrentPage) {
+                        stringResource(R.string.gallery_pager_preload_current_running)
+                    } else {
+                        stringResource(R.string.gallery_pager_preload_current_action)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }

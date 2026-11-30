@@ -563,6 +563,7 @@ fun TagSearchScreen(
                     viewModel.preloadNextPages(preloadPageCount)
                 }
             },
+            onPreloadCurrentPage = { viewModel.preloadCurrentPage() },
             onRetryError = { viewModel.retryFailure() },
             onDismissError = { viewModel.clearPreloadError() },
             modifier = Modifier

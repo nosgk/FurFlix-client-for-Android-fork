@@ -60,6 +60,11 @@ data class GalleryPaginationState(
     val cachedWorksCount: Int = 0,
     val cachedPageNumbers: List<Int> = emptyList(),
     val isPreloading: Boolean = false,
+    /**
+     * 「预加载本页」：正在把当前页还没进 Coil 缓存的缩略图补齐。
+     * 与 [isPreloading]（预加载下 X 页）互斥，两者任一进行中时另一按钮禁用。
+     */
+    val isPreloadingCurrentPage: Boolean = false,
     val preloadCompletedPages: Int = 0,
     val preloadTotalPages: Int = 0,
     val preloadFailedPages: Int = 0,

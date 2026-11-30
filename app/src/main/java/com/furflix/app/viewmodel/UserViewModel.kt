@@ -178,6 +178,7 @@ class UserViewModel(
     fun prevGalleryPage() = galleryPager.prevPage()
     fun jumpToGalleryPage(page: Int) = galleryPager.jumpToPage(page)
     fun preloadNextGalleryPages(count: Int) = galleryPager.preloadNextPages(count)
+    fun preloadCurrentGalleryPage() = galleryPager.preloadCurrentPage()
     fun cancelGalleryPreload() = galleryPager.cancelPreload()
     fun clearGalleryPreloadError() = galleryPager.clearPreloadError()
     fun retryGalleryFailure() = galleryPager.retryLastFailure()
