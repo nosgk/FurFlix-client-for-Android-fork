@@ -158,6 +158,9 @@ fun PostDetailScreen(
     sourceKey: String = "main",
     onAuthorClick: (String) -> Unit = {},
     onNavigateToPost: (String) -> Unit = {},
+    // 从作者画廊条带点入相邻作品：必须以作者画廊队列作为 Pager 数据源，
+    // 否则新详情页只有单件作品，左右滑动无法切到相邻作品
+    onOpenInAuthorGallery: (postId: String, username: String) -> Unit = { id, _ -> onNavigateToPost(id) },
     onTagClick: (String) -> Unit = {},
     onTagAppend: (String) -> Unit = {},
     onOpenFolder: (GalleryFolder) -> Unit = {},
@@ -464,8 +467,10 @@ fun PostDetailScreen(
 
                             Spacer(modifier = Modifier.height(20.dp))
 
-                            // ── Author gallery（单双栏统一提供，只首抓 1 页 + 不抓详情 HTML，
-                            //    优先让当前作品主图先落盘；离开详情页即中止未完成缩略图请求）──
+                            // ── Author gallery（单双栏统一提供）：与「从条带点进去的详情页
+                            //    Pager」共用 MainViewModel 的同一份作者画廊队列——条带据此把
+                            //    当前作品定位到真实分页位置，Pager 据此拿到相邻作品；离开详情页
+                            //    即停止后续按需抓取 ──
                             val galleryAuthorKey = sub.authorUsername.ifEmpty { sub.author }
                             val localSeed = remember(effectiveSubmissions, galleryAuthorKey) {
                                 effectiveSubmissions.filter {
@@ -473,12 +478,20 @@ fun PostDetailScreen(
                                 }
                             }
                             if (galleryAuthorKey.isNotEmpty()) {
+                                val authorFeeds by viewModel.authorGalleryFeeds.collectAsState()
+                                val authorFeed =
+                                    authorFeeds[com.furflix.app.data.model.authorGalleryFeedKey(galleryAuthorKey)]
                                 AuthorGallerySection(
                                     username = galleryAuthorKey,
                                     currentPostId = currentPostId,
-                                    seedItems = localSeed,
+                                    feed = authorFeed,
+                                    fallbackItems = localSeed,
                                     cardStats = cardStats,
-                                    onNavigateToPost = onNavigateToPost
+                                    onEnsureLoaded = {
+                                        viewModel.locateAuthorGallery(galleryAuthorKey, currentPostId)
+                                    },
+                                    onExtend = { viewModel.extendAuthorGallery(galleryAuthorKey) },
+                                    onOpenItem = { item -> onOpenInAuthorGallery(item.id, galleryAuthorKey) }
                                 )
                                 Spacer(modifier = Modifier.height(20.dp))
                             }
@@ -1835,97 +1848,53 @@ private fun TagsSection(
 }
 
 // -----------------------------------------------------------------------------------------
-// Author gallery (two-pane info column): a strip of the author's works around the
-// current submission. Pages are fetched via the author gallery listing (which already
-// applies the NSFW/muted-words filters); loading stops at the current post or a small
-// cap, then extends on demand as the strip is scrolled. Unknown positions start at
-// the author's latest works.
+// Author gallery (two-pane info column): a strip of the author's works in their real
+// gallery order. The queue lives in MainViewModel and is shared with the detail Pager that
+// opens when a tile is tapped, so swiping there moves to the adjacent older/newer work.
+// Pages advance from page 1 until the current submission is found (bounded), then extend
+// on demand as the strip is scrolled — appending seeds at the tail is never accurate.
 // -----------------------------------------------------------------------------------------
-
-// 仅首抓 1 页，禁止入页连拉多页+全量详情 HTML 拖慢缩略图；滚至条带尾端才按需翻页
-private const val AUTHOR_GALLERY_INITIAL_PAGES = 1
-private const val AUTHOR_GALLERY_MAX_PAGES = 30
 
 @Composable
 private fun AuthorGallerySection(
     username: String,
     currentPostId: String,
-    seedItems: List<Submission> = emptyList(),
+    feed: com.furflix.app.data.model.AuthorGalleryFeed?,
+    fallbackItems: List<Submission>,
     cardStats: Map<String, com.furflix.app.data.model.CardStats>,
-    onNavigateToPost: (String) -> Unit
+    onEnsureLoaded: () -> Unit,
+    onExtend: () -> Unit,
+    onOpenItem: (Submission) -> Unit
 ) {
-    val context = LocalContext.current
-    val repository = remember { FurRepository.getInstance(context) }
     val quality = LocalThumbnailQuality.current
     val listState = rememberLazyListState()
 
-    var galleryItems by remember(username) { mutableStateOf(seedItems) }
-    var loading by remember(username) { mutableStateOf(seedItems.isEmpty()) }
-    var nextPage by remember(username) { mutableIntStateOf(1) }
-    var exhausted by remember(username) { mutableStateOf(false) }
-    var extending by remember(username) { mutableStateOf(false) }
-    var currentIsListed by remember(username) { mutableStateOf(seedItems.any { it.id == currentPostId }) }
+    // feed 是共享事实；抓取失败/尚未返回时用来源列表里的同作者作品兜底，不隐藏整块
+    val usingFeed = feed?.items?.isNotEmpty() == true
+    val galleryItems = if (usingFeed) feed!!.items else fallbackItems.distinctBy { it.id }
+    val hasMore = usingFeed && feed?.hasMore == true
+    val loading = !usingFeed && (feed == null || feed.loading) && fallbackItems.isEmpty()
 
-    // 轻微让步 120ms 给当前页主图/页面元信息优先占用连接；只取 Page 1（退出详情页自动 cancel）
-    LaunchedEffect(username) {
-        delay(120L)
-        val collected = mutableListOf<Submission>()
-        var page = 1
-        while (page <= AUTHOR_GALLERY_INITIAL_PAGES) {
-            val batch = try {
-                repository.getUserGallery(username, page)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // 作者画廊首抓失败时保留 seedItems 或安静隐藏，不阻断详情页主体
-                emptyList()
-            }
-            if (batch.isEmpty()) {
-                exhausted = collected.isEmpty() && galleryItems.isEmpty()
-                break
-            }
-            collected.addAll(batch)
-            galleryItems = (collected + seedItems).distinctBy { it.id }
-            page++
+    // 进入本页（或 Pager 切到另一件作品）都确保队列向目标作品下探；已在队列内则零请求
+    LaunchedEffect(username, currentPostId) { onEnsureLoaded() }
+
+    // 命中当前作品后按真实分页索引对齐（左侧留 2 件上下文）。只在目标索引变化时滚动：
+    // 后续按需翻页 / 用户手动横滑不会被拽回原位
+    val currentIndex = galleryItems.indexOfFirst { it.id == currentPostId }
+    LaunchedEffect(username, currentIndex) {
+        if (currentIndex >= 0) {
+            listState.scrollToItem((currentIndex - 2).coerceAtLeast(0))
         }
-        loading = false
-        currentIsListed = galleryItems.any { it.id == currentPostId }
-        nextPage = page
     }
 
-    // 条带滚到尾端才继续向后按需翻页；停滑时不再产生任何额外网络请求
-    LaunchedEffect(galleryItems, loading, exhausted) {
-        if (loading || exhausted) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+    // 滚到接近尾端才按需翻页；MainViewModel 侧对同一作者单飞去重，
+    // 列表增长后本 effect 重启，失败时下次滚动会再次尝试
+    LaunchedEffect(username, galleryItems.size) {
+        if (!hasMore || galleryItems.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .collect { last ->
-                if (last >= galleryItems.size - 4 && !extending && !exhausted) {
-                    extending = true
-                    val batch = try {
-                        repository.getUserGallery(username, nextPage)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        extending = false
-                        throw e
-                    } catch (_: Exception) {
-                        // 翻页失败结束扩展等待下次滚到底部再试
-                        emptyList()
-                    }
-                    if (batch.isEmpty() || nextPage >= AUTHOR_GALLERY_MAX_PAGES) {
-                        exhausted = true
-                    } else {
-                        galleryItems = (galleryItems + batch).distinctBy { it.id }
-                        nextPage++
-                    }
-                    extending = false
-                }
+                if (last >= galleryItems.size - 4) onExtend()
             }
-    }
-
-    // 命中当前作品时把它放到条带偏左位置，左右都能看到"前后"
-    LaunchedEffect(currentIsListed, galleryItems.size) {
-        if (currentIsListed && galleryItems.isNotEmpty()) {
-            val idx = galleryItems.indexOfFirst { it.id == currentPostId }
-            if (idx > 2) listState.scrollToItem(idx - 2)
-        }
     }
 
     if (loading || galleryItems.isNotEmpty()) {
@@ -1950,7 +1919,7 @@ private fun AuthorGallerySection(
                 state = listState,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (loading && galleryItems.isEmpty()) {
+                if (galleryItems.isEmpty()) {
                     items(6) { AuthorGalleryTilePlaceholder() }
                 } else {
                     items(
@@ -1963,7 +1932,7 @@ private fun AuthorGallerySection(
                             isCurrent = galleryItem.id == currentPostId,
                             stats = cardStats[galleryItem.id],
                             quality = quality,
-                            onClick = { onNavigateToPost(galleryItem.id) }
+                            onClick = { onOpenItem(galleryItem) }
                         )
                     }
                 }

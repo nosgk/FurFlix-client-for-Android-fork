@@ -602,6 +602,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 同一作品进入详情页后的收藏状态远端对齐节流窗口：窗口内不重复抓取。 */
         private const val DETAIL_SYNC_TTL_MS = 30_000L
+
+        /**
+         * 详情页作者画廊：定位当前作品最多下探的页数（FA 主画廊 48 件/页）。
+         * 命中目标即提前结束；上限只兜底超大画廊，避免入页触发无界批量抓取。
+         */
+        const val AUTHOR_GALLERY_LOCATE_MAX_PAGES = 12
     }
 
     init {
@@ -979,6 +985,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun prefetchSubmission(postId: String) {
         if (postId.isBlank()) return
         viewModelScope.launch { prefetchSubmissionSuspend(postId) }
+    }
+
+    // ── 详情页「作者画廊」共享队列 ────────────────────────────────────────────
+    // 条带与「从条带点进去的详情页 Pager」共用同一份有序列表：条带据此把当前作品定位到
+    // 作者画廊真实分页位置；Pager 据此拿到相邻作品（左右滑动切换上/下一件）。抓取严格按
+    // 站点分页顺序推进（第 1 页起，48 件/页），命中目标即停，未命中则继续下探到上限。
+
+    private val _authorGalleryFeeds =
+        MutableStateFlow<Map<String, com.furflix.app.data.model.AuthorGalleryFeed>>(emptyMap())
+    val authorGalleryFeeds: StateFlow<Map<String, com.furflix.app.data.model.AuthorGalleryFeed>> =
+        _authorGalleryFeeds.asStateFlow()
+
+    // 每个作者同时只跑一条抓取链：条带与 Pager 会重复请求同一份 feed，串成单飞避免翻倍流量
+    private val authorGalleryJobs =
+        java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    private fun updateAuthorGalleryFeed(
+        key: String,
+        transform: (com.furflix.app.data.model.AuthorGalleryFeed) -> com.furflix.app.data.model.AuthorGalleryFeed
+    ) {
+        _authorGalleryFeeds.update { current ->
+            val feed = current[key] ?: com.furflix.app.data.model.AuthorGalleryFeed()
+            current + (key to transform(feed))
+        }
+    }
+
+    /**
+     * 定位当前作品：从 feed 尚未抓过的页继续，直到命中 [targetPostId]、到末页或达到上限。
+     * 队列里已有该作品时零请求返回。
+     */
+    fun locateAuthorGallery(username: String, targetPostId: String) {
+        val key = com.furflix.app.data.model.authorGalleryFeedKey(username)
+        if (key.isEmpty() || targetPostId.isBlank()) return
+        val feed = _authorGalleryFeeds.value[key]
+        if (feed?.items?.any { it.id == targetPostId } == true) return
+        if (feed?.hasMore == false) return
+        if (authorGalleryJobs[key]?.isActive == true) return
+        val startPage = feed?.nextPage ?: 1
+        authorGalleryJobs[key] = viewModelScope.launch {
+            runAuthorGalleryFetch(key, username, startPage, targetPostId)
+        }
+    }
+
+    /** 条带滚到尾端 / Pager 接近队列尾部时，按需再抓一页。 */
+    fun extendAuthorGallery(username: String) {
+        val key = com.furflix.app.data.model.authorGalleryFeedKey(username)
+        if (key.isEmpty()) return
+        val feed = _authorGalleryFeeds.value[key] ?: return
+        if (!feed.hasMore || feed.loading) return
+        if (authorGalleryJobs[key]?.isActive == true) return
+        authorGalleryJobs[key] = viewModelScope.launch {
+            runAuthorGalleryFetch(key, username, feed.nextPage, targetPostId = null, maxPages = 1)
+        }
+    }
+
+    private suspend fun runAuthorGalleryFetch(
+        key: String,
+        username: String,
+        startPage: Int,
+        targetPostId: String?,
+        maxPages: Int = AUTHOR_GALLERY_LOCATE_MAX_PAGES
+    ) {
+        updateAuthorGalleryFeed(key) { it.copy(loading = true) }
+        var page = startPage.coerceAtLeast(1)
+        var hasMore = _authorGalleryFeeds.value[key]?.hasMore ?: true
+        var fetched = 0
+        var located: String? = null
+        try {
+            while (hasMore && fetched < maxPages) {
+                val payload = try {
+                    repository.getUserGalleryWithPagination(username, page)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                // 网络/CF 失败：保留 hasMore，等下次滚动或重新进页再试
+                if (payload == null) break
+                val batch = payload.submissions
+                fetched++
+                if (batch.isEmpty()) {
+                    hasMore = false
+                    break
+                }
+                page++
+                hasMore = payload.hasNext
+                if (targetPostId != null && batch.any { it.id == targetPostId }) {
+                    located = targetPostId
+                }
+                updateAuthorGalleryFeed(key) { feed ->
+                    feed.copy(
+                        items = (feed.items + batch).distinctBy { it.id },
+                        nextPage = page,
+                        hasMore = hasMore,
+                        locatedPostId = located ?: feed.locatedPostId
+                    )
+                }
+                if (located != null) break
+            }
+        } finally {
+            updateAuthorGalleryFeed(key) { it.copy(loading = false, hasMore = hasMore) }
+        }
     }
 
     /**

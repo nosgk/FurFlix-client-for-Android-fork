@@ -259,6 +259,18 @@ fun FurFlixNavGraph(
                 sharedUserViewModel = userViewModel
                 submissions = userViewModel.submissions.collectAsState().value
                 onLoadMore = {}
+            } else if (source.startsWith("author_")) {
+                // 从详情页「作者画廊」条带点入：Pager 数据源 = 共享作者画廊队列（真实作者作品
+                // 顺序），左右滑动即切换到相邻上/下一件。队列尚未命中目标时补抓目标所在页。
+                val username = source.removePrefix("author_")
+                val authorFeeds = mainViewModel.authorGalleryFeeds.collectAsState().value
+                val authorFeed =
+                    authorFeeds[com.furflix.app.data.model.authorGalleryFeedKey(username)]
+                submissions = authorFeed?.items.orEmpty()
+                onLoadMore = { mainViewModel.extendAuthorGallery(username) }
+                LaunchedEffect(username, postId) {
+                    mainViewModel.locateAuthorGallery(username, postId)
+                }
             } else if (source == "favorites") {
                 submissions = watchlistViewModel.favoritesList.collectAsState().value
                 onLoadMore = {}
@@ -302,6 +314,10 @@ fun FurFlixNavGraph(
                 onNavigateToMyPage = navigateToMyPage,
                 onAuthorClick = { username -> navController.navigate(Routes.userProfile(username)) },
                 onNavigateToPost = { id -> navController.navigate(Routes.postDetail(id, source)) },
+                onOpenInAuthorGallery = { id, username ->
+                    // 作者画廊内部跳转统一换成 author_ 源：Pager 才能拿到相邻作品队列
+                    navController.navigate(Routes.postDetail(id, "author_$username"))
+                },
                 onOpenFolder = { folder ->
                     // 文件夹链接自带所属用户：/gallery/{user}/folder/{id}/{slug}
                     val folderUsername = folder.href.substringAfter("/gallery/").substringBefore("/")
