@@ -604,10 +604,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val DETAIL_SYNC_TTL_MS = 30_000L
 
         /**
-         * 详情页作者画廊：定位当前作品最多下探的页数（FA 主画廊 48 件/页）。
+         * 详情页作者画廊：无总数可二分时，从第 1 页顺序下探的最大页数。
          * 命中目标即提前结束；上限只兜底超大画廊，避免入页触发无界批量抓取。
          */
         const val AUTHOR_GALLERY_LOCATE_MAX_PAGES = 12
+
+        /** FA 用户画廊 / Scraps / 文件夹列表每页 48 件（2026-12-02 实测）。 */
+        private const val AUTHOR_GALLERY_PAGE_SIZE = 48
+
+        /** 页数不超过该值的列表直接顺序抓完，免去二分开销。 */
+        private const val AUTHOR_GALLERY_SMALL_PAGES = 3
+
+        /** 二分探测次数上限（千页级画廊 log2≈10，留余量）。 */
+        private const val AUTHOR_GALLERY_MAX_PROBES = 14
+
+        /** 抓取链在一次运行内最多续跑的目标数（定位中连续点进别处作品的极端情况）。 */
+        private const val AUTHOR_GALLERY_LOCATE_MAX_ROUNDS = 3
     }
 
     init {
@@ -987,19 +999,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefetchSubmissionSuspend(postId) }
     }
 
-    // ── 详情页「作者画廊」共享队列 ────────────────────────────────────────────
-    // 条带与「从条带点进去的详情页 Pager」共用同一份有序列表：条带据此把当前作品定位到
-    // 作者画廊真实分页位置；Pager 据此拿到相邻作品（左右滑动切换上/下一件）。抓取严格按
-    // 站点分页顺序推进（第 1 页起，48 件/页），命中目标即停，未命中则继续下探到上限。
+    // ── 详情页「作者画廊」共享队列（minigallery 辅助索引定位）─────────────────
+    // 数据源取自详情页 minigallery：所属列表（主画廊 / Scraps / 文件夹）+ 作品总数 +
+    // 相邻作品 id。定位不再从第 1 页盲扫：
+    //   1) 第 1 页命中是常见快路径（详情页多来自最新作品）；
+    //   2) 有总数时用「总页数 = ceil(总数 / 48)」定上界，提交 id 在分页中单调递减，
+    //      二分出目标所在页，再取「目标页 ±1」作为队列窗口——条带索引即站点真实位置；
+    //   3) 无总数（旧缓存 / 无 minigallery）才回退到从第 1 页顺序下探（有上限）。
+    // 条带与「从条带点进去的详情页 Pager」共用同一份窗口，Pager 天然拿到相邻作品。
 
     private val _authorGalleryFeeds =
         MutableStateFlow<Map<String, com.furflix.app.data.model.AuthorGalleryFeed>>(emptyMap())
     val authorGalleryFeeds: StateFlow<Map<String, com.furflix.app.data.model.AuthorGalleryFeed>> =
         _authorGalleryFeeds.asStateFlow()
 
-    // 每个作者同时只跑一条抓取链：条带与 Pager 会重复请求同一份 feed，串成单飞避免翻倍流量
+    // 每个列表同时只跑一条抓取链：条带与 Pager 会重复请求同一份 feed，串成单飞避免翻倍流量
     private val authorGalleryJobs =
         java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    // 抓取链运行期间新提交的定位目标：链尾续跑，避免"定位中点到另一件作品"时目标被丢弃
+    private val authorGalleryPendingTargets =
+        java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun updateAuthorGalleryFeed(
         key: String,
@@ -1011,81 +1031,307 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 抓取一页作者画廊（列表种类由 minigallery 链接决定）；网络/CF 失败返回 null。 */
+    private suspend fun fetchAuthorGalleryPage(
+        source: com.furflix.app.data.model.AuthorGallerySource,
+        page: Int
+    ): com.furflix.app.data.model.GalleryPagePayload? = try {
+        when (source.kind) {
+            com.furflix.app.data.model.AuthorGalleryKind.GALLERY ->
+                repository.getUserGalleryWithPagination(source.username, page)
+            com.furflix.app.data.model.AuthorGalleryKind.SCRAPS ->
+                repository.getUserScrapsWithPagination(source.username, page)
+            com.furflix.app.data.model.AuthorGalleryKind.FOLDER ->
+                repository.getUserGalleryFolderWithPagination(
+                    source.username,
+                    com.furflix.app.data.model.GalleryFolder(
+                        id = source.folderId,
+                        name = "",
+                        href = source.folderHref
+                    ),
+                    page
+                )
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private data class AuthorGalleryWindow(
+        val items: List<Submission>,
+        val nextPage: Int,
+        val hasMore: Boolean
+    )
+
     /**
-     * 定位当前作品：从 feed 尚未抓过的页继续，直到命中 [targetPostId]、到末页或达到上限。
-     * 队列里已有该作品时零请求返回。
+     * 用 minigallery 总数二分出目标所在页，取「目标页 ±1」作窗口。
+     * [neighbourIds] 是 minigallery 的 Older/Newer 相邻作品 id：窗口里至少应出现其一，
+     * 否则说明二分命中的页区间不是当前作品的真实邻域（id 跨越过滤断档的巧合），
+     * 交给顺序下探兜底。返回 null = 一个字节都没抓到（网络失败），调用方保留旧列表。
      */
-    fun locateAuthorGallery(username: String, targetPostId: String) {
-        val key = com.furflix.app.data.model.authorGalleryFeedKey(username)
+    private suspend fun locateAuthorGalleryWindow(
+        source: com.furflix.app.data.model.AuthorGallerySource,
+        targetPostId: String,
+        totalHint: Int,
+        neighbourIds: List<String> = emptyList()
+    ): AuthorGalleryWindow? {
+        val totalPages = if (totalHint > 0) {
+            (totalHint + AUTHOR_GALLERY_PAGE_SIZE - 1) / AUTHOR_GALLERY_PAGE_SIZE
+        } else 0
+
+        // 1) 第 1 页：常见快路径（当前作品是最新作品之一）
+        val first = fetchAuthorGalleryPage(source, 1) ?: return null
+        if (first.submissions.any { it.id == targetPostId }) {
+            val second = if (first.hasNext) fetchAuthorGalleryPage(source, 2) else null
+            return AuthorGalleryWindow(
+                items = (first.submissions + second?.submissions.orEmpty()).distinctBy { it.id },
+                nextPage = if (second != null) 3 else 2,
+                hasMore = if (second != null) second.hasNext else first.hasNext
+            )
+        }
+        // 总数明确只有 1 页：第 1 页即全量（totalPages = 0 表示未知，继续按顺序下探）
+        if (totalPages == 1) {
+            return AuthorGalleryWindow(
+                items = first.submissions,
+                nextPage = 2,
+                hasMore = first.hasNext && first.submissions.isNotEmpty()
+            )
+        }
+        // 2) 小列表：直接从第 2 页顺序抓完（+1 页容错总数偏低），省掉二分开销
+        if (totalPages in 2..AUTHOR_GALLERY_SMALL_PAGES) {
+            val seq = sequentialAuthorGalleryWindow(source, 2, totalPages + 1, targetPostId)
+            return if (seq == null) {
+                AuthorGalleryWindow(first.submissions, 2, first.hasNext && first.submissions.isNotEmpty())
+            } else {
+                AuthorGalleryWindow(
+                    items = (first.submissions + seq.items).distinctBy { it.id },
+                    nextPage = seq.nextPage,
+                    hasMore = seq.hasMore
+                )
+            }
+        }
+        // 3) 二分定位目标页（探测页不进入队列，避免窗口出现断档）
+        val targetPage = binarySearchAuthorGalleryPage(source, targetPostId, lo0 = 2, hi0 = totalPages)
+        if (targetPage != null) {
+            val window = pagesAuthorGalleryWindow(
+                source = source,
+                from = (targetPage - 1).coerceAtLeast(1),
+                to = minOf(targetPage + 1, totalPages)
+            )
+            // 命中的页区间由首尾 id 界定：目标被 NSFW/屏蔽词过滤掉时窗口仍是它的真实
+            // 邻域；用 minigallery 的相邻作品 id 复核一次，防止 id 断档造成的巧合命中
+            if (window != null) {
+                val hasTarget = window.items.any { it.id == targetPostId }
+                val hasNeighbour = neighbourIds.isEmpty() ||
+                    neighbourIds.any { id -> window.items.any { it.id == id } }
+                if (hasTarget || hasNeighbour) return window
+            }
+        }
+        // 4) 二分无解（总数偏低/无该页）：从第 2 页顺序下探（第 1 页已抓，拼回队首）；
+        //    下探范围至少覆盖 12 页
+        val maxPage = maxOf(totalPages, 1 + AUTHOR_GALLERY_LOCATE_MAX_PAGES)
+        val seq = sequentialAuthorGalleryWindow(source, 2, maxPage, targetPostId)
+        return if (seq == null) {
+            AuthorGalleryWindow(first.submissions, 2, first.hasNext && first.submissions.isNotEmpty())
+        } else {
+            AuthorGalleryWindow(
+                items = (first.submissions + seq.items).distinctBy { it.id },
+                nextPage = seq.nextPage,
+                hasMore = seq.hasMore
+            )
+        }
+    }
+
+    /** 连续抓取 [from, to] 页（不写队列），用于「目标页 ±1」窗口。 */
+    private suspend fun pagesAuthorGalleryWindow(
+        source: com.furflix.app.data.model.AuthorGallerySource,
+        from: Int,
+        to: Int
+    ): AuthorGalleryWindow? {
+        var items = emptyList<Submission>()
+        var lastPage = from - 1
+        var hasMore = false
+        var page = from
+        while (page <= to) {
+            val payload = fetchAuthorGalleryPage(source, page) ?: break
+            // 越过真实末页（站点仍返回 200，但无条目且无下一页）
+            if (payload.submissions.isEmpty() && !payload.hasNext) break
+            items = (items + payload.submissions).distinctBy { it.id }
+            lastPage = page
+            hasMore = payload.hasNext
+            page++
+        }
+        if (lastPage < from) return null
+        return AuthorGalleryWindow(items, nextPage = lastPage + 1, hasMore = hasMore)
+    }
+
+    /** 从 [from] 起顺序抓页直到命中 [stopAtId] / [to] / 页数上限。 */
+    private suspend fun sequentialAuthorGalleryWindow(
+        source: com.furflix.app.data.model.AuthorGallerySource,
+        from: Int,
+        to: Int,
+        stopAtId: String?
+    ): AuthorGalleryWindow? {
+        val items = mutableListOf<Submission>()
+        var page = from
+        var hasMore = true
+        var fetched = 0
+        val hardCap = to.coerceAtMost(from + AUTHOR_GALLERY_LOCATE_MAX_PAGES - 1)
+        while (page <= hardCap && fetched < AUTHOR_GALLERY_LOCATE_MAX_PAGES) {
+            val payload = fetchAuthorGalleryPage(source, page) ?: break
+            fetched++
+            val batch = payload.submissions
+            if (batch.isEmpty()) {
+                hasMore = payload.hasNext
+                if (!hasMore) break
+                page++
+                continue
+            }
+            items.addAll(batch)
+            hasMore = payload.hasNext
+            page++
+            if (stopAtId != null && batch.any { it.id == stopAtId }) break
+        }
+        if (items.isEmpty()) return null
+        return AuthorGalleryWindow(items.distinctBy { it.id }, nextPage = page, hasMore = hasMore)
+    }
+
+    /**
+     * 按提交 id 单调递减的事实二分目标页。探测页即使被 NSFW/屏蔽词过滤掉部分条目，
+     * 首尾 id 仍能界定该页覆盖的 id 区间；整页为空且无下一页 = 越过真实末页，收紧上界。
+     */
+    private suspend fun binarySearchAuthorGalleryPage(
+        source: com.furflix.app.data.model.AuthorGallerySource,
+        targetPostId: String,
+        lo0: Int,
+        hi0: Int
+    ): Int? {
+        val target = targetPostId.toLongOrNull() ?: return null
+        var lo = lo0
+        var hi = hi0
+        var probes = 0
+        while (lo <= hi && probes < AUTHOR_GALLERY_MAX_PROBES) {
+            probes++
+            val mid = (lo + hi) / 2
+            val payload = fetchAuthorGalleryPage(source, mid) ?: return null
+            val ids = payload.submissions.mapNotNull { it.id.toLongOrNull() }
+            if (ids.isEmpty()) {
+                // 空页 + 无下一页：总数虚高，真实末页在这之前
+                if (!payload.hasNext) hi = mid - 1 else return null
+                continue
+            }
+            val first = ids.first()
+            val last = ids.last()
+            when {
+                target in last..first -> return mid
+                target > first -> hi = mid - 1
+                else -> lo = mid + 1
+            }
+        }
+        return null
+    }
+
+    /**
+     * 定位当前作品：命中即零请求；否则按 minigallery 总数二分定位，队列替换为
+     * 「目标页 ±1」窗口。列表里已有该作品时只补记总数，不再发请求。
+     * [neighbourIds] 来自 minigallery 的 Older/Newer，仅用于复核窗口是否贴合（可空）。
+     */
+    fun locateAuthorGallery(
+        source: com.furflix.app.data.model.AuthorGallerySource,
+        targetPostId: String,
+        galleryTotal: Int = 0,
+        neighbourIds: List<String> = emptyList()
+    ) {
+        val key = source.feedKey
         if (key.isEmpty() || targetPostId.isBlank()) return
         val feed = _authorGalleryFeeds.value[key]
-        if (feed?.items?.any { it.id == targetPostId } == true) return
-        if (feed?.hasMore == false) return
-        if (authorGalleryJobs[key]?.isActive == true) return
-        val startPage = feed?.nextPage ?: 1
-        authorGalleryJobs[key] = viewModelScope.launch {
-            runAuthorGalleryFetch(key, username, startPage, targetPostId)
+        if (feed?.items?.any { it.id == targetPostId } == true) {
+            if (galleryTotal > feed.knownTotal) {
+                updateAuthorGalleryFeed(key) { it.copy(knownTotal = galleryTotal) }
+            }
+            return
         }
-    }
-
-    /** 条带滚到尾端 / Pager 接近队列尾部时，按需再抓一页。 */
-    fun extendAuthorGallery(username: String) {
-        val key = com.furflix.app.data.model.authorGalleryFeedKey(username)
-        if (key.isEmpty()) return
-        val feed = _authorGalleryFeeds.value[key] ?: return
-        if (!feed.hasMore || feed.loading) return
-        if (authorGalleryJobs[key]?.isActive == true) return
-        authorGalleryJobs[key] = viewModelScope.launch {
-            runAuthorGalleryFetch(key, username, feed.nextPage, targetPostId = null, maxPages = 1)
+        // 已有一条抓取链在跑：记下新目标，链尾会自动续跑（条带定位中时点进另一件作品的竞态）
+        if (authorGalleryJobs[key]?.isActive == true) {
+            authorGalleryPendingTargets[key] = targetPostId
+            return
         }
-    }
-
-    private suspend fun runAuthorGalleryFetch(
-        key: String,
-        username: String,
-        startPage: Int,
-        targetPostId: String?,
-        maxPages: Int = AUTHOR_GALLERY_LOCATE_MAX_PAGES
-    ) {
-        updateAuthorGalleryFeed(key) { it.copy(loading = true) }
-        var page = startPage.coerceAtLeast(1)
-        var hasMore = _authorGalleryFeeds.value[key]?.hasMore ?: true
-        var fetched = 0
-        var located: String? = null
-        try {
-            while (hasMore && fetched < maxPages) {
-                val payload = try {
-                    repository.getUserGalleryWithPagination(username, page)
+        val total = if (galleryTotal > 0) galleryTotal else feed?.knownTotal ?: 0
+        authorGalleryJobs[key] = viewModelScope.launch {
+            var target: String? = targetPostId
+            var rounds = 0
+            while (rounds < AUTHOR_GALLERY_LOCATE_MAX_ROUNDS) {
+                rounds++
+                val roundTarget = target ?: break
+                // 相邻作品 id 只对首个目标有效（后续目标是别处点进来的）
+                val roundNeighbours = if (rounds == 1) neighbourIds else emptyList()
+                updateAuthorGalleryFeed(key) {
+                    it.copy(source = source, loading = true, knownTotal = maxOf(it.knownTotal, total))
+                }
+                val window = try {
+                    locateAuthorGalleryWindow(source, roundTarget, total, roundNeighbours)
                 } catch (e: kotlinx.coroutines.CancellationException) {
+                    updateAuthorGalleryFeed(key) { it.copy(loading = false) }
                     throw e
                 } catch (_: Exception) {
                     null
                 }
-                // 网络/CF 失败：保留 hasMore，等下次滚动或重新进页再试
-                if (payload == null) break
-                val batch = payload.submissions
-                fetched++
-                if (batch.isEmpty()) {
-                    hasMore = false
-                    break
+                updateAuthorGalleryFeed(key) { current ->
+                    if (window == null) {
+                        current.copy(loading = false)
+                    } else {
+                        current.copy(
+                            source = source,
+                            items = window.items,
+                            nextPage = window.nextPage,
+                            hasMore = window.hasMore,
+                            loading = false,
+                            locatedPostId =
+                                if (window.items.any { it.id == roundTarget }) roundTarget else current.locatedPostId,
+                            knownTotal = maxOf(current.knownTotal, total)
+                        )
+                    }
                 }
-                page++
-                hasMore = payload.hasNext
-                if (targetPostId != null && batch.any { it.id == targetPostId }) {
-                    located = targetPostId
-                }
-                updateAuthorGalleryFeed(key) { feed ->
-                    feed.copy(
-                        items = (feed.items + batch).distinctBy { it.id },
-                        nextPage = page,
-                        hasMore = hasMore,
-                        locatedPostId = located ?: feed.locatedPostId
-                    )
-                }
-                if (located != null) break
+                val pending = authorGalleryPendingTargets.remove(key)
+                val pendingMissing = pending != null && pending != roundTarget &&
+                    _authorGalleryFeeds.value[key]?.items.orEmpty().none { it.id == pending }
+                target = if (pendingMissing) pending else null
             }
-        } finally {
-            updateAuthorGalleryFeed(key) { it.copy(loading = false, hasMore = hasMore) }
+            authorGalleryPendingTargets.remove(key)
+            authorGalleryJobs.remove(key)
+        }
+    }
+
+    /** 路由 source（`author_<feedKey>`）定位：进程重启后没有内存来源时由键还原。 */
+    fun locateAuthorGalleryByKey(feedKey: String, targetPostId: String) {
+        val feed = _authorGalleryFeeds.value[feedKey]
+        val source = feed?.source
+            ?: com.furflix.app.data.model.parseAuthorGalleryFeedKey(feedKey)
+            ?: return
+        locateAuthorGallery(source, targetPostId, feed?.knownTotal ?: 0)
+    }
+
+    /** 条带滚到尾端 / Pager 接近队列尾部时，按需再抓一页。 */
+    fun extendAuthorGallery(feedKey: String) {
+        val feed = _authorGalleryFeeds.value[feedKey] ?: return
+        val source = feed.source
+            ?: com.furflix.app.data.model.parseAuthorGalleryFeedKey(feedKey)
+            ?: return
+        if (!feed.hasMore || feed.loading) return
+        if (authorGalleryJobs[feedKey]?.isActive == true) return
+        val page = feed.nextPage
+        authorGalleryJobs[feedKey] = viewModelScope.launch {
+            val payload = fetchAuthorGalleryPage(source, page) ?: return@launch
+            updateAuthorGalleryFeed(feedKey) { current ->
+                current.copy(
+                    source = current.source ?: source,
+                    items = (current.items + payload.submissions).distinctBy { it.id },
+                    nextPage = page + 1,
+                    // 整页被过滤时保持可续抓，直到站点明确没有下一页
+                    hasMore = payload.hasNext
+                )
+            }
         }
     }
 

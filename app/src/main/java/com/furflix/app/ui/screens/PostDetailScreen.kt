@@ -158,9 +158,9 @@ fun PostDetailScreen(
     sourceKey: String = "main",
     onAuthorClick: (String) -> Unit = {},
     onNavigateToPost: (String) -> Unit = {},
-    // 从作者画廊条带点入相邻作品：必须以作者画廊队列作为 Pager 数据源，
+    // 从作者画廊条带点入相邻作品：以作者画廊队列（feedKey）作为 Pager 数据源，
     // 否则新详情页只有单件作品，左右滑动无法切到相邻作品
-    onOpenInAuthorGallery: (postId: String, username: String) -> Unit = { id, _ -> onNavigateToPost(id) },
+    onOpenInAuthorGallery: (postId: String, feedKey: String) -> Unit = { id, _ -> onNavigateToPost(id) },
     onTagClick: (String) -> Unit = {},
     onTagAppend: (String) -> Unit = {},
     onOpenFolder: (GalleryFolder) -> Unit = {},
@@ -468,10 +468,10 @@ fun PostDetailScreen(
 
                             Spacer(modifier = Modifier.height(20.dp))
 
-                            // ── Author gallery（单双栏统一提供）：与「从条带点进去的详情页
-                            //    Pager」共用 MainViewModel 的同一份作者画廊队列——条带据此把
-                            //    当前作品定位到真实分页位置，Pager 据此拿到相邻作品；离开详情页
-                            //    即停止后续按需抓取 ──
+                            // ── Author gallery：列表来源/总数/相邻作品全部取自详情页
+                            //    minigallery（主画廊 / Scraps / 文件夹），与「从条带点进去的
+                            //    详情页 Pager」共用同一份窗口队列：条带据真实页码定位，
+                            //    Pager 据同队列拿到相邻作品 ──
                             val galleryAuthorKey = sub.authorUsername.ifEmpty { sub.author }
                             val localSeed = remember(effectiveSubmissions, galleryAuthorKey) {
                                 effectiveSubmissions.filter {
@@ -479,20 +479,33 @@ fun PostDetailScreen(
                                 }
                             }
                             if (galleryAuthorKey.isNotEmpty()) {
+                                val gallerySource = remember(galleryAuthorKey, sub.galleryHref) {
+                                    com.furflix.app.data.model.authorGallerySource(
+                                        galleryAuthorKey,
+                                        sub.galleryHref
+                                    )
+                                }
                                 val authorFeeds by viewModel.authorGalleryFeeds.collectAsState()
-                                val authorFeed =
-                                    authorFeeds[com.furflix.app.data.model.authorGalleryFeedKey(galleryAuthorKey)]
+                                val authorFeed = authorFeeds[gallerySource.feedKey]
                                 AuthorGallerySection(
-                                    username = galleryAuthorKey,
+                                    feedKey = gallerySource.feedKey,
                                     currentPostId = currentPostId,
                                     feed = authorFeed,
                                     fallbackItems = localSeed,
                                     cardStats = cardStats,
                                     onEnsureLoaded = {
-                                        viewModel.locateAuthorGallery(galleryAuthorKey, currentPostId)
+                                        viewModel.locateAuthorGallery(
+                                            gallerySource,
+                                            currentPostId,
+                                            sub.galleryTotal,
+                                            listOf(sub.olderPostId, sub.newerPostId)
+                                                .filter { it.isNotBlank() }
+                                        )
                                     },
-                                    onExtend = { viewModel.extendAuthorGallery(galleryAuthorKey) },
-                                    onOpenItem = { item -> onOpenInAuthorGallery(item.id, galleryAuthorKey) }
+                                    onExtend = { viewModel.extendAuthorGallery(gallerySource.feedKey) },
+                                    onOpenItem = { item ->
+                                        onOpenInAuthorGallery(item.id, gallerySource.feedKey)
+                                    }
                                 )
                                 Spacer(modifier = Modifier.height(20.dp))
                             }
@@ -1852,13 +1865,14 @@ private fun TagsSection(
 // Author gallery (two-pane info column): a strip of the author's works in their real
 // gallery order. The queue lives in MainViewModel and is shared with the detail Pager that
 // opens when a tile is tapped, so swiping there moves to the adjacent older/newer work.
-// Pages advance from page 1 until the current submission is found (bounded), then extend
-// on demand as the strip is scrolled — appending seeds at the tail is never accurate.
+// Positioning is driven by the detail page's minigallery (listing link + total + neighbours):
+// the total bounds the page number, submit ids decrease monotonically across pages, so the
+// containing page is binary-searched and its ±1 pages become the window.
 // -----------------------------------------------------------------------------------------
 
 @Composable
 private fun AuthorGallerySection(
-    username: String,
+    feedKey: String,
     currentPostId: String,
     feed: com.furflix.app.data.model.AuthorGalleryFeed?,
     fallbackItems: List<Submission>,
@@ -1876,21 +1890,21 @@ private fun AuthorGallerySection(
     val hasMore = usingFeed && feed?.hasMore == true
     val loading = !usingFeed && (feed == null || feed.loading) && fallbackItems.isEmpty()
 
-    // 进入本页（或 Pager 切到另一件作品）都确保队列向目标作品下探；已在队列内则零请求
-    LaunchedEffect(username, currentPostId) { onEnsureLoaded() }
+    // 进入本页（或 Pager 切到另一件作品）都确保队列向目标作品定位；已在窗口内则零请求
+    LaunchedEffect(feedKey, currentPostId) { onEnsureLoaded() }
 
     // 命中当前作品后按真实分页索引对齐（左侧留 2 件上下文）。只在目标索引变化时滚动：
     // 后续按需翻页 / 用户手动横滑不会被拽回原位
     val currentIndex = galleryItems.indexOfFirst { it.id == currentPostId }
-    LaunchedEffect(username, currentIndex) {
+    LaunchedEffect(feedKey, currentIndex) {
         if (currentIndex >= 0) {
             listState.scrollToItem((currentIndex - 2).coerceAtLeast(0))
         }
     }
 
-    // 滚到接近尾端才按需翻页；MainViewModel 侧对同一作者单飞去重，
+    // 滚到接近尾端才按需翻页；MainViewModel 侧对同一列表单飞去重，
     // 列表增长后本 effect 重启，失败时下次滚动会再次尝试
-    LaunchedEffect(username, galleryItems.size) {
+    LaunchedEffect(feedKey, galleryItems.size) {
         if (!hasMore || galleryItems.isEmpty()) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .collect { last ->

@@ -1439,6 +1439,31 @@ object FurAffinityScraper {
             faDerivedThumbnailUrl(submissionId, fileUrl) ?: derivedCover
         }
 
+        // ── minigallery：本作品在作者列表中的位置辅助（2026-12-02 实测结构）──
+        //   div#minigallery > section.minigallery-container
+        //     > div [3 件更新的作品]
+        //     > .minigallery-title  (Main Gallery|Scraps|文件夹 链接 · N submissions · « Newer / Older »)
+        //     > div [3 件更旧的作品]
+        // 总数只作二分页码上界（可能大于列表实际可见条目，见 wendell123：276 vs 192）；
+        // Newer/Older 是站点给出的权威相邻作品，用于校验窗口是否贴合当前作品。
+        val miniTitle = doc.selectFirst("div#minigallery .minigallery-title, #minigallery .minigallery-title")
+        val miniGalleryHref = miniTitle
+            ?.selectFirst("a[href*=\"/gallery/\"], a[href*=\"/scraps/\"]")
+            ?.attr("href")?.trim().orEmpty()
+        val miniTotal = Regex("""([\d,]+)\s+submissions""", RegexOption.IGNORE_CASE)
+            .find(miniTitle?.text().orEmpty())
+            ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull()
+            ?: 0
+        val miniNav = miniTitle?.selectFirst(".minigallery-navigation")
+        fun miniNavId(label: String): String =
+            miniNav?.select("a")
+                ?.firstOrNull { it.text().contains(label, ignoreCase = true) }
+                ?.attr("href")
+                ?.let { Regex("""/view/(\d+)/""").find(it)?.groupValues?.get(1) }
+                .orEmpty()
+        val olderPostId = miniNavId("Older")
+        val newerPostId = miniNavId("Newer")
+
         return Submission(
             id = submissionId,
             title = title,
@@ -1467,6 +1492,10 @@ object FurAffinityScraper {
             fileSize = fileSize,
             fileType = fileType,
             folders = folders,
+            galleryHref = miniGalleryHref,
+            galleryTotal = miniTotal,
+            olderPostId = olderPostId,
+            newerPostId = newerPostId,
             commentList = commentList,
             isFavorited = isFavorited,
             favUrl = favUrl

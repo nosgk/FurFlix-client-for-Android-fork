@@ -260,16 +260,15 @@ fun FurFlixNavGraph(
                 submissions = userViewModel.submissions.collectAsState().value
                 onLoadMore = {}
             } else if (source.startsWith("author_")) {
-                // 从详情页「作者画廊」条带点入：Pager 数据源 = 共享作者画廊队列（真实作者作品
-                // 顺序），左右滑动即切换到相邻上/下一件。队列尚未命中目标时补抓目标所在页。
-                val username = source.removePrefix("author_")
+                // 从详情页「作者画廊」条带点入：source 后段是队列键（gallery~user 等），
+                // Pager 数据源 = 共享作者画廊窗口（站点真实顺序），左右滑动即相邻上/下一件
+                val feedKey = source.removePrefix("author_")
                 val authorFeeds = mainViewModel.authorGalleryFeeds.collectAsState().value
-                val authorFeed =
-                    authorFeeds[com.furflix.app.data.model.authorGalleryFeedKey(username)]
+                val authorFeed = authorFeeds[feedKey]
                 submissions = authorFeed?.items.orEmpty()
-                onLoadMore = { mainViewModel.extendAuthorGallery(username) }
-                LaunchedEffect(username, postId) {
-                    mainViewModel.locateAuthorGallery(username, postId)
+                onLoadMore = { mainViewModel.extendAuthorGallery(feedKey) }
+                LaunchedEffect(feedKey, postId) {
+                    mainViewModel.locateAuthorGalleryByKey(feedKey, postId)
                 }
             } else if (source == "favorites") {
                 submissions = watchlistViewModel.favoritesList.collectAsState().value
@@ -314,9 +313,9 @@ fun FurFlixNavGraph(
                 onNavigateToMyPage = navigateToMyPage,
                 onAuthorClick = { username -> navController.navigate(Routes.userProfile(username)) },
                 onNavigateToPost = { id -> navController.navigate(Routes.postDetail(id, source)) },
-                onOpenInAuthorGallery = { id, username ->
-                    // 作者画廊内部跳转统一换成 author_ 源：Pager 才能拿到相邻作品队列
-                    navController.navigate(Routes.postDetail(id, "author_$username"))
+                onOpenInAuthorGallery = { id, feedKey ->
+                    // 作者画廊内部跳转统一换成 author_ 源：Pager 才能拿到同一份相邻作品窗口
+                    navController.navigate(Routes.postDetail(id, "author_$feedKey"))
                 },
                 onOpenFolder = { folder ->
                     // 文件夹链接自带所属用户：/gallery/{user}/folder/{id}/{slug}

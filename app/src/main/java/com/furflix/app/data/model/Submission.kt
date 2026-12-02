@@ -42,6 +42,14 @@ data class Submission(
     val fileType: String = "",
     // 作品所属画廊文件夹（view 页 sidebar-lower 的 Folders 区块；空=无/未解析出）
     val folders: List<GalleryFolder> = emptyList(),
+    // ── 详情页 minigallery 的定位辅助（仅详情解析填充）──
+    // 本作品所在的列表链接：/gallery/{user}/、/scraps/{user}/ 或 /gallery/{user}/folder/{id}/{slug}
+    val galleryHref: String = "",
+    // minigallery 显示的作品总数（页码上界；可能大于列表实际可见条目，仅作二分上界）
+    val galleryTotal: Int = 0,
+    // minigallery 的相邻作品 id（更早/更新各一件；无则空）
+    val olderPostId: String = "",
+    val newerPostId: String = "",
     val commentList: List<Comment> = emptyList()
 )
 
