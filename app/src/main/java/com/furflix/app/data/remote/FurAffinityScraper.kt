@@ -141,15 +141,14 @@ object FurAffinityScraper {
         FurSession.clearSession()
     }
 
-    /** FA 对无自定义头像用户返回的日期占位路径（实测 HTTP 404）；Unix 时间戳为 10 位以上，互不碰撞 */
-    private val DATED_EMPTY_AVATAR_REGEX =
-        Regex("""^https?://a\.furaffinity\.net/\d{8}/[^/]+\.gif$""", RegexOption.IGNORE_CASE)
-
     /**
      * 归一化 FA 头像 URL：
      *  - 补全 `https:` / `$FA_BASE`；
-     *  - 识别无头像占位路径 `//a.furaffinity.net/YYYYMMDD/<user>.gif` 并返回空串（直走图标占位）；
      *  - 缺失或非本站地址按规范 slug（小写、去下划线）回落 `a.furaffinity.net/{slug}.gif`。
+     *
+     * 不要按"日期路径 = 无自定义头像"判空：2026-12 实测 `//a.furaffinity.net/YYYYMMDD/<user>.gif`
+     * 对没有自定义头像的用户返回站点默认头像（HTTP 200），把这类 URL 当空串会让头像整块消失，
+     * 而 `a.furaffinity.net/{slug}.gif` 对任意用户都能解析到其当前头像/默认头像。
      */
     fun resolveAvatarUrl(rawSrc: String?, fallbackUsername: String): String {
         val trimmed = rawSrc?.trim().orEmpty()
@@ -158,11 +157,8 @@ object FurAffinityScraper {
             trimmed.startsWith("/") -> "$FA_BASE$trimmed"
             else -> trimmed
         }
-        if (normalized.isNotEmpty()) {
-            if (DATED_EMPTY_AVATAR_REGEX.matches(normalized)) return ""
-            if (normalized.startsWith("http://", true) || normalized.startsWith("https://", true)) {
-                return normalized
-            }
+        if (normalized.startsWith("http://", true) || normalized.startsWith("https://", true)) {
+            return normalized
         }
         val slug = FurSession.canonicalFaSlug(fallbackUsername)
         return if (slug.isNotEmpty()) "https://a.furaffinity.net/$slug.gif" else ""
@@ -1588,14 +1584,23 @@ object FurAffinityScraper {
         // iOS approach: watching = URL path starts with /unwatch/
         val isWatching = watchUrlAttr.startsWith("/unwatch/")
 
-        // 真实头像从 <userpage-nav-avatar img> 读取（带时间戳防缓存且遵循实际扩展名）；
-        // 兼容 src/data-src 与旧版头像容器；日期占位(//a.furaffinity.net/YYYYMMDD/<user>.gif，404)返回空串走图标占位。
+        // 头像只认页面所有者容器：登录态页头菜单里的 loggedin_user_avatar 同样带 `avatar` 类，
+        // 且文档顺序比 userpage-nav-avatar 更靠前；旧选择器里的 img.avatar 会被它劫持，
+        // 结果所有用户页都显示登录者自己的头像（其 8 位日期路径还会被判空 → 头像整块消失）。
         val avatarEl = doc.selectFirst(
-            "userpage-nav-avatar img, userpage-nav-header img[src*=\"a.furaffinity.net\"], " +
-                "img.user-nav-avatar, .userpage-avatars img, img.avatar, #userpage-header img[src*=\"a.furaffinity.net\"]"
+            "userpage-nav-avatar img, userpage-nav-header img, " +
+                "#userpage-header img, .userpage-avatars img, img.user-nav-avatar"
         )
-        val rawAvatar = avatarEl?.attr("src")?.trim()?.ifEmpty { avatarEl.attr("data-src").trim() }
-        val avatarUrl = resolveAvatarUrl(rawAvatar, cleanUsername)
+        val rawAvatar = avatarEl?.attr("src")?.trim()?.ifEmpty { avatarEl.attr("data-src").trim() }.orEmpty()
+        // 双保险：文件名必须属于页面所有者（含规范 slug），否则视为未取到走 slug 回调
+        val ownerSlug = FurSession.canonicalFaSlug(cleanUsername)
+        val avatarBelongsToOwner = rawAvatar.isEmpty() ||
+            rawAvatar.contains("/$cleanUsername.", ignoreCase = true) ||
+            (ownerSlug.isNotEmpty() && rawAvatar.contains("/$ownerSlug.", ignoreCase = true))
+        val avatarUrl = resolveAvatarUrl(
+            rawSrc = if (avatarBelongsToOwner) rawAvatar else "",
+            fallbackUsername = cleanUsername
+        )
 
         fun normalizeBannerSrc(raw: String): String {
             val s = raw.trim()
