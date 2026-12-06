@@ -58,6 +58,8 @@ jobs:
             app/build/reports/lint-results-debug.html
             app/build/reports/lint-results-debug.xml
           if-no-files-found: warn
+          # 默认保留 90 天会让历史构建堆满私有仓库的 Actions 存储额度,以下产物统一缩到 3 天
+          retention-days: 3
 
       - name: Unit tests
         run: |
@@ -71,6 +73,7 @@ jobs:
           name: unit-test-results
           path: app/build/test-results/testDebugUnitTest/**
           if-no-files-found: warn
+          retention-days: 3
 
       - name: Decode signing keystore
         if: env.BUILD_TYPE != 'debug'
@@ -125,6 +128,7 @@ jobs:
             app/build/outputs/apk/release/*.apk
             app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
+          retention-days: 3
 
       - name: Upload debug APK
         if: env.BUILD_TYPE == 'debug'
@@ -132,3 +136,4 @@ jobs:
         with:
           name: FurFlix-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          retention-days: 3
