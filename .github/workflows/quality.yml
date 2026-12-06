@@ -52,6 +52,7 @@ jobs:
             baseline-report.txt
             baseline-report.json
           if-no-files-found: warn
+          retention-days: 3
 
   test-inventory:
     name: Test inventory (warn-only)
