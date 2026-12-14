@@ -34,8 +34,17 @@ android {
         targetSdk = 36
         // 独立版本线:与上游(FurrychX)的 versionCode/versionName 完全脱钩,
         // 只在本线内单调递增;上游的 7/1.7beta 不再是合并时需要采纳的对齐项。
-        versionCode = 2
-        versionName = "1.1"
+        // CI 构建通过 -PappVersionCode / -PappVersionName 注入自动递增的语义化版本
+        // (见 scripts/next-version.py 与 .github/workflows/build.yml);未传参时回落基线值。
+        versionCode = (project.findProperty("appVersionCode") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.toInt()
+            ?: 2
+        versionName = (project.findProperty("appVersionName") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "1.1"
 
         // CI release builds pass -Pabi=arm64-v8a; builds without the property stay universal
         (project.findProperty("abi") as? String)

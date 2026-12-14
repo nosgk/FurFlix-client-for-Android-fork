@@ -14,8 +14,11 @@
 
 - **禁止本地构建**。所有验证一律走 GitHub Actions 手动 dispatch(工作流已改为
   仅 `workflow_dispatch` 触发,推送不再自动构建;构建时机由维护者批准后发起:
-  Build workflow = `lintDebug` + `testDebugUnitTest` + `assembleRelease`(arm64-v8a 签名包,
-  build_type=debug 可出全 ABI debug 包),Quality workflow 为质量门禁,同批运行)。
+  Build workflow = `lintDebug` + `testDebugUnitTest` + APK 构建与自动创建 GitHub
+  Release;支持选择 `release_type`(`pre-release` 默认 / `release`)、`build_type`
+  (`v8a` 默认 arm64-v8a 签名 Release 包 / `debug` 全 ABI 调试包)与 `version_bump`
+  (`patch` 默认 / `minor` / `major`),语义化版本号从 `v1.1.2` 起随构建递增;
+  Quality workflow 为质量门禁,同批运行)。
 - 提交前最低自检:XML 改动用解析器验良构;Kotlin 改动靠 CI 把关。
 
 ## i18n 规范(中文本地化)

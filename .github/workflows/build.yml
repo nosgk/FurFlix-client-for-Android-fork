@@ -2,22 +2,76 @@ name: Build
 
 # 触发策略:仅手动 dispatch。私有仓库 Actions 分钟数有限(2000 min/月),
 # 推送不再自动触发构建;构建时机由维护者显式批准后 dispatch。
+# 版本号采用 SemVer 2.0.0 预发布语义自动递增(起点 v1.1.2):
+#   pre-release -> v1.1.2-pre.1 -> v1.1.2-pre.2 -> ...
+#   release     -> v1.1.2 -> 下次构建进位 v1.1.3-pre.1 / v1.1.3
 on:
   workflow_dispatch:
     inputs:
-      build_type:
-        description: 'Build type: release (default, arm64-v8a, signed) or debug (all ABIs, debug-signed)'
+      release_type:
+        description: 'Release channel: pre-release (default, vX.Y.Z-pre.N) or release (vX.Y.Z)'
+        type: choice
         required: false
-        default: 'release'
+        default: 'pre-release'
+        options:
+          - pre-release
+          - release
+      build_type:
+        description: 'Build variant: v8a (default, arm64-v8a signed release APK) or debug (all ABIs debug APK)'
+        type: choice
+        required: false
+        default: 'v8a'
+        options:
+          - v8a
+          - debug
+      version_bump:
+        description: 'SemVer bump level when advancing from last stable release: patch (default) / minor / major'
+        type: choice
+        required: false
+        default: 'patch'
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+# 串行化发布构建，避免并发触发时读到相同基线而产生重复版本号/标签竞态。
+concurrency:
+  group: build-release
+  cancel-in-progress: false
 
 jobs:
   build:
     # 钉住当前 latest 同款镜像：ubuntu-latest 将于 2026-10-19 迁移 Ubuntu 26
     runs-on: ubuntu-24.04
     env:
-      BUILD_TYPE: ${{ github.event.inputs.build_type || 'release' }}
+      RELEASE_TYPE: ${{ inputs.release_type || 'pre-release' }}
+      BUILD_TYPE: ${{ inputs.build_type || 'v8a' }}
+      VERSION_BUMP: ${{ inputs.version_bump || 'patch' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Compute next semantic version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            > "$RUNNER_TEMP/releases.json"
+          git ls-remote --tags --refs origin | awk '{print $2}' | sed 's#^refs/tags/##' \
+            > "$RUNNER_TEMP/origin-tags.txt"
+          python3 scripts/next-version.py \
+            --release-type "$RELEASE_TYPE" \
+            --bump "$VERSION_BUMP" \
+            --floor 1.1.2 \
+            --releases-json "$RUNNER_TEMP/releases.json" \
+            --tags-file "$RUNNER_TEMP/origin-tags.txt" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -76,13 +130,13 @@ jobs:
           retention-days: 3
 
       - name: Decode signing keystore
-        if: env.BUILD_TYPE != 'debug'
+        if: env.BUILD_TYPE == 'v8a'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/furflix-release.p12"
 
       - name: Build signed release APK (arm64-v8a)
-        if: env.BUILD_TYPE != 'debug'
+        if: env.BUILD_TYPE == 'v8a'
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/furflix-release.p12
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -90,12 +144,17 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease -Pabi=arm64-v8a --stacktrace
+          ./gradlew :app:assembleRelease \
+            -Pabi=arm64-v8a \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            --stacktrace
 
       - name: Verify signature
-        if: env.BUILD_TYPE != 'debug'
+        if: env.BUILD_TYPE == 'v8a'
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --print-certs "$APK"
 
@@ -103,7 +162,7 @@ jobs:
       # mapping.txt 就无法定位。APK 内嵌的 r8-map-id 是 mapping 内容的哈希，
       # 对得上才说明是同一构建（用于核对用户上报的堆栈归属哪次构建）。
       - name: Archive R8 mapping
-        if: env.BUILD_TYPE != 'debug'
+        if: env.BUILD_TYPE == 'v8a'
         run: |
           MAP=app/build/outputs/mapping/release/mapping.txt
           if [ -f "$MAP" ]; then
@@ -117,23 +176,159 @@ jobs:
         if: env.BUILD_TYPE == 'debug'
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            --stacktrace
 
-      - name: Upload release APK (arm64-v8a)
-        if: env.BUILD_TYPE != 'debug'
+      - name: Stage & verify versioned artifacts
+        id: package
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="app/build/dist"
+          rm -rf "$DIST_DIR"
+          mkdir -p "$DIST_DIR"
+
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            SRC_APK=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
+            APK_NAME="FurFlix-${VERSION_TAG}-debug.apk"
+            ARTIFACT_NAME="FurFlix-${VERSION_TAG}-debug"
+            MAPPING_NAME=""
+            MAPPING_PATH=""
+          else
+            SRC_APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
+            APK_NAME="FurFlix-${VERSION_TAG}-arm64-v8a.apk"
+            ARTIFACT_NAME="FurFlix-${VERSION_TAG}-arm64-v8a"
+            SRC_MAP="app/build/outputs/mapping/release/mapping.txt"
+            if [ -f "$SRC_MAP" ]; then
+              MAPPING_NAME="FurFlix-${VERSION_TAG}-mapping.txt"
+              MAPPING_PATH="${DIST_DIR}/${MAPPING_NAME}"
+              cp "$SRC_MAP" "$MAPPING_PATH"
+            else
+              MAPPING_NAME=""
+              MAPPING_PATH=""
+            fi
+          fi
+
+          if [ -z "$SRC_APK" ] || [ ! -f "$SRC_APK" ]; then
+            echo "::error::Built APK not found for build_type=$BUILD_TYPE"
+            exit 1
+          fi
+
+          APK_PATH="${DIST_DIR}/${APK_NAME}"
+          cp "$SRC_APK" "$APK_PATH"
+
+          # 校验写入 APK 的实际 versionCode / versionName 与本次语义化版本一致
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT2" dump badging "$APK_PATH" > "$RUNNER_TEMP/badging.txt"
+          BADGING=$(head -n 1 "$RUNNER_TEMP/badging.txt")
+          echo "APK badging: $BADGING"
+          ACTUAL_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")
+          ACTUAL_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          if [ "$ACTUAL_CODE" != "$VERSION_CODE" ] || [ "$ACTUAL_NAME" != "$VERSION_NAME" ]; then
+            echo "::error::APK version mismatch: expected ${VERSION_NAME}(${VERSION_CODE}), got ${ACTUAL_NAME}(${ACTUAL_CODE})"
+            exit 1
+          fi
+
+          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          echo "Staged APK: $APK_NAME"
+          echo "SHA-256: $APK_SHA256"
+
+          {
+            echo "apk_path=$APK_PATH"
+            echo "apk_name=$APK_NAME"
+            echo "apk_sha256=$APK_SHA256"
+            echo "mapping_path=$MAPPING_PATH"
+            echo "mapping_name=$MAPPING_NAME"
+            echo "artifact_name=$ARTIFACT_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: FurFlix-release-arm64-v8a
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: warn
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: app/build/dist/*
+          if-no-files-found: error
           retention-days: 3
 
-      - name: Upload debug APK
-        if: env.BUILD_TYPE == 'debug'
-        uses: actions/upload-artifact@v7
-        with:
-          name: FurFlix-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 3
+      - name: Generate release notes
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.tag }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          MAPPING_NAME: ${{ steps.package.outputs.mapping_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release-notes.py \
+            --tag "$VERSION_TAG" \
+            --version-code "$VERSION_CODE" \
+            --release-type "$RELEASE_TYPE" \
+            --build-type "$BUILD_TYPE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA" \
+            --prev-tag "$PREV_TAG" \
+            --apk-name "$APK_NAME" \
+            --apk-sha256 "$APK_SHA256" \
+            --mapping-name "$MAPPING_NAME" \
+            --output "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+          APK_PATH: ${{ steps.package.outputs.apk_path }}
+          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          MAPPING_PATH: ${{ steps.package.outputs.mapping_path }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            TITLE="FurFlix ${VERSION_TAG} (debug)"
+          else
+            TITLE="FurFlix ${VERSION_TAG}"
+          fi
+
+          ARGS=(
+            "$VERSION_TAG"
+            "$APK_PATH"
+          )
+          if [ -n "$MAPPING_PATH" ] && [ -f "$MAPPING_PATH" ]; then
+            ARGS+=("$MAPPING_PATH")
+          fi
+          ARGS+=(
+            --target "$GITHUB_SHA"
+            --title "$TITLE"
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          else
+            ARGS+=(--latest)
+          fi
+
+          RELEASE_URL=$(gh release create "${ARGS[@]}")
+          echo "Published release: $RELEASE_URL"
+
+          {
+            echo "### FurFlix 构建与发布摘要"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| Tag | \`${VERSION_TAG}\` |"
+            echo "| versionName | \`${VERSION_NAME}\` |"
+            echo "| versionCode | \`${VERSION_CODE}\` |"
+            echo "| 发布渠道 | \`${RELEASE_TYPE}\` |"
+            echo "| 构建类型 | \`${BUILD_TYPE}\` |"
+            echo "| 安装包 | \`${APK_NAME}\` |"
+            echo "| SHA-256 | \`${APK_SHA256}\` |"
+            echo "| GitHub Release | ${RELEASE_URL} |"
+          } >> "$GITHUB_STEP_SUMMARY"
