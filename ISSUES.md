@@ -1,6 +1,6 @@
 # FurFlix Android — 结构化问题清单
 
-> 生成阶段:Harness 工程化改造 · 阶段 1(全量扫描)
+> 生成阶段:阶段 1(全量扫描)
 > 生成日期:2026-10-10
 > 扫描范围:`app/src/main`(116 Kotlin 文件,~32k 行)+ CI 工作流 + 文档
 > 状态图例:`open` 待处理 / `fixed` 已修 / `wontfix` 不修 / `defer` 延后
