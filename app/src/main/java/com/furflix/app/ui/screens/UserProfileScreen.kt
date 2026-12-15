@@ -71,6 +71,10 @@ import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.player.PlaybackController
 import com.furflix.app.player.PlaylistBuilder
 import com.furflix.app.ui.components.*
+import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.backdrop.layerBackdrop
+import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import com.furflix.app.viewmodel.UserViewModel
@@ -349,32 +353,43 @@ fun UserProfileScreen(
                 }
             }
     ) {
-        Column(
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val ambientBackdrop = rememberLayerBackdrop()
+    val pageBackdrop = rememberLayerBackdrop()
+    if (glassEnabled) {
+        LiquidGlassAmbientBackground(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = hazeState)
+                .layerBackdrop(ambientBackdrop)
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeSource(state = hazeState)
+    ) {
+        AnimatedVisibility(
+            visible = barsVisible || selectionActive,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
+            exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
         ) {
-            AnimatedVisibility(
-                visible = barsVisible || selectionActive,
-                enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
-            ) {
-            HazeTopAppBar(
-                title = {
-                    AnimatedVisibility(
-                        visible = showBarTitle && userProfile != null,
-                        enter = fadeIn(tween(200)),
-                        exit = fadeOut(tween(200))
-                    ) {
-                        Text(
-                            text = userProfile?.displayName ?: "",
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                hazeState = hazeState,
+        HazeTopAppBar(
+            title = {
+                AnimatedVisibility(
+                    visible = showBarTitle && userProfile != null,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(200))
+                ) {
+                    Text(
+                        text = userProfile?.displayName ?: "",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            hazeState = hazeState,
+            backdrop = if (glassEnabled) ambientBackdrop else null,
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
@@ -455,6 +470,7 @@ fun UserProfileScreen(
             Crossfade(
                 targetState = viewMode,
                 animationSpec = tween(300),
+                modifier = if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier,
                 label = "viewModeCrossfade"
             ) { mode ->
                 val isListMode = mode == GalleryViewMode.LIST
@@ -989,6 +1005,7 @@ fun UserProfileScreen(
                 tabs = bottomBarItems,
                 selectedIndex = selectedTab,
                 hazeState = hazeState,
+                backdrop = if (glassEnabled) pageBackdrop else null,
                 onTabSelected = { selectTab(it, fromBottom = true) }
             )
         }
@@ -1003,6 +1020,7 @@ fun UserProfileScreen(
                 preloadCount = preloadPageCount,
                 collapsed = pagerCollapsed,
                 offsetDp = pagerOffsetDp,
+                backdrop = if (glassEnabled) pageBackdrop else null,
                 onOffsetChange = { xDp, yDp ->
                     screenScope.launch { repository.saveGalleryPagerOffset(xDp, yDp) }
                 },

@@ -56,6 +56,10 @@ import com.furflix.app.ui.components.GalleryScrollMemory
 import com.furflix.app.ui.components.TimelineNode
 import com.furflix.app.ui.components.lazyGridHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
+import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.backdrop.layerBackdrop
+import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.theme.*
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -166,6 +170,17 @@ fun DownloadsScreen(
         }
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val ambientBackdrop = rememberLayerBackdrop()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (glassEnabled) {
+            LiquidGlassAmbientBackground(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(ambientBackdrop)
+            )
+        }
     Scaffold(
         topBar = {
             androidx.compose.animation.AnimatedVisibility(
@@ -185,6 +200,7 @@ fun DownloadsScreen(
                     )
                 },
                 hazeState = hazeState,
+                backdrop = if (glassEnabled) ambientBackdrop else null,
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface)
@@ -214,7 +230,7 @@ fun DownloadsScreen(
             )
             }
         },
-        containerColor = DarkBackground
+        containerColor = if (glassEnabled) Color.Transparent else DarkBackground
     ) { paddingValues ->
         Box(
             modifier = Modifier
@@ -418,6 +434,7 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
     }
 }
 

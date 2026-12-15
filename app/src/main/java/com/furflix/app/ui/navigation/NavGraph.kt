@@ -29,6 +29,9 @@ import com.furflix.app.ui.components.LocalImageFidelityThumbnails
 import com.furflix.app.ui.components.LocalImageInterpolation
 import com.furflix.app.ui.components.LocalThumbnailQuality
 import com.furflix.app.ui.components.MiniPlayerOverlay
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.backdrop.layerBackdrop
+import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.screens.*
 import com.furflix.app.viewmodel.MainViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +43,7 @@ object Routes {
     const val STORAGE_SETTINGS = "storage_settings"
     const val DOWNLOADS = "downloads"
     const val APPEARANCE_SETTINGS = "appearance_settings"
+    const val LIQUID_GLASS_SETTINGS = "liquid_glass_settings"
     const val FILTERS_SETTINGS = "filters_settings"
     const val TRANSLATION_SETTINGS = "translation_settings"
     const val PLAYLISTS = "playlists"
@@ -167,6 +171,14 @@ fun FurFlixNavGraph(
             modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
                 .zIndex(2f)
         )
+        val glassEnabled = LocalLiquidGlassConfig.current.enabled
+        val playbackState by PlaybackController.state.collectAsState()
+        val currentEntry by navController.currentBackStackEntryAsState()
+        val onOwnDetailPage = currentEntry?.destination?.route == Routes.POST_DETAIL &&
+            currentEntry?.arguments?.getString("postId") == playbackState.track?.postId
+        val showMiniPlayer = playbackState.track != null && !onOwnDetailPage
+        val rootBackdrop = rememberLayerBackdrop()
+
         val navigateToMyPage: () -> Unit = {
             com.furflix.app.data.selection.SelectionStore.exit()
             mainViewModel.setSelectedTab(com.furflix.app.viewmodel.MainViewModel.TAB_PROFILE)
@@ -175,6 +187,7 @@ fun FurFlixNavGraph(
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
+            modifier = if (glassEnabled && showMiniPlayer) Modifier.layerBackdrop(rootBackdrop) else Modifier,
             // 全局页面转场：轻位移 + 淡入淡出，进场慢出场快（FastOutSlowIn 曲线）
             enterTransition = {
                 androidx.compose.animation.fadeIn(
@@ -422,6 +435,13 @@ fun FurFlixNavGraph(
 
         composable(Routes.APPEARANCE_SETTINGS) {
             AppearanceSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToLiquidGlass = { navController.navigate(Routes.LIQUID_GLASS_SETTINGS) }
+            )
+        }
+
+        composable(Routes.LIQUID_GLASS_SETTINGS) {
+            LiquidGlassSettingsScreen(
                 onBack = { navController.popBackStack() }
             )
         }
@@ -556,12 +576,9 @@ fun FurFlixNavGraph(
 
         // 全局迷你播放器：有当前曲目即悬浮显示。停在"本曲自己的详情页"时隐藏——
         // 那里已有完整播放面板，重复入口只会挡内容。
-        val playbackState by PlaybackController.state.collectAsState()
-        val currentEntry by navController.currentBackStackEntryAsState()
-        val onOwnDetailPage = currentEntry?.destination?.route == Routes.POST_DETAIL &&
-            currentEntry?.arguments?.getString("postId") == playbackState.track?.postId
-        if (playbackState.track != null && !onOwnDetailPage) {
+        if (showMiniPlayer) {
             MiniPlayerOverlay(
+                backdrop = if (glassEnabled) rootBackdrop else null,
                 onOpenTrack = { track ->
                     navController.navigate(Routes.postDetail(track.postId, "main"))
                 }

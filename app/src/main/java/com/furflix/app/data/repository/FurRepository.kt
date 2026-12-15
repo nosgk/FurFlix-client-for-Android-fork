@@ -126,6 +126,11 @@ class FurRepository(private val context: Context) {
     private val _scrollPositionsLoaded = MutableStateFlow(false)
     val scrollPositionsLoaded: StateFlow<Boolean> = _scrollPositionsLoaded.asStateFlow()
 
+    private val _liquidGlassConfigState = MutableStateFlow(com.furflix.app.ui.glass.LiquidGlassConfig())
+    /** 热流版 iOS 26 液态玻璃主题配置：启动预热后首帧即生效，切换/自定义无闪回 */
+    val liquidGlassConfigState: StateFlow<com.furflix.app.ui.glass.LiquidGlassConfig> =
+        _liquidGlassConfigState.asStateFlow()
+
     @Volatile
     private var startupWarmed = false
 
@@ -164,6 +169,9 @@ class FurRepository(private val context: Context) {
         _rememberTimelinePositionState.value = prefs[REMEMBER_TIMELINE_KEY] ?: true
         _scrollPositionsState.value = decodeUserNotes(prefs[SCROLL_POSITIONS_KEY])
         _scrollPositionsLoaded.value = true
+        _liquidGlassConfigState.value = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(
+            prefs[LIQUID_GLASS_CONFIG_KEY]
+        )
     }
 
     companion object {
@@ -243,6 +251,7 @@ class FurRepository(private val context: Context) {
     private val CLIPBOARD_LINK_KEY = booleanPreferencesKey("clipboard_link_enabled")
     private val FAVORITE_DOWNLOAD_ALL_KEY = booleanPreferencesKey("favorite_download_all_enabled")
     private val LOG_LEVEL_KEY = stringPreferencesKey("log_level_name")
+    private val LIQUID_GLASS_CONFIG_KEY = stringPreferencesKey("liquid_glass_config_v1")
     private val CARD_TITLES_KEY = booleanPreferencesKey("card_titles")
         private val DEFAULT_TAB_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab")
         private val THEME_ID_KEY = androidx.datastore.preferences.core.intPreferencesKey("theme_id")
@@ -575,6 +584,19 @@ class FurRepository(private val context: Context) {
 
     val themeFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.ui.theme.ThemePreference> = context.dataStore.data.map { prefs ->
         com.furflix.app.ui.theme.ThemePreference.fromId(prefs[THEME_ID_KEY] ?: 0)
+    }
+
+    val liquidGlassConfigFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.ui.glass.LiquidGlassConfig> =
+        context.dataStore.data.map { prefs ->
+            com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(prefs[LIQUID_GLASS_CONFIG_KEY])
+        }
+
+    suspend fun saveLiquidGlassConfig(config: com.furflix.app.ui.glass.LiquidGlassConfig) {
+        val normalized = config.normalized()
+        _liquidGlassConfigState.value = normalized
+        context.dataStore.edit { prefs ->
+            prefs[LIQUID_GLASS_CONFIG_KEY] = normalized.encodeJson()
+        }
     }
 
     /**

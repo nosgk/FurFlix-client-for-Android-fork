@@ -890,4 +890,67 @@
     <string name="settings_appearance_section_detail">详情页布局</string>
     <string name="settings_appearance_section_banners">启动页与关注卡片</string>
 
+    <!-- iOS 26 液态玻璃主题 -->
+    <string name="settings_theme_style">界面视觉风格</string>
+    <string name="settings_theme_style_classic">经典深色</string>
+    <string name="settings_theme_style_liquid_glass">iOS 26 液态玻璃</string>
+    <string name="settings_theme_style_classic_desc">纯黑 OLED 界面与经典磨砂底栏</string>
+    <string name="settings_theme_style_liquid_glass_desc">实时光学透镜折射、边缘高光与弹簧液态动效</string>
+    <string name="settings_liquid_glass_customize">自定义液态玻璃效果</string>
+    <!-- ctx: %1$s=当前玻璃预设名，%2$d=折射百分比，%3$d=模糊百分比 -->
+    <string name="settings_liquid_glass_summary">%1$s · 折射 %2$d%% · 模糊 %3$d%%</string>
+    <string name="settings_liquid_glass_studio">液态玻璃自定义</string>
+    <string name="settings_liquid_glass_enable">启用 iOS 26 液态玻璃主题</string>
+    <string name="settings_liquid_glass_enable_desc">为顶底栏、设置卡片、分段标签、开关与浮窗启用液态玻璃材质</string>
+    <string name="settings_liquid_glass_presets">光学预设</string>
+    <string name="liquid_glass_preset_standard">标准</string>
+    <!-- ctx: 玻璃通透预设，折射更强、模糊与不透明度更低 -->
+    <string name="liquid_glass_preset_clear">通透</string>
+    <!-- ctx: 玻璃着色预设，更高的雾化与着色不透明度 -->
+    <string name="liquid_glass_preset_tinted">着色</string>
+    <string name="liquid_glass_preset_frosted">磨砂</string>
+    <string name="liquid_glass_preset_custom">自定义</string>
+    <string name="settings_liquid_glass_section_optics">光学与材质参数</string>
+    <string name="settings_liquid_glass_refraction">透镜折射强度</string>
+    <string name="settings_liquid_glass_refraction_desc">玻璃边缘的曲面光学放大与弯曲变形（需 Android 13+）</string>
+    <string name="settings_liquid_glass_blur">背景模糊半径</string>
+    <string name="settings_liquid_glass_blur_desc">悬浮玻璃背后内容的高斯扩散程度（需 Android 12+）</string>
+    <string name="settings_liquid_glass_opacity">玻璃不透明度</string>
+    <string name="settings_liquid_glass_opacity_desc">调节晶透清晰度与深色遮罩对比度之间的平衡</string>
+    <string name="settings_liquid_glass_highlight">边缘镜面高光</string>
+    <string name="settings_liquid_glass_highlight_desc">玻璃胶囊与面板边缘的方向性折光亮边</string>
+    <string name="settings_liquid_glass_vibrancy">色彩通透度</string>
+    <string name="settings_liquid_glass_vibrancy_desc">提升透过玻璃折射出的画面色彩饱和度</string>
+    <string name="settings_liquid_glass_corner_scale">圆角弧度</string>
+    <string name="settings_liquid_glass_corner_scale_desc">缩放玻璃卡片、顶栏与悬浮面板的圆角幅度</string>
+    <string name="settings_liquid_glass_section_tint">玻璃色调</string>
+    <string name="settings_liquid_glass_tint">色调选择</string>
+    <string name="settings_liquid_glass_tint_strength">着色浓度</string>
+    <string name="settings_liquid_glass_tint_strength_desc">控制融入玻璃本体的色彩染色深浅</string>
+    <string name="liquid_glass_tint_neutral">中性晶透</string>
+    <string name="liquid_glass_tint_follow_theme">跟随主题色</string>
+    <string name="liquid_glass_tint_ios_blue">iOS 冰蓝</string>
+    <string name="liquid_glass_tint_aurora_cyan">极光青</string>
+    <string name="liquid_glass_tint_sakura_pink">樱花粉</string>
+    <string name="liquid_glass_tint_amber_gold">琥珀金</string>
+    <string name="liquid_glass_tint_neon_violet">星云紫</string>
+    <string name="liquid_glass_tint_mint_emerald">翡翠绿</string>
+    <string name="settings_liquid_glass_section_advanced">高级特性</string>
+    <string name="settings_liquid_glass_dispersion">棱镜色散</string>
+    <string name="settings_liquid_glass_dispersion_desc">玻璃弧边呈现七段光谱 RGB 色差分离效果</string>
+    <string name="settings_liquid_glass_dispersion_api_note">需要 Android 13 (API 33) 及以上系统的 AGSL 着色器支持</string>
+    <string name="settings_liquid_glass_interactive">触控形变与流光</string>
+    <string name="settings_liquid_glass_interactive_desc">按压弹簧缩放、拖动速度拉伸与指尖跟随光晕</string>
+    <string name="settings_liquid_glass_ambient_bg">深邃氛围背景光</string>
+    <string name="settings_liquid_glass_ambient_bg_desc">为设置等纯黑页面叠加柔和环境光供玻璃折射；关闭则保持纯黑 OLED</string>
+    <string name="settings_liquid_glass_reset">恢复默认设置</string>
+    <string name="liquid_glass_preview_aurora">极光流彩</string>
+    <string name="liquid_glass_preview_sunset">暮色暖阳</string>
+    <string name="liquid_glass_preview_nebula">棱镜光谱</string>
+    <string name="liquid_glass_preview_gallery">模拟画廊</string>
+    <string name="liquid_glass_preview_try">切换预览场景</string>
+    <string name="liquid_glass_tier_agsl">Android 13+ · AGSL 完整光学渲染</string>
+    <string name="liquid_glass_tier_blur">Android 12 · RenderEffect 模糊模式</string>
+    <string name="liquid_glass_tier_compat">轻量玻璃兼容模式</string>
+
 </resources>

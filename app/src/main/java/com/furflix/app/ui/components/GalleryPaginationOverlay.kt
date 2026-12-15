@@ -86,6 +86,11 @@ import com.furflix.app.R
 import com.furflix.app.data.local.ThumbnailWarmingSpec
 import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryPaginationState
+import com.furflix.app.ui.glass.LocalGlassBackdrop
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.backdrop.Backdrop
+import com.furflix.app.ui.glass.liquidGlassPanel
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -146,15 +151,25 @@ fun GalleryPaginationOverlay(
     onPreloadCurrentPage: () -> Unit,
     onRetryError: () -> Unit = {},
     onDismissError: () -> Unit,
+    backdrop: Backdrop? = null,
     modifier: Modifier = Modifier
 ) {
     if (state.contextKey.isEmpty()) return
 
     val density = LocalDensity.current
     val colorScheme = MaterialTheme.colorScheme
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
     // 高透明度磨砂观感：保证悬浮时仍可透视下方缩略图与控件
-    val surfaceColor = colorScheme.surface.copy(alpha = if (collapsed) 0.54f else 0.62f)
+    val surfaceColor = if (glassEnabled) {
+        androidx.compose.ui.graphics.Color.Transparent
+    } else {
+        colorScheme.surface.copy(alpha = if (collapsed) 0.54f else 0.62f)
+    }
     val borderColor = colorScheme.outlineVariant.copy(alpha = 0.44f)
+    val panelShape = RoundedCornerShape(
+        if (glassEnabled) glassStyle.scaledCorner(if (collapsed) 20.dp else 18.dp) else 14.dp
+    )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxW = constraints.maxWidth.toFloat()
@@ -205,11 +220,26 @@ fun GalleryPaginationOverlay(
                         posY = (posY + dragAmount.y).coerceIn(minY, maxY)
                     }
                 }
-                .animateContentSize(animationSpec = tween(180)),
-            shape = RoundedCornerShape(14.dp),
+                .animateContentSize(animationSpec = tween(180))
+                .then(
+                    if (glassEnabled) {
+                        Modifier.liquidGlassPanel(
+                            backdrop = backdrop ?: LocalGlassBackdrop.current,
+                            shape = { panelShape },
+                            blurRadius = if (collapsed) 8.dp else 14.dp,
+                            refractionHeight = if (collapsed) 10.dp else 14.dp,
+                            refractionAmount = if (collapsed) 18.dp else 24.dp,
+                            depthEffect = !collapsed,
+                            shadowRadius = 14.dp
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
+            shape = panelShape,
             color = surfaceColor,
-            border = BorderStroke(1.dp, borderColor),
-            shadowElevation = 2.dp,
+            border = if (glassEnabled) null else BorderStroke(1.dp, borderColor),
+            shadowElevation = if (glassEnabled) 0.dp else 2.dp,
             tonalElevation = 0.dp
         ) {
             if (collapsed) {

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.FormatSize
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LensBlur
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -57,6 +59,13 @@ import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.components.ImageLoaderFactory
+import com.furflix.app.ui.glass.LiquidGlassConfig
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LiquidGlassSegmentedControl
+import com.furflix.app.ui.glass.LiquidGlassSlider
+import com.furflix.app.ui.glass.LiquidGlassToggle
+import com.furflix.app.ui.glass.LocalGlassAccent
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.theme.AppIcon
 import com.furflix.app.ui.theme.ThemePreference
 import com.furflix.app.utils.IconManager
@@ -76,13 +85,16 @@ private fun Context.findActivity(): Activity? {
 
 @Composable
 fun AppearanceSettingsScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onNavigateToLiquidGlass: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
     val scope = rememberCoroutineScope()
 
     val themePref by repository.themeFlow.collectAsState(initial = ThemePreference.DEFAULT)
+    val liquidGlassConfig by repository.liquidGlassConfigState.collectAsState()
+    val glassEnabled = liquidGlassConfig.enabled
     val appIcon by repository.appIconFlow.collectAsState(initial = AppIcon.DARK)
     val persistedViewMode by repository.viewModeState.collectAsState()
     val gridColumnsPref by repository.gridColumnsState.collectAsState()
@@ -143,35 +155,147 @@ fun AppearanceSettingsScreen(
         )
     }
 
-    Scaffold(
-        containerColor = Color.Black,
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.settings_appearance)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_appearance)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else Color.Black,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_appearance)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .background(Color.Black)
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
                 .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (glassEnabled) {
+                        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp
+                    } else {
+                        8.dp
+                    },
+                    bottom = if (glassEnabled) {
+                        padding.calculateBottomPadding() + 8.dp
+                    } else {
+                        8.dp
+                    }
+                )
         ) {
             // ── 1. 主题与字体 ──────────────────────────────────────────────────────
             SettingsSectionHeader(stringResource(R.string.settings_appearance_section_theme))
             SettingsGroupCard {
+                // 界面视觉风格：经典深色 / iOS 26 液态玻璃（可选）
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AppearanceOptionHeader(
+                        icon = Icons.Default.LensBlur,
+                        iconColor = Color(0xFF00D4FF),
+                        title = stringResource(R.string.settings_theme_style),
+                        subtitle = if (glassEnabled) {
+                            stringResource(R.string.settings_theme_style_liquid_glass_desc)
+                        } else {
+                            stringResource(R.string.settings_theme_style_classic_desc)
+                        }
+                    )
+                    SegmentedOptionBar(
+                        options = listOf(
+                            stringResource(R.string.settings_theme_style_classic) to false,
+                            stringResource(R.string.settings_theme_style_liquid_glass) to true
+                        ),
+                        selected = glassEnabled,
+                        onSelect = { enableGlass ->
+                            scope.launch {
+                                repository.saveLiquidGlassConfig(
+                                    liquidGlassConfig.copy(enabled = enableGlass)
+                                )
+                            }
+                        }
+                    )
+                    AnimatedVisibility(visible = glassEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val activePreset = liquidGlassConfig.detectPreset()
+                            val presetSummary = stringResource(
+                                R.string.settings_liquid_glass_summary,
+                                stringResource(presetLabelRes(activePreset)),
+                                (liquidGlassConfig.refraction * 100f).roundToInt(),
+                                (liquidGlassConfig.blur * 100f).roundToInt()
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(LocalGlassAccent.current.copy(alpha = 0.14f))
+                                    .clickable(onClick = onNavigateToLiquidGlass)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = LocalGlassAccent.current,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_liquid_glass_customize),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = presetSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = LocalGlassAccent.current,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                CardInnerDivider()
+
                 // 主题色
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppearanceOptionHeader(
@@ -567,7 +691,11 @@ fun AppearanceSettingsScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Switch(checked = fidelityThumbnails, onCheckedChange = toggleThumbFidelity)
+                            if (glassEnabled) {
+                                LiquidGlassToggle(checked = fidelityThumbnails, onCheckedChange = toggleThumbFidelity)
+                            } else {
+                                Switch(checked = fidelityThumbnails, onCheckedChange = toggleThumbFidelity)
+                            }
                         }
                     }
                 }
@@ -634,16 +762,29 @@ fun AppearanceSettingsScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    Slider(
-                        value = pendingSplit,
-                        enabled = splitEnabled,
-                        onValueChange = { pendingSplit = it },
-                        onValueChangeFinished = {
-                            scope.launch { repository.saveDetailSplit(pendingSplit.toInt()) }
-                        },
-                        valueRange = FurRepository.DETAIL_SPLIT_MIN.toFloat()..FurRepository.DETAIL_SPLIT_MAX.toFloat(),
-                        steps = 4
-                    )
+                    if (glassEnabled) {
+                        LiquidGlassSlider(
+                            value = pendingSplit,
+                            enabled = splitEnabled,
+                            onValueChange = { pendingSplit = it },
+                            onValueChangeFinished = {
+                                scope.launch { repository.saveDetailSplit(pendingSplit.toInt()) }
+                            },
+                            valueRange = FurRepository.DETAIL_SPLIT_MIN.toFloat()..FurRepository.DETAIL_SPLIT_MAX.toFloat(),
+                            steps = 4
+                        )
+                    } else {
+                        Slider(
+                            value = pendingSplit,
+                            enabled = splitEnabled,
+                            onValueChange = { pendingSplit = it },
+                            onValueChangeFinished = {
+                                scope.launch { repository.saveDetailSplit(pendingSplit.toInt()) }
+                            },
+                            valueRange = FurRepository.DETAIL_SPLIT_MIN.toFloat()..FurRepository.DETAIL_SPLIT_MAX.toFloat(),
+                            steps = 4
+                        )
+                    }
                 }
             }
 
@@ -673,10 +814,17 @@ fun AppearanceSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(
-                            checked = splashBannerRefresh,
-                            onCheckedChange = { scope.launch { repository.saveSplashBannerRefresh(it) } }
-                        )
+                        if (glassEnabled) {
+                            LiquidGlassToggle(
+                                checked = splashBannerRefresh,
+                                onCheckedChange = { scope.launch { repository.saveSplashBannerRefresh(it) } }
+                            )
+                        } else {
+                            Switch(
+                                checked = splashBannerRefresh,
+                                onCheckedChange = { scope.launch { repository.saveSplashBannerRefresh(it) } }
+                            )
+                        }
                     }
                     Text(
                         stringResource(R.string.settings_splash_banner_landscape),
@@ -768,19 +916,31 @@ fun AppearanceSettingsScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    Slider(
-                        value = pendingBlur,
-                        onValueChange = { pendingBlur = it },
-                        onValueChangeFinished = {
-                            scope.launch { repository.saveWatchlistBannerBlur(pendingBlur) }
-                        },
-                        valueRange = 0f..FurRepository.WATCHLIST_BANNER_BLUR_MAX
-                    )
+                    if (glassEnabled) {
+                        LiquidGlassSlider(
+                            value = pendingBlur,
+                            onValueChange = { pendingBlur = it },
+                            onValueChangeFinished = {
+                                scope.launch { repository.saveWatchlistBannerBlur(pendingBlur) }
+                            },
+                            valueRange = 0f..FurRepository.WATCHLIST_BANNER_BLUR_MAX
+                        )
+                    } else {
+                        Slider(
+                            value = pendingBlur,
+                            onValueChange = { pendingBlur = it },
+                            onValueChangeFinished = {
+                                scope.launch { repository.saveWatchlistBannerBlur(pendingBlur) }
+                            },
+                            valueRange = 0f..FurRepository.WATCHLIST_BANNER_BLUR_MAX
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
     }
 }
 
@@ -873,7 +1033,11 @@ private fun AppearanceSwitchRow(
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        if (LocalLiquidGlassConfig.current.enabled) {
+            LiquidGlassToggle(checked = checked, onCheckedChange = onCheckedChange)
+        } else {
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        }
     }
 }
 
@@ -884,6 +1048,19 @@ private fun <T> SegmentedOptionBar(
     compactText: Boolean = false,
     onSelect: (T) -> Unit
 ) {
+    if (LocalLiquidGlassConfig.current.enabled) {
+        val selectedIdx = options.indexOfFirst { it.second == selected }.coerceAtLeast(0)
+        LiquidGlassSegmentedControl(
+            labels = options.map { it.first },
+            selectedIndex = selectedIdx,
+            compactText = compactText,
+            onSelect = { idx ->
+                options.getOrNull(idx)?.let { onSelect(it.second) }
+            }
+        )
+        return
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()

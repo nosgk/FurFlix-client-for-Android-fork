@@ -66,6 +66,11 @@ import coil3.compose.AsyncImage
 import com.furflix.app.R
 import com.furflix.app.player.AudioTrack
 import com.furflix.app.player.PlaybackController
+import com.furflix.app.ui.glass.LocalGlassBackdrop
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.backdrop.Backdrop
+import com.furflix.app.ui.glass.liquidGlassPanel
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.SubtleGray
 import kotlin.math.roundToInt
@@ -84,7 +89,8 @@ private val MINI_PLAYER_BOTTOM_INSET = 96.dp
 @Composable
 fun MiniPlayerOverlay(
     onOpenTrack: (AudioTrack) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null
 ) {
     val context = LocalContext.current
     val state by PlaybackController.state.collectAsState()
@@ -125,9 +131,28 @@ fun MiniPlayerOverlay(
         val cardWState = rememberUpdatedState(cardW)
         val cardHState = rememberUpdatedState(cardH)
 
+        val glassEnabled = LocalLiquidGlassConfig.current.enabled
+        val glassStyle = LocalLiquidGlassStyle.current
+        val cardShape = RoundedCornerShape(
+            if (glassEnabled) glassStyle.scaledCorner(20.dp) else 16.dp
+        )
+        val glassModifier = if (glassEnabled) {
+            Modifier.liquidGlassPanel(
+                backdrop = backdrop ?: LocalGlassBackdrop.current,
+                shape = { cardShape },
+                blurRadius = 12.dp,
+                refractionHeight = 14.dp,
+                refractionAmount = 24.dp,
+                depthEffect = false,
+                shadowRadius = 16.dp
+            )
+        } else {
+            Modifier
+        }
+
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = DarkSurfaceVariant,
+            shape = cardShape,
+            color = if (glassEnabled) Color.Transparent else DarkSurfaceVariant,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = MINI_PLAYER_BOTTOM_INSET)
@@ -151,6 +176,7 @@ fun MiniPlayerOverlay(
                         )
                     }
                 }
+                .then(glassModifier)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(

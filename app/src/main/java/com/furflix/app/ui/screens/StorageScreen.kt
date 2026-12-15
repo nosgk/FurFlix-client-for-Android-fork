@@ -30,6 +30,8 @@ import com.furflix.app.R
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.translate.data.TranslationCache
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.theme.formatBytes
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
@@ -87,29 +89,56 @@ fun StorageScreen(
     val browseDataClearedText = stringResource(R.string.storage_browse_data_cleared)
 
     val hazeState = remember { HazeState() }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
 
-    Scaffold(
-        containerColor = Color.Black,
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.settings_storage)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_storage)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else Color.Black,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_storage)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .background(Color.Black)
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
                 .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (glassEnabled) {
+                        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp
+                    } else {
+                        8.dp
+                    },
+                    bottom = if (glassEnabled) padding.calculateBottomPadding() + 8.dp else 8.dp
+                )
         ) {
             SettingsSectionHeader(stringResource(R.string.settings_storage))
             SettingsGroupCard {
@@ -197,6 +226,7 @@ fun StorageScreen(
                 fontWeight = FontWeight.Normal
             )
         }
+    }
     }
 
     if (showCacheLimitDialog) {

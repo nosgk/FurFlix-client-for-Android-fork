@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furflix.app.ui.glass.LiquidGlassSegmentedControl
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.theme.ChipBackground
 import com.furflix.app.ui.theme.ChipBorder
 import com.furflix.app.ui.theme.FA_Accent
@@ -37,6 +39,17 @@ fun CustomTabRow(
     onTabSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (LocalLiquidGlassConfig.current.enabled) {
+        LiquidGlassSegmentedControl(
+            labels = tabs,
+            selectedIndex = selectedTab,
+            onSelect = onTabSelected,
+            modifier = modifier,
+            height = 42.dp
+        )
+        return
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()

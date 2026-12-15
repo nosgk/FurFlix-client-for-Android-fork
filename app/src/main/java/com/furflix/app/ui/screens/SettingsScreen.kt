@@ -38,6 +38,11 @@ import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.DownloadFilenameTemplateDialog
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.components.UserAvatar
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LiquidGlassToggle
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -93,36 +98,66 @@ fun SettingsScreen(
         ?: stringResource(R.string.settings_language_system)
 
     val hazeState = remember { HazeState() }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
 
-    Scaffold(
-        containerColor = Color.Black,
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.settings_title)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_title)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else Color.Black,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_title)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .background(Color.Black)
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
                 .hazeSource(state = hazeState)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (glassEnabled) {
+                            WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp
+                        } else {
+                            8.dp
+                        },
+                        bottom = if (glassEnabled) padding.calculateBottomPadding() + 8.dp else 8.dp
+                    )
             ) {
                 // --- Account Hero Card ---
                 AccountHeroCard(
@@ -284,12 +319,21 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_clipboard_link_desc),
                         onClick = { scope.launch { repository.saveClipboardLinkEnabled(!clipboardLinkEnabled) } },
                         trailing = {
-                            Switch(
-                                checked = clipboardLinkEnabled,
-                                onCheckedChange = { checked ->
-                                    scope.launch { repository.saveClipboardLinkEnabled(checked) }
-                                }
-                            )
+                            if (glassEnabled) {
+                                LiquidGlassToggle(
+                                    checked = clipboardLinkEnabled,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { repository.saveClipboardLinkEnabled(checked) }
+                                    }
+                                )
+                            } else {
+                                Switch(
+                                    checked = clipboardLinkEnabled,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { repository.saveClipboardLinkEnabled(checked) }
+                                    }
+                                )
+                            }
                         }
                     )
                     SettingsDivider()
@@ -343,6 +387,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
         }
+    }
     }
 
     if (showDownloadTemplateDialog) {
@@ -889,15 +934,18 @@ private fun AccountHeroCard(
     onLogoutClick: () -> Unit
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    val shape = RoundedCornerShape(22.dp)
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(22.dp) else 22.dp)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 22.dp) else Modifier)
             .then(if (!isLoggedIn) Modifier.clickable(onClick = onLoginClick) else Modifier),
         shape = shape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+        border = if (glassEnabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier
@@ -1032,11 +1080,16 @@ internal fun SettingsSectionHeader(text: String) {
 
 @Composable
 internal fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(22.dp) else 22.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 22.dp) else Modifier),
+        shape = shape,
+        color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+        border = if (glassEnabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Column(content = content)
     }
@@ -1068,11 +1121,16 @@ private fun DialogIconTile(icon: ImageVector, color: Color) {
 @Composable
 private fun AboutHeroCard(onClick: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(22.dp) else 22.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 22.dp) else Modifier),
+        shape = shape,
+        color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+        border = if (glassEnabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier

@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val repository = remember { com.furflix.app.data.repository.FurRepository.getInstance(this) }
             val themePref by repository.themeFlow.collectAsState(initial = com.furflix.app.ui.theme.ThemePreference.DEFAULT)
+            val liquidGlassConfig by repository.liquidGlassConfigState.collectAsState()
             // 旧 pendingAppIcon/onStop 图标机制已随上游合并移除:
             // 图标切换改走 IconManager.applyIconAndRestart(确认弹窗+前台重启+killProcess)
             val textScale by repository.textScaleFlow.collectAsState(initial = 1f)
@@ -60,7 +61,10 @@ class MainActivity : AppCompatActivity() {
             CompositionLocalProvider(
                 LocalDensity provides Density(density.density, density.fontScale * textScale)
             ) {
-            FurFlixTheme(themePreference = themePref) {
+            FurFlixTheme(
+                themePreference = themePref,
+                liquidGlassConfig = liquidGlassConfig
+            ) {
                 var showSplash by remember { mutableStateOf(true) }
 
                 // ── 剪贴板链接识别：回前台检查一次；同一段内容每进程只询问一次，

@@ -112,6 +112,9 @@ import com.furflix.app.player.isAudioWork
 import com.furflix.app.player.toAudioTrack
 import com.furflix.app.ui.components.DocumentHeroContent
 import com.furflix.app.ui.components.DocumentViewerScreen
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.backdrop.layerBackdrop
+import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
@@ -307,6 +310,8 @@ fun PostDetailScreen(
             LocalTranslationActive provides isActiveDetailPage,
             LocalTranslationScrolling provides scrollState.isScrollInProgress
         ) {
+        val glassEnabled = LocalLiquidGlassConfig.current.enabled
+        val pageBackdrop = rememberLayerBackdrop()
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -319,6 +324,7 @@ fun PostDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(state = hazeState)
+                    .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
             ) {
 
                 if (isLoading && submission == null) {
@@ -810,6 +816,7 @@ fun PostDetailScreen(
                     GlassActionBar(
                         items = bottomBarItems,
                         hazeState = hazeState,
+                        backdrop = if (glassEnabled) pageBackdrop else null,
                         onItemClick = { index ->
                             when (index) {
                                 0 -> onBack()

@@ -16,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -114,6 +115,11 @@ import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.components.PawPullIndicator
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
+import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.backdrop.layerBackdrop
+import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
+import com.furflix.app.ui.glass.liquidGlass
 import dev.chrisbanes.haze.hazeSource
 
 import com.furflix.app.ui.theme.*
@@ -298,8 +304,19 @@ fun HomeScreen(
     var profileScrollToTopTrigger by remember { mutableIntStateOf(0) }
 
     val focusManager = LocalFocusManager.current
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val ambientBackdrop = rememberLayerBackdrop()
+    val pageBackdrop = rememberLayerBackdrop()
     Box(modifier = Modifier.fillMaxSize()) {
+    if (glassEnabled) {
+        LiquidGlassAmbientBackground(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(ambientBackdrop)
+        )
+    }
     Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
         modifier = Modifier.pointerInput(Unit) {
             detectTapGestures(onTap = {
                 focusManager.clearFocus()
@@ -330,6 +347,7 @@ fun HomeScreen(
                     }
                 },
                 hazeState = hazeState,
+                backdrop = if (glassEnabled) ambientBackdrop else null,
                 actions = {
                     if (selectionActive) {
                         val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
@@ -566,6 +584,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .hazeSource(state = hazeState)
+                        .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                         // 下拉时内容整体下移(橡皮筋),松手 spring 回弹;
                         // graphicsLayer 只改绘制位置,不影响命中测试与 Pager 滑动
                         .graphicsLayer { translationY = contentTranslationY },
@@ -1541,8 +1560,21 @@ fun HomeScreen(
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp)
                         .size(56.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color.Black.copy(alpha = 0.6f)),
+                        .then(
+                            if (glassEnabled) {
+                                Modifier.liquidGlass(
+                                    backdrop = pageBackdrop,
+                                    shape = { CircleShape },
+                                    blurRadius = 6.dp,
+                                    refractionHeight = 10.dp,
+                                    refractionAmount = 18.dp
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(28.dp))
+                                    .background(Color.Black.copy(alpha = 0.6f))
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     PawPullIndicator(
@@ -1571,6 +1603,7 @@ fun HomeScreen(
                     tabs = bottomBarItems,
                     selectedIndex = selectedTab,
                     hazeState = hazeState,
+                    backdrop = if (glassEnabled) pageBackdrop else null,
                     onTabSelected = { index ->
                         if (selectedTab == index) {
                             if (index == 3) {
@@ -1655,6 +1688,7 @@ fun HomeScreen(
                 if (activeTab == 3) watchlistViewModel.clearFavoritesPreloadError()
                 else viewModel.clearPreloadErrorForTab(activeTab)
             },
+            backdrop = if (glassEnabled) pageBackdrop else null,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()

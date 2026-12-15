@@ -61,6 +61,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furflix.app.ui.glass.LiquidGlassActionBar
+import com.furflix.app.ui.glass.LocalGlassBackdrop
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.backdrop.Backdrop
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
@@ -97,9 +101,20 @@ fun GlassActionBar(
     onItemClick: (Int) -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null,
     shape: Shape = RoundedCornerShape(22.dp),
     blurRadius: Dp = 30.dp
 ) {
+    if (LocalLiquidGlassConfig.current.enabled) {
+        LiquidGlassActionBar(
+            items = items,
+            onItemClick = onItemClick,
+            backdrop = backdrop ?: LocalGlassBackdrop.current,
+            modifier = modifier
+        )
+        return
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
