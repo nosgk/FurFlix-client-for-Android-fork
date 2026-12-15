@@ -47,10 +47,12 @@ object DownloadedMediaRegistry {
     }
 
     /** 批量登记（下载页加载完列表后调用，用的是它已经查出来的那份数据）。 */
-    fun registerAll(items: List<DownloadedItem>) {
+    fun registerAll(items: List<DownloadedItem>, context: Context? = null) {
         items.forEach { item ->
             if (!isImageFileName(item.filename)) return@forEach
-            postIdFromFileName(item.filename)?.let { byPostId[it] = item.uri }
+            val postId = (if (context != null) DownloadHelper.resolvePostId(context, item.uri, item.filename) else null)
+                ?: postIdFromFileName(item.filename)
+            postId?.let { byPostId[it] = item.uri }
         }
     }
 
@@ -79,7 +81,7 @@ object DownloadedMediaRegistry {
                     .filter { !DownloadHelper.exists(context, it.value) }
                     .map { it.key }
                 gone.forEach { byPostId.remove(it) }
-                registerAll(known ?: DownloadHelper.getDownloadedImages(context))
+                registerAll(known ?: DownloadHelper.getDownloadedImages(context), context)
             }
         } finally {
             revalidating = false

@@ -117,6 +117,8 @@ fun UserProfileScreen(
     val watchingList by viewModel.watchingList.collectAsState()
     val watchersList by viewModel.watchersList.collectAsState()
     val journals by viewModel.journals.collectAsState()
+    val favoritesFilter by viewModel.favoritesFilter.collectAsState()
+    val favoritesSearchState by viewModel.favoritesSearchState.collectAsState()
 
     // 多选批量（与首页画廊同一 SelectionStore/组件；source 与详情页导航的 user_ 前缀对齐）
     val selection by com.furflix.app.data.selection.SelectionStore.state.collectAsState()
@@ -135,6 +137,14 @@ fun UserProfileScreen(
     }
 
     val selectedTab by viewModel.currentTab.collectAsState()
+    val favSearchActive = selectedTab == UserViewModel.TAB_FAVORITES && favoritesSearchState.active
+    val displayedSubmissions = remember(selectedTab, submissions, favoritesFilter, favoritesSearchState) {
+        when {
+            selectedTab != UserViewModel.TAB_FAVORITES -> submissions
+            favoritesSearchState.active -> favoritesSearchState.matches
+            else -> applySubmissionFilter(submissions, favoritesFilter)
+        }
+    }
     val activeFolder by viewModel.activeFolder.collectAsState()
     val gallerySection by viewModel.gallerySection.collectAsState()
     // “别人的收藏夹”：本用户是否已被收藏（用户页收藏 tab 的收藏按钮状态源）
@@ -262,16 +272,16 @@ fun UserProfileScreen(
     val timelineHandle = remember(listState) {
         com.furflix.app.ui.components.lazyStaggeredHandle(listState)
     }
-    val galleryTimelineNodes = remember(submissions, userProfile) {
+    val galleryTimelineNodes = remember(displayedSubmissions, userProfile) {
         com.furflix.app.ui.components.buildTimelineNodes(
-            items = submissions,
+            items = displayedSubmissions,
             // 作品条目之前有横幅/资料卡等固定头部，节点下标要加上它们
             indexOffset = contentFirstIndex(userProfile)
         )
     }
     val galleryScrollKey = "user_${username.lowercase()}_${selectedTab}_${gallerySection}_${activeFolder?.id.orEmpty()}"
     ViewportStatsWarmEffect(
-        submissions = submissions,
+        submissions = displayedSubmissions,
         handle = timelineHandle,
         indexOffset = contentFirstIndex(userProfile),
         active = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
@@ -414,7 +424,7 @@ fun UserProfileScreen(
                         val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
                         // 与首页多选同一套动作：全选 / 批量收藏 / 批量下载 / 退出
                         IconButton(onClick = {
-                            com.furflix.app.data.selection.SelectionStore.selectAll(pageSource, submissions.map { it.id })
+                            com.furflix.app.data.selection.SelectionStore.selectAll(pageSource, displayedSubmissions.map { it.id })
                         }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.DoneAll, contentDescription = stringResource(R.string.action_select_all), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         }
@@ -491,7 +501,7 @@ fun UserProfileScreen(
                     nodes = galleryTimelineNodes,
                     enabled = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
                     page = paginationState.currentPage,
-                    submissions = submissions,
+                    submissions = displayedSubmissions,
                     indexOffset = contentFirstIndex(userProfile),
                     resetEpoch = scrollResetEpoch,
                     detailSourceKey = pageSource,
@@ -620,6 +630,21 @@ fun UserProfileScreen(
                                         }
                                     )
                                 }
+                                if (submissions.isNotEmpty() || favoritesSearchState.active) {
+                                    item(key = "fav_filter", span = StaggeredGridItemSpan.FullLine) {
+                                        SubmissionFilterBar(
+                                            state = favoritesFilter,
+                                            onStateChange = { viewModel.updateFavoritesFilter(it) },
+                                            resultCount = displayedSubmissions.size,
+                                            placeholderText = stringResource(R.string.fav_search_hint),
+                                            traversalState = favoritesSearchState,
+                                            onSearchSubmit = { viewModel.submitFavoritesSearch() },
+                                            onStopScan = { viewModel.stopFavoritesSearch() },
+                                            onContinueScan = { viewModel.continueFavoritesSearch() },
+                                            onRetryScan = { viewModel.retryFavoritesSearch() }
+                                        )
+                                    }
+                                }
                             }
                             if (selectedTab == UserViewModel.TAB_GALLERY &&
                                 gallerySection == UserViewModel.GALLERY_SECTION_MAIN &&
@@ -687,24 +712,25 @@ fun UserProfileScreen(
                                     }
                                 }
                             }
-                            if (submissions.isEmpty() && !isLoading && errorMessage == null) {
+                            if (displayedSubmissions.isEmpty() && !isLoading && errorMessage == null && !(favSearchActive && favoritesSearchState.isScanning)) {
                                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) {
                                     EmptyState(
                                         message = stringResource(
-                                            if (gallerySection == UserViewModel.GALLERY_SECTION_SCRAPS) {
-                                                R.string.empty_scraps
-                                            } else {
-                                                R.string.empty_gallery
+                                            when {
+                                                favSearchActive -> R.string.list_filter_empty
+                                                selectedTab == UserViewModel.TAB_FAVORITES -> R.string.profile_no_favorites
+                                                gallerySection == UserViewModel.GALLERY_SECTION_SCRAPS -> R.string.empty_scraps
+                                                else -> R.string.empty_gallery
                                             }
                                         ),
-                                        icon = Icons.Default.PhotoLibrary
+                                        icon = if (favSearchActive) Icons.Default.Search else Icons.Default.PhotoLibrary
                                     )
                                 }
                             }
-                            if (submissions.isNotEmpty()) {
+                            if (displayedSubmissions.isNotEmpty()) {
                                 if (mode == GalleryViewMode.LIST) {
                                     items(
-                                        items = submissions,
+                                        items = displayedSubmissions,
                                         key = { it.id },
                                         span = { StaggeredGridItemSpan.FullLine }
                                     ) { submission ->
@@ -728,7 +754,7 @@ fun UserProfileScreen(
                                     }
                                 } else {
                                     items(
-                                        items = submissions,
+                                        items = displayedSubmissions,
                                         key = { it.id },
                                         contentType = { "submission" }
                                     ) { submission ->
@@ -754,7 +780,7 @@ fun UserProfileScreen(
                                     }
                                 }
                             }
-                            if (submissions.isNotEmpty()) {
+                            if (displayedSubmissions.isNotEmpty() && !favSearchActive) {
                                 item(key = "page_footer", span = StaggeredGridItemSpan.FullLine) {
                                     GalleryPageFooter(
                                         state = paginationState,
@@ -968,6 +994,7 @@ fun UserProfileScreen(
         }
         if ((selectedTab == UserViewModel.TAB_GALLERY ||
                 selectedTab == UserViewModel.TAB_FAVORITES) &&
+            !favSearchActive &&
             paginationState.contextKey.isNotEmpty() &&
             !(isLoading && submissions.isEmpty())
         ) {
@@ -1324,10 +1351,16 @@ private fun ProfileHeader(
         }
     }
     Column(modifier = Modifier.fillMaxWidth()) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        // 显式给足 216dp 容器高度（横幅 180dp 置顶 + 头像 96dp 置底），彻底避免越界 offset 被父层裁切
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(216.dp)
+        ) {
             // Banner（底层始终垫主题渐变，图片加载走全局 ImageLoaderFactory 带走 FA/CF 凭证，CF 通过后自动重载）
             Box(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(180.dp)
                     .background(
@@ -1394,13 +1427,13 @@ private fun ProfileHeader(
                 )
             }
 
-            // Avatar overlapping the banner bottom
+            // Avatar overlapping the banner bottom (strictly inside the 216dp hero box)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 16.dp)
-                    .offset(y = 36.dp)
-                    .size(96.dp),
+                    .size(96.dp)
+                    .zIndex(2f),
                 contentAlignment = Alignment.Center
             ) {
                 // Neon accent ring
@@ -1424,11 +1457,11 @@ private fun ProfileHeader(
             }
         }
 
-        // Name block (below avatar overlap)
+        // Name block (below hero box)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 44.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp)
         ) {
             Text(
                 text = profile.displayName,

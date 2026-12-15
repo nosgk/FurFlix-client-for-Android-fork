@@ -93,6 +93,36 @@ fun parseFaLink(raw: String): FaLink? {
     return parseFaUrl(candidate)
 }
 
+private val DIRECT_SUBMISSION_ID_RE = Regex("""^[1-9]\d{0,11}$""")
+private val DIRECT_USERNAME_RE = Regex("""^[a-zA-Z0-9._~-]{1,40}$""")
+private val FA_SEARCH_AT_OPERATORS = setOf("keywords", "title", "message", "lower", "upper", "author")
+
+/**
+ * 搜索框专用直达目标解析（**不可**用于剪贴板监听，避免把电话号码或普通 @ 提及误判为 FA 链接）：
+ * 1. 先尝试完整 FA 链接 [parseFaLink]；
+ * 2. 纯数字作品 ID（如 `66212428`）→ [FaLink.Submission]；
+ * 3. `@` 或全角 `＠` 前缀触发作者 ID 直达（如 `@zyyphelze`）→ [FaLink.User]
+ *    （排除 FA 搜索语法 `@keywords` / `@title` / `@message` / `@lower` / `@upper` 及含空格的多词查询）。
+ */
+fun parseSearchDirectTarget(raw: String): FaLink? {
+    parseFaLink(raw)?.let { return it }
+    val cleaned = raw.replace(ZERO_WIDTH_RE, "").trim()
+    if (cleaned.isEmpty() || cleaned.any { it.isWhitespace() }) return null
+    if (DIRECT_SUBMISSION_ID_RE.matches(cleaned)) {
+        return FaLink.Submission(cleaned)
+    }
+    if (cleaned.startsWith('@') || cleaned.startsWith('＠')) {
+        val candidate = cleaned.substring(1).trimEnd('/')
+        if (candidate.isNotEmpty() &&
+            candidate.lowercase() !in FA_SEARCH_AT_OPERATORS &&
+            DIRECT_USERNAME_RE.matches(candidate)
+        ) {
+            return FaLink.User(candidate)
+        }
+    }
+    return null
+}
+
 private fun parseFaUrl(url: String): FaLink? {
     if (url.isEmpty() || url.contains(' ') || url.contains('\n')) return null
     val withScheme = if (url.startsWith("http", ignoreCase = true)) url else "https://$url"

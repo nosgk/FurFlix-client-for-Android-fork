@@ -147,6 +147,8 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+    // 下载媒体 EXIF 元数据写入（支持 JPEG / PNG / WebP 无损写作者、拍摄日期与备注）
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
 
     // 音频播放内核：ExoPlayer 走系统 MediaCodec 硬解、默认按源采样率配置 AudioTrack；
     // PlaybackParameters 变速走 Sonic，只改时长不改音高（变速不变调）。media3-session

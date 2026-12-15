@@ -27,6 +27,8 @@ data class Submission(
     val isFavorited: Boolean = false,
     val favUrl: String = "",
     val date: String = "",
+    // 作品上传 Unix 秒级时间戳（span.popup_date[data-time]；0 = 未知）
+    val uploadTimestamp: Long = 0L,
     val tags: List<String> = emptyList(),
     val fileUrl: String = "",
     val fileName: String = "",

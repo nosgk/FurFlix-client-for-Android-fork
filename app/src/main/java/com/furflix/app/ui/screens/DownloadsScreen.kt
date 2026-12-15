@@ -61,36 +61,42 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 
-data class DownloadMeta(val author: String, val title: String, val postId: String)
+data class DownloadMeta(
+    val author: String,
+    val authorUsername: String,
+    val title: String,
+    val postId: String
+)
 
-private fun parseMeta(context: Context, filename: String): DownloadMeta? {
-    val idStr = filename.substringAfterLast("_", "")
-    val id = idStr.takeWhile { it.isDigit() }
-    if (id.isEmpty()) return null
-
+private fun parseMeta(context: Context, item: DownloadedItem): DownloadMeta? {
+    val id = DownloadHelper.resolvePostId(context, item.uri, item.filename) ?: return null
     val prefs = context.getSharedPreferences("downloads_meta", Context.MODE_PRIVATE)
     val jsonStr = prefs.getString(id, null)
 
     if (jsonStr == null) {
-        val parts = filename.substringBeforeLast(".").split("_")
+        val parts = item.filename.substringBeforeLast(".").split("_")
         if (parts.size >= 4 && parts[0] == "FA") {
             return DownloadMeta(
                 author = parts[1],
+                authorUsername = parts[1],
                 title = parts.subList(2, parts.size - 1).joinToString("_"),
                 postId = id
             )
         }
         return DownloadMeta(
             author = "Unknown",
-            title = filename.substringBeforeLast("_", filename.substringBeforeLast(".")),
+            authorUsername = "",
+            title = item.filename.substringBeforeLast("_", item.filename.substringBeforeLast(".")),
             postId = id
         )
     }
 
     return try {
         val json = org.json.JSONObject(jsonStr)
+        val author = json.optString("author", "Unknown")
         DownloadMeta(
-            author = json.optString("author", "Unknown"),
+            author = author,
+            authorUsername = json.optString("authorUsername", "").ifBlank { author },
             title = json.optString("title", "Unknown"),
             postId = json.optString("postId", id)
         )
@@ -258,34 +264,45 @@ fun DownloadsScreen(
             } else {
                 // 卡片动作回调只定义一次，三种视图共用（回调按条目分发）
                 val shareVia = stringResource(R.string.share_via)
+                val noAppToOpenMsg = stringResource(R.string.toast_no_app_to_open)
                 val viewPostAction: (DownloadedItem) -> Unit = { item ->
-                    parseMeta(context, item.filename)?.let { onNavigateToPost(it.postId) }
+                    parseMeta(context, item)?.let { onNavigateToPost(it.postId) }
                 }
-                // 主点击的落点由设置决定：
-                // - 系统相册（默认，历史行为）：把本地文件交给系统看图应用；
-                // - 软件内：走详情页，吃满无损图像引擎与缩放查看器（代价是要联网
-                //   重新解析作品，本地这份文件本身不会被用上）。
-                // 解析不出 postId 时（老命名/无元数据）退回系统相册，不让点击落空。
                 val openAction: (DownloadedItem) -> Unit = { item ->
-                    val postId = parseMeta(context, item.filename)?.postId
+                    val postId = parseMeta(context, item)?.postId
                     if (downloadOpenTarget == FurRepository.DOWNLOAD_OPEN_INAPP && postId != null) {
                         onNavigateToPost(postId)
                     } else {
+                        val mime = item.mimeType
+                            .ifBlank { DownloadHelper.guessMimeFromName(item.filename) }
+                            .ifBlank { "*/*" }
                         val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(item.uri, "image/*")
+                            setDataAndType(item.uri, mime)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        context.startActivity(intent)
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            android.widget.Toast.makeText(
+                                context,
+                                noAppToOpenMsg,
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
                 val viewAuthorAction: (DownloadedItem) -> Unit = { item ->
-                    parseMeta(context, item.filename)?.let {
-                        if (it.author != "Unknown") onNavigateToUser(it.author)
+                    parseMeta(context, item)?.let {
+                        val targetUser = it.authorUsername.ifBlank { it.author }
+                        if (targetUser != "Unknown" && targetUser.isNotBlank()) {
+                            onNavigateToUser(targetUser)
+                        }
                     }
                 }
                 val shareAction: (DownloadedItem) -> Unit = { item ->
+                    val mime = item.mimeType
+                        .ifBlank { DownloadHelper.guessMimeFromName(item.filename) }
+                        .ifBlank { "*/*" }
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/*"
+                        type = mime
                         putExtra(Intent.EXTRA_STREAM, item.uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
@@ -293,7 +310,7 @@ fun DownloadsScreen(
                 }
                 val deleteAction: (DownloadedItem) -> Unit = { item ->
                     coroutineScope.launch {
-                        DownloadHelper.deleteImage(context, item.uri)
+                        DownloadHelper.deleteImage(context, item.uri, item.sidecarThumbUri)
                         images = images.filter { it.uri != item.uri }
                     }
                 }
@@ -416,7 +433,7 @@ private fun DownloadCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val meta = remember(item.filename) { parseMeta(context, item.filename) }
+    val meta = remember(item.uri, item.filename) { parseMeta(context, item) }
     var deleteConfirm by remember { mutableStateOf(false) }
 
     val displayAuthor = if (meta != null && meta.author != "Unknown" && meta.author.isNotBlank()) "@${meta.author}" else null
@@ -439,43 +456,78 @@ private fun DownloadCard(
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .clickable { onOpen(item) }
             ) {
-                when {
-                    item.isAudio -> {
-                        // 音频下载无位图可解：类型图标占位
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(DarkSurfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
+                val previewUri = if (item.isImage) item.uri else item.sidecarThumbUri
+                if (previewUri != null) {
+                    val retryState = rememberRetryImageState(previewUri.toString())
+                    RetrySubcomposeAsyncImage(
+                        state = retryState,
+                        contentDescription = stringResource(R.string.cd_downloaded_image),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val fallbackIcon = when {
+                        item.isAudio -> Icons.Default.MusicNote
+                        item.isVideo -> Icons.Default.Videocam
+                        else -> Icons.Default.Description
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(DarkSurfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                Icons.Default.MusicNote,
+                                fallbackIcon,
                                 contentDescription = null,
                                 tint = SubtleGray,
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(40.dp)
                             )
+                            if (item.extension.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = item.extension.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SubtleGray,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
-                    item.isDoc -> {
-                        // 文档类（PDF 等）：类型图标占位
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(DarkSurfaceVariant),
-                            contentAlignment = Alignment.Center
+                }
+                // 非图片媒体角标（即便显示了同名缩略图封面，也能一眼区分音频/视频/文档）
+                if (!item.isImage) {
+                    val badgeIcon = when {
+                        item.isAudio -> Icons.Default.MusicNote
+                        item.isVideo -> Icons.Default.Videocam
+                        else -> Icons.Default.Description
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.7f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
-                                Icons.Default.Description,
+                                imageVector = badgeIcon,
                                 contentDescription = null,
-                                tint = SubtleGray,
-                                modifier = Modifier.size(44.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
                             )
+                            if (item.extension.isNotEmpty()) {
+                                Text(
+                                    text = item.extension.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
-                    }
-                    else -> {
-                        val retryState = rememberRetryImageState(item.uri.toString())
-                        RetrySubcomposeAsyncImage(
-                            state = retryState,
-                            contentDescription = stringResource(R.string.cd_downloaded_image),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
                     }
                 }
             }

@@ -26,21 +26,23 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.remote.CloudflareGate
+import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.SubtleGray
 import kotlinx.coroutines.delay
 
 /**
- * 圆形头像(D-003 公共件):远程图片 + 加载中/失败/无图时的图标占位,两态共用同一圆形容器。
+ * 圆形头像(D-003 公共件):底层图标占位 + 顶层 AsyncImage（不用 SubcomposeAsyncImage + crossfade，
+ * 避免 Coil 3 AnimatedImageDecoder 解码 FA 的 .gif 头像时在过渡阶段偶发不可见）。
  *
- * 注意：404 是 FA "无自定义头像用户"的常态回执，降级为人像图标并仅打 DEBUG 日志；
- * 其余 HTTP/IO/CF 错误记 WARNING，不再静默留空圆圈。
+ * 自动降级：带时间戳/日期段的 `a.furaffinity.net/<digits>/<slug>.gif` 遇到 404 或加载失败时，
+ * 自动切换为无前缀 `a.furaffinity.net/<slug>.gif` 重试；其余瞬时错误再做一次退避重试。
  */
 @Composable
 fun UserAvatar(
@@ -60,8 +62,10 @@ fun UserAvatar(
     }
     val innerSize = (size - 2.dp).coerceAtLeast(16.dp)
     val clearanceEpoch by CloudflareGate.clearanceEpoch.collectAsState()
-    var transientRetry by remember(url, clearanceEpoch) { mutableIntStateOf(0) }
-    var scheduleTransientRetry by remember(url, clearanceEpoch) { mutableStateOf(false) }
+    val fallbackUrl = remember(url) { FurAffinityScraper.avatarFallbackUrl(url) }
+    var useFallback by remember(url, clearanceEpoch) { mutableStateOf(false) }
+    var transientRetry by remember(url, clearanceEpoch, useFallback) { mutableIntStateOf(0) }
+    var scheduleTransientRetry by remember(url, clearanceEpoch, useFallback) { mutableStateOf(false) }
     LaunchedEffect(scheduleTransientRetry) {
         if (scheduleTransientRetry && transientRetry == 0) {
             delay(900L)
@@ -69,19 +73,25 @@ fun UserAvatar(
         }
     }
 
+    val activeUrl = if (useFallback && !fallbackUrl.isNullOrEmpty()) fallbackUrl else url
+
     Box(
         modifier = modifier
             .size(size)
             .then(clickable),
         contentAlignment = Alignment.Center
     ) {
-        if (url.isNotEmpty()) {
-            key(url, clearanceEpoch, transientRetry) {
+        // 底层始终垫占位圆：加载中、404 或空 URL 时自然露出，加载成功后由顶层头像无缝覆盖
+        AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder)
+        if (activeUrl.isNotEmpty()) {
+            key(activeUrl, clearanceEpoch, transientRetry) {
                 val bypassCache = clearanceEpoch > 0 || transientRetry > 0
-                val cacheKey = "avatar:${url.substringBefore('#')}"
-                val request = remember(url, clearanceEpoch, transientRetry) {
+                val isGif = activeUrl.substringBefore('?').substringBefore('#')
+                    .endsWith(".gif", ignoreCase = true)
+                val cacheKey = "avatar:${activeUrl.substringBefore('#')}"
+                val request = remember(activeUrl, clearanceEpoch, transientRetry) {
                     ImageRequest.Builder(context)
-                        .data(url)
+                        .data(activeUrl)
                         .memoryCacheKey(cacheKey)
                         .diskCacheKey(cacheKey)
                         .apply {
@@ -89,20 +99,22 @@ fun UserAvatar(
                                 memoryCachePolicy(CachePolicy.WRITE_ONLY)
                                 diskCachePolicy(CachePolicy.WRITE_ONLY)
                             }
+                            // GIF 动图/静态 GIF 在 Coil 3 AnimatedImageDecoder 下禁 crossfade，避免首帧不绘
+                            if (!isGif) crossfade(200)
                         }
-                        .crossfade(200)
                         .build()
                 }
-                SubcomposeAsyncImage(
+                AsyncImage(
                     model = request,
                     imageLoader = ImageLoaderFactory.getInstance(context),
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Crop,
-                    loading = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
-                    error = { AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder) },
                     onError = { errorState ->
                         val errDesc = describeError(errorState.result.throwable)
-                        if (errDesc.contains("404")) {
+                        if (!useFallback && !fallbackUrl.isNullOrEmpty()) {
+                            AppLog.debug("UserAvatar", "Primary avatar failed ($errDesc), trying slug fallback")
+                            useFallback = true
+                        } else if (errDesc.contains("404")) {
                             AppLog.debug("UserAvatar", "No custom avatar on CDN (404)")
                         } else {
                             AppLog.warning("UserAvatar", "Avatar load failed ($errDesc)")
@@ -114,11 +126,8 @@ fun UserAvatar(
                     modifier = Modifier
                         .size(innerSize)
                         .clip(CircleShape)
-                        .background(DarkSurfaceVariant)
                 )
             }
-        } else {
-            AvatarPlaceholderCircle(size = innerSize, placeholder = placeholder)
         }
     }
 }

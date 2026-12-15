@@ -2,6 +2,8 @@ package com.furflix.app.data.download
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -9,10 +11,20 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import com.furflix.app.R
+import com.furflix.app.data.local.DownloadedMediaRegistry
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.log.LogHttpSummary
+import com.furflix.app.data.model.Submission
+import com.furflix.app.data.remote.CloudflareGate
+import com.furflix.app.data.remote.FaMediaClient
+import com.furflix.app.data.remote.FurAffinityScraper
+import com.furflix.app.data.remote.FurHeaders
+import com.furflix.app.data.remote.UserAgent
+import com.furflix.app.data.remote.isCloudflareChallenge
 import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.ui.components.ImageLoaderFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,18 +38,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import okio.FileSystem
 import okio.buffer
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.URI
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 enum class DownloadStatus { QUEUED, RUNNING, COMPLETED, FAILED }
 
-/** DIRECT = 已知 URL 直下；PARSE_THEN_DOWNLOAD = 先解析详情页取原图（批量下载）。 */
+/** DIRECT = 已知 URL 直下；PARSE_THEN_DOWNLOAD = 先解析详情页取原件与元数据（批量下载）。 */
 enum class DownloadKind { DIRECT, PARSE_THEN_DOWNLOAD }
 
 data class DownloadTask(
@@ -52,13 +70,17 @@ data class DownloadTask(
     val bytes: Long = 0,
     val totalBytes: Long = -1L,
     val speedBps: Long = 0,
-    val error: String? = null
+    val error: String? = null,
+    val submission: Submission? = null
 )
 
 /**
  * 进程内下载队列：串行消费，逐任务上报进度/速度/状态。
- * 收敛原 MainViewModel.downloadImage 与 DownloadHelper.downloadImage 两套实现；
- * 完成事件经 [refreshSignal] 通知下载页重查 MediaStore。
+ * - 支持图片、音乐、文学/文档、Flash、视频等全类型作品下载；
+ * - 支持自定义文件名命名模板（含 `/` 分级子文件夹）；
+ * - 支持写入标准化媒体元数据（作者昵称@用户名、上传日期、作品简介），并自动为音乐嵌入封面缩略图；
+ * - 除图片外所有媒体类型均在同目录附带保存同名缩略图；
+ * - 完成事件经 [refreshSignal] 通知下载页重查 MediaStore。
  */
 object DownloadManager {
 
@@ -76,16 +98,30 @@ object DownloadManager {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private const val REFERER = "https://www.furaffinity.net/"
+    private const val MAX_THUMB_BYTES = 15 * 1024 * 1024
+
+    internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
+    internal val AUDIO_EXTS = setOf("mp3", "m4a", "ogg", "wav", "flac", "aac", "mid", "midi")
+    internal val VIDEO_EXTS = setOf("mp4", "webm", "mov")
+    internal val DOC_EXTS = setOf("txt", "pdf", "doc", "docx", "rtf", "swf")
+    internal val KNOWN_EXTS = IMAGE_EXTS + AUDIO_EXTS + VIDEO_EXTS + DOC_EXTS
+    private val NON_IMAGE_TYPES = setOf(
+        "music", "audio", "story", "poetry", "text", "flash", "video", "document"
+    )
+    private val THUMB_SIZE_RE = Regex("""(@)(100|200|300|400)(-\d+)""")
 
     private val downloadHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(okhttp3.ConnectionPool(4, 5, TimeUnit.MINUTES))
-            // 超时收紧（2026-11-30）：连接 15s；读取按"两次数据块之间"计时，
-            // 30s 对慢速大文件足够，又不会让死连接无限挂着下载任务。
+            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
+
+    internal data class TargetDirectory(
+        val rootDir: String,
+        val relativePath: String
+    )
 
     /** CF 验证通过后驱逐下载链路连接池，避免旧连接持续 403。 */
     fun evictConnectionPool() {
@@ -93,56 +129,33 @@ object DownloadManager {
         AppLog.debug("Download", "Download connection pool evicted")
     }
 
-    private fun buildDownloadRequest(workUrl: String): Request {
-        val ext = workUrl.substringBefore('?').substringAfterLast('.', "").lowercase()
-        val host = runCatching { java.net.URI(workUrl).host.orEmpty() }.getOrDefault("")
-        val sameSite = com.furflix.app.data.remote.FaMediaClient.isSameSiteFaHost(host)
+    private fun buildDownloadRequest(workUrl: String, forceImageHeaders: Boolean = false): Request {
+        val ext = extFromUrl(workUrl)
+        val host = runCatching { URI(workUrl).host.orEmpty() }.getOrDefault("")
+        val sameSite = FaMediaClient.isSameSiteFaHost(host)
         val requestBuilder = Request.Builder().url(workUrl)
-            .header("User-Agent", com.furflix.app.data.remote.UserAgent.requestUa())
+            .header("User-Agent", UserAgent.requestUa())
             .header("Referer", REFERER)
         when {
-            ext in AUDIO_EXTS -> com.furflix.app.data.remote.FurHeaders.applyMediaHints(requestBuilder, sameSite)
-            ext in IMAGE_EXTS -> com.furflix.app.data.remote.FurHeaders.applyImageHints(requestBuilder, sameSite)
+            forceImageHeaders || ext in IMAGE_EXTS -> FurHeaders.applyImageHints(requestBuilder, sameSite)
+            ext in AUDIO_EXTS || ext in VIDEO_EXTS -> FurHeaders.applyMediaHints(requestBuilder, sameSite)
             else -> requestBuilder.header("Accept", "*/*")
         }
-        // K-002:d.furaffinity.net 的原件直链对无会话请求返回 403。
-        // 下载必须带走与抓取链路同源的会话/CF cookie,否则"下载原图"必失败。
-        // 与 UserAgent 同源保证 cf_clearance 的 UA 绑定校验成立(ADR-0002)。
-        val cookieHeader = com.furflix.app.data.remote.FurAffinityScraper.getCookiesString()
+        val cookieHeader = FurAffinityScraper.getCookiesString()
         if (cookieHeader.isNotEmpty()) {
             requestBuilder.header("Cookie", cookieHeader)
         }
         return requestBuilder.build()
     }
 
-    private fun isCfDownloadChallenge(response: okhttp3.Response): Boolean {
+    private fun isCfDownloadChallenge(response: Response): Boolean {
         val mitigated = response.header("Cf-Mitigated")
         if (mitigated.equals("challenge", ignoreCase = true)) return true
         if (response.code !in listOf(403, 503)) return false
         val ct = response.header("Content-Type").orEmpty()
         if (ct.startsWith("image/", ignoreCase = true)) return false
         val snippet = runCatching { response.peekBody(16_384).string() }.getOrDefault("")
-        return com.furflix.app.data.remote.isCloudflareChallenge(response.code, snippet, mitigated)
-    }
-    private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
-    // FA 音频作品（Music/Podcast 类）与文档类：MediaStore 需按类型分流，不能全按图片落库
-    private val AUDIO_EXTS = setOf("mp3", "m4a", "ogg", "wav", "flac", "aac", "mid", "midi")
-    private val DOC_EXTS = setOf("txt", "pdf", "doc", "docx", "rtf", "swf")
-    private val KNOWN_EXTS = IMAGE_EXTS + AUDIO_EXTS + DOC_EXTS
-
-    /** 扩展名 → MediaStore 集合：Q+ 按类型插入 Images/Audio/Downloads。 */
-    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
-    private fun mediaCollectionFor(ext: String): android.net.Uri = when {
-        ext in AUDIO_EXTS -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        ext in IMAGE_EXTS -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    }
-
-    /** 扩展名 → 落盘子目录（pre-Q 与 RELATIVE_PATH 首段共用）。 */
-    private fun envDirFor(ext: String): String = when {
-        ext in AUDIO_EXTS -> Environment.DIRECTORY_MUSIC
-        ext in IMAGE_EXTS -> Environment.DIRECTORY_PICTURES
-        else -> Environment.DIRECTORY_DOWNLOADS
+        return isCloudflareChallenge(response.code, snippet, mitigated)
     }
 
     init {
@@ -153,13 +166,44 @@ object DownloadManager {
         }
     }
 
-    /** 入队一次下载；同名任务在队列中或已存在磁盘时按幂等处理。 */
+    /**
+     * 详情页首选入口：传入完整 [Submission]，避免非图片媒体被误取缩略图并完整保留作者/上传日期/简介元数据。
+     */
+    fun enqueue(context: Context, sub: Submission) {
+        if (sub.id.isBlank()) return
+        appContext = context.applicationContext
+        val pending = _tasks.value.any {
+            it.submissionId == sub.id &&
+                (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING)
+        }
+        if (pending) return
+
+        val previewName = DownloadFilenameTemplate.render(
+            DownloadFilenameTemplate.DEFAULT_TEMPLATE,
+            namingContextOf(sub, extFromUrl(sub.fileUrl.ifEmpty { sub.fullImageUrl }).ifEmpty { "jpg" })
+        ).fileName
+        val task = DownloadTask(
+            id = idCounter.getAndIncrement(),
+            submissionId = sub.id,
+            kind = DownloadKind.DIRECT,
+            url = sub.fileUrl.ifEmpty { sub.fullImageUrl },
+            fileName = previewName,
+            author = sub.author,
+            title = sub.title,
+            submission = sub
+        )
+        _tasks.update { it + task }
+        AppLog.info("Download", "Enqueued submission download sub=${sub.id} type=${sub.fileType}")
+        scope.launch { channel.send(task) }
+    }
+
+    /** 兼容旧调用签名：按 URL 直下，执行时会尽可能补拉详情元数据。 */
     fun enqueue(context: Context, submissionId: String, url: String, author: String, title: String) {
         if (url.isEmpty()) return
         appContext = context.applicationContext
-        val fileName = buildFileName(title, submissionId, url)
+        val fileName = buildFallbackFileName(title, submissionId, url)
         val pending = _tasks.value.any {
-            it.fileName == fileName &&
+            (it.submissionId.isNotEmpty() && it.submissionId == submissionId || it.fileName == fileName) &&
                 (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING)
         }
         if (pending) return
@@ -173,22 +217,12 @@ object DownloadManager {
             title = title
         )
         _tasks.update { it + task }
-        scope.launch {
-            val ctx = appContext ?: return@launch
-            if (alreadyDownloaded(ctx, fileName)) {
-                update(task.id) { it.copy(status = DownloadStatus.COMPLETED) }
-                toast(ctx, ctx.getString(R.string.downloads_already_exists))
-                _refreshSignal.emit(Unit)
-            } else {
-                AppLog.info("Download", "Enqueued direct download sub=$submissionId file=$fileName")
-                channel.send(task)
-            }
-        }
+        AppLog.info("Download", "Enqueued direct download sub=$submissionId file=$fileName")
+        scope.launch { channel.send(task) }
     }
 
     /**
-     * 批量下载入口：只带 submissionId，执行时先解析详情页拿原图
-     * （命中 MainViewModel 的详情缓存则零解析成本——缓存由预取/浏览自然回填）。
+     * 批量下载入口：只带 submissionId，执行时先解析详情页拿原件与元数据。
      */
     fun enqueueDownload(context: Context, submissionId: String) {
         if (submissionId.isBlank()) return
@@ -224,161 +258,284 @@ object DownloadManager {
     private suspend fun run(task: DownloadTask) {
         val ctx = appContext ?: return
         update(task.id) { it.copy(status = DownloadStatus.RUNNING) }
-        var insertedUri: android.net.Uri? = null
+        var insertedUri: Uri? = null
+        val tmpDir = File(ctx.cacheDir, "download_tmp").apply { mkdirs() }
+        val tmpFile = File(tmpDir, "dl_${task.id}_${System.nanoTime()}.tmp")
+        var sidecarTmpFile: File? = null
+
         try {
-            // PARSE_THEN_DOWNLOAD：先解析详情页取原图与元数据
-            var workUrl = task.url
-            var author = task.author
-            var title = task.title
-            val method = FurRepository.getInstance(ctx).downloadMethodFlow.first()
-            if (workUrl.isEmpty()) {
-                val sub = FurRepository.getInstance(ctx).getSubmission(task.submissionId)
-                    ?: throw Exception("Detail unavailable")
-                // 「收藏下载全都要」反向链路：下载动作顺路收藏。在详情解析点挂钩
-                // （所有下载入口——单件/批量/选择模式——都汇聚于此，一处覆盖全部），
-                // 只在未收藏时提交，已收藏静默跳过；收藏失败不影响下载本身。
+            val repo = FurRepository.getInstance(ctx)
+            val method = repo.downloadMethodFlow.first()
+            val folderPref = repo.downloadFolderFlow.first()
+            val templatePref = repo.downloadFilenameTemplateFlow.first()
+            val writeMetaPref = repo.downloadWriteMetadataFlow.first()
+
+            // 1. 解析或复用详情元数据
+            var sub = task.submission
+            if (sub == null && task.submissionId.isNotBlank()) {
+                val mustParse = task.kind == DownloadKind.PARSE_THEN_DOWNLOAD || task.url.isEmpty()
+                sub = if (mustParse) {
+                    repo.getSubmission(task.submissionId, loadStoryText = false)
+                        ?: throw Exception("Detail unavailable")
+                } else {
+                    runCatching { repo.getSubmission(task.submissionId, loadStoryText = false) }.getOrNull()
+                }
+            }
+
+            // 2. 「收藏下载全都要」反向链路：下载未收藏作品时自动收藏（失败不阻断下载）
+            if (sub != null && sub.favUrl.isNotEmpty() && !sub.isFavorited) {
                 try {
-                    if (sub.favUrl.isNotEmpty() && !sub.isFavorited) {
-                        val favDownloadAll = FurRepository.getInstance(ctx).favoriteDownloadAllFlow.first()
-                        if (favDownloadAll) {
-                            FurRepository.getInstance(ctx).toggleFavorite(sub.favUrl)
-                            toast(ctx, ctx.getString(R.string.toast_download_favorited))
-                        }
+                    if (repo.favoriteDownloadAllFlow.first()) {
+                        repo.toggleFavorite(sub.favUrl)
+                        toast(ctx, ctx.getString(R.string.toast_download_favorited))
                     }
                 } catch (_: Exception) {
                     // 收藏失败不影响下载主流程
                 }
-                // 下载方式分流：original = d.furaffinity.net 原件（无下载锚点回落展示文件）；
-                // copy = 详情页正式载入的展示文件
-                workUrl = if (method == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
-                    sub.fileUrl.ifEmpty { sub.fullImageUrl }
-                } else {
-                    sub.fullImageUrl
-                }
-                author = sub.author
-                title = sub.title
-                if (workUrl.isEmpty()) throw Exception("No full image URL")
-                update(task.id) {
-                    it.copy(
-                        url = workUrl,
-                        author = author,
-                        title = title,
-                        fileName = buildFileName(title, task.submissionId, workUrl)
-                    )
-                }
             }
-            val folderPref = FurRepository.getInstance(ctx).downloadFolderFlow.first()
 
-            // 复制模式零网络快速路径：详情页已把同 URL 文件载入 Coil 磁盘缓存，
-            // 命中即直接复制字节落盘（与屏幕所见逐字节一致）；未命中（批量下载/
-            // 缓存被清）回落下方网络流。原图模式不查缓存。
-            if (method == FurRepository.DOWNLOAD_METHOD_COPY) {
+            // 3. 选择真实媒体下载直链：非图片作品（音乐/文学/Flash/视频等）强制取原件 fileUrl，
+            //    彻底修复 COPY 模式下下载音乐只保存缩略图的问题。
+            val workUrl = selectMediaDownloadUrl(sub, task.url, method)
+            if (workUrl.isEmpty()) throw Exception("No downloadable media URL")
+
+            val author = sub?.author?.ifBlank { task.author } ?: task.author
+            val authorUsername = sub?.authorUsername.orEmpty()
+            val title = sub?.title?.ifBlank { task.title } ?: task.title
+
+            val urlExt = extFromUrl(workUrl)
+            val hasKnownUrlExt = urlExt in KNOWN_EXTS
+            var finalExt = if (hasKnownUrlExt) urlExt else "jpg"
+            var resolved = renderDownloadPath(templatePref, sub, task, author, authorUsername, title, finalExt)
+            var isImage = finalExt in IMAGE_EXTS
+
+            update(task.id) {
+                it.copy(
+                    url = workUrl,
+                    author = author,
+                    title = title,
+                    fileName = resolved.fileName
+                )
+            }
+
+            // 已知扩展名时先查重，避免重复下载消耗流量
+            if (hasKnownUrlExt && alreadyDownloaded(ctx, resolved, folderPref, forceDownloads = !isImage)) {
+                update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
+                toast(ctx, ctx.getString(R.string.downloads_already_exists))
+                _refreshSignal.emit(Unit)
+                return
+            }
+
+            // 4. 拉取媒体字节到临时文件（仅图片 + COPY 模式可走 Coil 磁盘缓存零网络快速路径）
+            var fetchedFromCache = false
+            if (method == FurRepository.DOWNLOAD_METHOD_COPY && hasKnownUrlExt && isImage) {
                 val cachedBytes = readImageCacheBytes(ctx, workUrl)
                 if (cachedBytes != null && cachedBytes.isNotEmpty()) {
-                    val ext = resolveExtension(workUrl, null)
-                    val baseName = if (task.kind == DownloadKind.PARSE_THEN_DOWNLOAD) {
-                        buildFileName(title, task.submissionId, workUrl)
-                    } else {
-                        task.fileName
-                    }
-                    val finalName = renameWithExtension(baseName, ext)
+                    tmpFile.writeBytes(cachedBytes)
+                    fetchedFromCache = true
                     update(task.id) {
                         it.copy(
-                            fileName = finalName,
                             bytes = cachedBytes.size.toLong(),
                             totalBytes = cachedBytes.size.toLong()
                         )
                     }
-                    val cachedUri = persistStream(ctx, ext, finalName, folderPref) { os -> os.write(cachedBytes) }
-                    // 登记本地副本：此后在软件内查看该作品直接读这份文件，不再联网
-                    com.furflix.app.data.local.DownloadedMediaRegistry
-                        .register(task.submissionId, cachedUri)
-                    writeMeta(ctx, task.submissionId, author, title)
-                    update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
-                    AppLog.info("Download", "Saved from Coil disk cache sub=${task.submissionId} file=$finalName bytes=${cachedBytes.size}")
-                    toast(ctx, ctx.getString(R.string.toast_download_saved, finalName))
-                    _refreshSignal.emit(Unit)
-                    return
                 }
             }
 
-            val startedAt = System.currentTimeMillis()
-            var activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
-            if (isCfDownloadChallenge(activeResponse)) {
-                AppLog.warning(
-                    "Download",
-                    "Download hit CF challenge HTTP ${activeResponse.code} url=$workUrl headers=[${LogHttpSummary.formatResponseHeaders(activeResponse)}]"
-                )
-                activeResponse.close()
-                val passed = com.furflix.app.data.remote.CloudflareGate.acquireAndAwait(
-                    url = REFERER,
-                    requestStartedAtMs = startedAt,
-                    allowInteractive = true
-                )
-                if (!passed) throw Exception("Cloudflare verification cancelled")
-                evictConnectionPool()
-                activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
-            }
-
-            activeResponse.use { response ->
-                val hdrs = LogHttpSummary.formatResponseHeaders(response)
-                if (!response.isSuccessful) {
-                    AppLog.error("Download", "Download HTTP ${response.code} url=$workUrl headers=[$hdrs]")
-                    throw Exception("HTTP ${response.code}")
-                }
-                AppLog.debug("Download", "Download HTTP ${response.code} url=$workUrl headers=[$hdrs]")
-                val rawBody = response.body ?: throw Exception("Empty response")
-
-                val ext = resolveExtension(workUrl, rawBody.contentType()?.toString())
-                val baseName = if (task.kind == DownloadKind.PARSE_THEN_DOWNLOAD) {
-                    buildFileName(title, task.submissionId, workUrl)
-                } else {
-                    task.fileName
-                }
-                val finalName = renameWithExtension(baseName, ext)
-                val contentLength = rawBody.contentLength()
-                update(task.id) {
-                    it.copy(
-                        fileName = finalName,
-                        totalBytes = if (contentLength > 0) contentLength else -1L
+            if (!fetchedFromCache) {
+                val startedAt = System.currentTimeMillis()
+                var activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
+                if (isCfDownloadChallenge(activeResponse)) {
+                    AppLog.warning(
+                        "Download",
+                        "Download hit CF challenge HTTP ${activeResponse.code} url=$workUrl headers=[${LogHttpSummary.formatResponseHeaders(activeResponse)}]"
                     )
+                    activeResponse.close()
+                    val passed = CloudflareGate.acquireAndAwait(
+                        url = REFERER,
+                        requestStartedAtMs = startedAt,
+                        allowInteractive = true
+                    )
+                    if (!passed) throw Exception("Cloudflare verification cancelled")
+                    evictConnectionPool()
+                    activeResponse = downloadHttpClient.newCall(buildDownloadRequest(workUrl)).execute()
                 }
 
-                // 回调按 120ms 节流 + 600ms 滑窗测速，避免高频 read 触发过多重组
-                val speedometer = Speedometer()
-                var lastFlush = 0L
-                val body = ProgressResponseBody(rawBody) { totalRead, length ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastFlush >= 120) {
-                        lastFlush = now
-                        val speed = speedometer.sample(totalRead, now)
-                        update(task.id) { t ->
-                            t.copy(
-                                bytes = totalRead,
-                                totalBytes = if (length > 0) length else -1L,
-                                speedBps = speed ?: t.speedBps
-                            )
+                activeResponse.use { response ->
+                    val hdrs = LogHttpSummary.formatResponseHeaders(response)
+                    if (!response.isSuccessful) {
+                        AppLog.error("Download", "Download HTTP ${response.code} url=$workUrl headers=[$hdrs]")
+                        throw Exception("HTTP ${response.code}")
+                    }
+                    AppLog.debug("Download", "Download HTTP ${response.code} url=$workUrl headers=[$hdrs]")
+                    val rawBody = response.body ?: throw Exception("Empty response")
+
+                    finalExt = resolveExtension(workUrl, rawBody.contentType()?.toString())
+                    isImage = finalExt in IMAGE_EXTS
+                    resolved = renderDownloadPath(templatePref, sub, task, author, authorUsername, title, finalExt)
+                    val contentLength = rawBody.contentLength()
+                    update(task.id) {
+                        it.copy(
+                            fileName = resolved.fileName,
+                            totalBytes = if (contentLength > 0) contentLength else -1L
+                        )
+                    }
+
+                    if (!hasKnownUrlExt && alreadyDownloaded(ctx, resolved, folderPref, forceDownloads = !isImage)) {
+                        update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
+                        toast(ctx, ctx.getString(R.string.downloads_already_exists))
+                        _refreshSignal.emit(Unit)
+                        return
+                    }
+
+                    val speedometer = Speedometer()
+                    var lastFlush = 0L
+                    val body = ProgressResponseBody(rawBody) { totalRead, length ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastFlush >= 120) {
+                            lastFlush = now
+                            val speed = speedometer.sample(totalRead, now)
+                            update(task.id) { t ->
+                                t.copy(
+                                    bytes = totalRead,
+                                    totalBytes = if (length > 0) length else -1L,
+                                    speedBps = speed ?: t.speedBps
+                                )
+                            }
+                        }
+                    }
+
+                    FileOutputStream(tmpFile).use { fos ->
+                        body.byteStream().use { input ->
+                            input.copyTo(fos)
                         }
                     }
                 }
-
-                insertedUri = persistStream(ctx, ext, finalName, folderPref) { os ->
-                    body.byteStream().use { input ->
-                        input.copyTo(os)
-                    }
-                }
-
-                // 登记本地副本：此后在软件内查看该作品直接读这份文件，不再联网
-                com.furflix.app.data.local.DownloadedMediaRegistry
-                    .register(task.submissionId, insertedUri)
-                writeMeta(ctx, task.submissionId, author, title)
-                update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
-                AppLog.info("Download", "Saved download sub=${task.submissionId} file=$finalName bytes=$contentLength")
-                toast(ctx, ctx.getString(R.string.toast_download_saved, finalName))
-                _refreshSignal.emit(Unit)
             }
+
+            // 5. 非图片媒体：抓取缩略图（用于音频自动嵌入封面 + 所有非图片媒体保存同名缩略图）
+            val isAudio = finalExt in AUDIO_EXTS
+            var thumbBytes: ByteArray? = null
+            var thumbInfo: Pair<String, String>? = null
+            if (!isImage && sub != null) {
+                val thumbCandidates = selectThumbnailCandidateUrls(sub, workUrl)
+                val fetchedThumb = fetchValidThumbnailBytes(thumbCandidates)
+                if (fetchedThumb != null) {
+                    thumbBytes = fetchedThumb.first
+                    thumbInfo = fetchedThumb.second
+                }
+            }
+
+            // 6. 写入标准化媒体元数据（作者昵称@用户名 / 上传日期 / 作品简介）+ 音乐封面自动嵌入
+            val cleanTitle = MediaMetadataSanitizer.sanitizeSingleLine(title, MediaMetadataSanitizer.MAX_TITLE_CHARS)
+            val cleanAuthor = MediaMetadataSanitizer.formatAuthor(author, authorUsername)
+            val cleanDesc = MediaMetadataSanitizer.htmlToPlainDescription(sub?.description.orEmpty())
+            val uploadTs = sub?.uploadTimestamp ?: 0L
+            val dateText = sub?.date.orEmpty()
+            val normalizedAudioCover = if (isAudio && thumbBytes != null) {
+                runCatching { MediaMetadataWriter.normalizeCoverArtForAudio(thumbBytes) }.getOrNull()
+            } else {
+                null
+            }
+            val metaPayload = MediaMetadataPayload(
+                title = cleanTitle,
+                author = cleanAuthor,
+                uploadTimestampSec = uploadTs,
+                dateText = dateText,
+                description = cleanDesc,
+                coverBytes = normalizedAudioCover?.first,
+                coverMime = normalizedAudioCover?.second ?: "image/jpeg"
+            )
+            if (writeMetaPref || (isAudio && normalizedAudioCover != null)) {
+                MediaMetadataWriter.writeToFile(
+                    file = tmpFile,
+                    ext = finalExt,
+                    meta = metaPayload,
+                    writeTextMetadata = writeMetaPref,
+                    embedAudioCover = isAudio
+                )
+            }
+
+            // 7. 持久化主媒体文件到 MediaStore / 外部存储
+            val dateTakenEpochSec = if (writeMetaPref) {
+                MediaMetadataSanitizer.resolveUploadEpochSeconds(uploadTs, dateText)
+            } else {
+                0L
+            }
+            insertedUri = persistFile(
+                ctx = ctx,
+                sourceFile = tmpFile,
+                ext = finalExt,
+                resolved = resolved,
+                folderPref = folderPref,
+                forceDownloads = !isImage,
+                dateTakenEpochSec = dateTakenEpochSec
+            )
+
+            // 8. 除图片外其他类型媒体：在同目录保存与主文件同名的缩略图
+            if (!isImage && thumbBytes != null && thumbInfo != null) {
+                runCatching {
+                    val (thumbExt, _) = thumbInfo
+                    val sidecarResolved = ResolvedDownloadPath(
+                        subDirs = resolved.subDirs,
+                        baseName = resolved.baseName,
+                        extension = thumbExt
+                    )
+                    if (!alreadyDownloaded(ctx, sidecarResolved, folderPref, forceDownloads = true)) {
+                        val sTmp = File(tmpDir, "thumb_${task.id}_${System.nanoTime()}.$thumbExt")
+                        sidecarTmpFile = sTmp
+                        sTmp.writeBytes(thumbBytes)
+                        if (writeMetaPref) {
+                            MediaMetadataWriter.writeToFile(
+                                file = sTmp,
+                                ext = thumbExt,
+                                meta = metaPayload.copy(coverBytes = null),
+                                writeTextMetadata = true,
+                                embedAudioCover = false
+                            )
+                        }
+                        persistFile(
+                            ctx = ctx,
+                            sourceFile = sTmp,
+                            ext = thumbExt,
+                            resolved = sidecarResolved,
+                            folderPref = folderPref,
+                            forceDownloads = true,
+                            dateTakenEpochSec = dateTakenEpochSec
+                        )
+                        AppLog.info(
+                            "Download",
+                            "Saved sidecar thumbnail sub=${task.submissionId} file=${sidecarResolved.fileName}"
+                        )
+                    }
+                }.onFailure { err ->
+                    AppLog.warning(
+                        "Download",
+                        "Sidecar thumbnail skipped sub=${task.submissionId}: ${err.javaClass.simpleName}: ${err.message}"
+                    )
+                }
+            }
+
+            // 9. 登记本地图片副本并持久化元数据及反向索引（适配自定义命名模板）
+            if (isImage) {
+                DownloadedMediaRegistry.register(task.submissionId, insertedUri)
+            }
+            writeMeta(ctx, task.submissionId, author, authorUsername, title, resolved.fileName, insertedUri)
+            update(task.id) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED,
+                    bytes = tmpFile.length(),
+                    totalBytes = tmpFile.length(),
+                    speedBps = 0
+                )
+            }
+            AppLog.info(
+                "Download",
+                "Saved download sub=${task.submissionId} file=${resolved.previewPath(folderPref)} bytes=${tmpFile.length()} cache=$fetchedFromCache"
+            )
+            toast(ctx, ctx.getString(R.string.toast_download_saved, resolved.fileName))
+            _refreshSignal.emit(Unit)
         } catch (e: Exception) {
-            // 失败清理：避免留下 MediaStore 空壳条目（persistStream 自身已兜一层）
             insertedUri?.let { uri ->
                 runCatching { ctx.contentResolver.delete(uri, null, null) }
             }
@@ -387,20 +544,130 @@ object DownloadManager {
                 "Download",
                 "Download failed sub=${task.submissionId} (${diagnosis.kind}: ${diagnosis.summary})"
             )
-            update(task.id) { it.copy(status = DownloadStatus.FAILED, speedBps = 0, error = e.message ?: "Unknown") }
+            update(task.id) {
+                it.copy(status = DownloadStatus.FAILED, speedBps = 0, error = e.message ?: "Unknown")
+            }
             toast(ctx, ctx.getString(R.string.toast_download_failed, e.message ?: ""))
+        } finally {
+            if (tmpFile.exists()) runCatching { tmpFile.delete() }
+            sidecarTmpFile?.let { if (it.exists()) runCatching { it.delete() } }
         }
     }
 
     /**
-     * 复制模式专用：读 Coil 磁盘缓存里同 URL 的字节（详情页正式载入过即命中）。
-     * 缓存实现细节任何一步异常都视为未命中，回落网络流。
+     * 选择本次下载的媒体直链：
+     * - 非图片作品（音乐/文学/文档/Flash/视频等）：无论下载方式为何，始终优先取原件 `fileUrl`；
+     * - 图片作品：`original` 取 `fileUrl`（无则回落 `fullImageUrl`），`copy` 取 `fullImageUrl`。
      */
+    internal fun selectMediaDownloadUrl(
+        sub: Submission?,
+        fallbackUrl: String,
+        method: String
+    ): String {
+        if (sub == null) return fallbackUrl
+        if (isNonImageSubmission(sub)) {
+            return sub.fileUrl.ifEmpty { sub.fullImageUrl }.ifEmpty { fallbackUrl }
+        }
+        return if (method == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
+            sub.fileUrl.ifEmpty { sub.fullImageUrl }.ifEmpty { fallbackUrl }
+        } else {
+            sub.fullImageUrl.ifEmpty { sub.fileUrl }.ifEmpty { fallbackUrl }
+        }
+    }
+
+    internal fun isNonImageSubmission(sub: Submission): Boolean {
+        val fileExt = extFromUrl(sub.fileUrl)
+        if (fileExt.isNotEmpty() && fileExt !in IMAGE_EXTS) return true
+        val typeLower = sub.fileType.trim().lowercase(Locale.ROOT)
+        if (typeLower in NON_IMAGE_TYPES) return true
+        return false
+    }
+
+    /** 按画质从高到低收集非图片作品可用的缩略图/封面候选 URL。 */
+    internal fun selectThumbnailCandidateUrls(sub: Submission, mediaUrl: String): List<String> {
+        val result = LinkedHashSet<String>()
+        fun offer(raw: String) {
+            val url = raw.trim()
+            if (url.isEmpty() || url == mediaUrl) return
+            if (url.contains("a.furaffinity.net", ignoreCase = true)) return
+            val ext = extFromUrl(url)
+            if (ext.isNotEmpty() && ext !in IMAGE_EXTS) return
+            result.add(url)
+        }
+        // 1. 详情页展示封面（如音乐/文学页面的 img#submissionImg data-fullview-src）
+        offer(sub.fullImageUrl)
+        // 2. 缩略图 CDN 高清档（@600）及原始 thumbnailUrl
+        val thumb = sub.thumbnailUrl.trim()
+        if (thumb.isNotEmpty()) {
+            val upgraded = THUMB_SIZE_RE.replace(thumb, "$1600$3")
+            if (upgraded != thumb) offer(upgraded)
+            offer(thumb)
+        }
+        return result.toList()
+    }
+
+    private fun fetchValidThumbnailBytes(candidates: List<String>): Pair<ByteArray, Pair<String, String>>? {
+        for (url in candidates) {
+            val bytes = runCatching {
+                downloadHttpClient.newCall(buildDownloadRequest(url, forceImageHeaders = true)).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body ?: return@use null
+                    val cl = body.contentLength()
+                    if (cl > MAX_THUMB_BYTES) return@use null
+                    val raw = body.bytes()
+                    if (raw.isEmpty() || raw.size > MAX_THUMB_BYTES) null else raw
+                }
+            }.getOrNull() ?: continue
+            val detected = MediaMetadataWriter.detectImageType(bytes)
+            if (detected != null) {
+                return bytes to detected
+            }
+        }
+        return null
+    }
+
+    private fun renderDownloadPath(
+        template: String,
+        sub: Submission?,
+        task: DownloadTask,
+        author: String,
+        authorUsername: String,
+        title: String,
+        ext: String
+    ): ResolvedDownloadPath {
+        val ctx = DownloadNamingContext(
+            id = sub?.id?.ifBlank { task.submissionId } ?: task.submissionId,
+            title = title,
+            author = author,
+            username = authorUsername,
+            uploadTimestampSec = sub?.uploadTimestamp ?: 0L,
+            dateText = sub?.date.orEmpty(),
+            rating = sub?.rating.orEmpty(),
+            category = sub?.category.orEmpty(),
+            fileType = sub?.fileType.orEmpty(),
+            extension = ext
+        )
+        return DownloadFilenameTemplate.render(template, ctx)
+    }
+
+    private fun namingContextOf(sub: Submission, ext: String) = DownloadNamingContext(
+        id = sub.id,
+        title = sub.title,
+        author = sub.author,
+        username = sub.authorUsername,
+        uploadTimestampSec = sub.uploadTimestamp,
+        dateText = sub.date,
+        rating = sub.rating,
+        category = sub.category,
+        fileType = sub.fileType,
+        extension = ext
+    )
+
     private fun readImageCacheBytes(ctx: Context, url: String): ByteArray? = runCatching {
-        com.furflix.app.ui.components.ImageLoaderFactory.getInstance(ctx)
+        ImageLoaderFactory.getInstance(ctx)
             .diskCache?.openSnapshot(url)?.let { snapshot ->
                 try {
-                    okio.FileSystem.SYSTEM.source(snapshot.data).buffer().use { it.readByteArray() }
+                    FileSystem.SYSTEM.source(snapshot.data).buffer().use { it.readByteArray() }
                 } finally {
                     runCatching { snapshot.close() }
                 }
@@ -408,28 +675,75 @@ object DownloadManager {
     }.getOrNull()
 
     /**
-     * 落盘：Q+ 按扩展名插入 MediaStore 对应集合后写入；pre-Q 写公共目录的
-     * FurFlix 子目录并触发媒体扫描。写入失败时撤回已插入的 MediaStore 条目，
-     * 返回插入的 Uri（pre-Q 与文件路径无 Uri 返回 null）。
+     * 解析目标存储根目录与相对路径：
+     * - 图片遵循用户设置的根目录（Pictures / DCIM / Download），叠加用户子目录与模板 `/` 子文件夹；
+     * - 非图片媒体及其同名缩略图统一落至 `Download/<用户子目录>/<模板子文件夹>`，
+     *   在 Android 10+ Scoped Storage 下保证媒体文件与缩略图稳定落入完全相同的文件夹且不触发集合越权异常。
      */
-    private inline fun persistStream(
-        ctx: Context,
-        ext: String,
-        finalName: String,
+    internal fun resolveTargetDirectory(
         folderPref: String,
-        writer: (java.io.OutputStream) -> Unit
-    ): android.net.Uri? {
+        subDirs: List<String>,
+        forceDownloads: Boolean
+    ): TargetDirectory {
+        val normalized = FurRepository.normalizeDownloadFolder(folderPref)
+        val parts = normalized.split('/').filter { it.isNotBlank() }
+        val (preferredRoot, userSubParts) = when {
+            parts.isEmpty() -> Environment.DIRECTORY_PICTURES to listOf("FurFlix")
+            parts[0].equals(Environment.DIRECTORY_PICTURES, ignoreCase = true) ->
+                Environment.DIRECTORY_PICTURES to parts.drop(1).ifEmpty { listOf("FurFlix") }
+            parts[0].equals(Environment.DIRECTORY_DCIM, ignoreCase = true) ->
+                Environment.DIRECTORY_DCIM to parts.drop(1).ifEmpty { listOf("FurFlix") }
+            parts[0].equals(Environment.DIRECTORY_DOWNLOADS, ignoreCase = true) ->
+                Environment.DIRECTORY_DOWNLOADS to parts.drop(1).ifEmpty { listOf("FurFlix") }
+            else -> Environment.DIRECTORY_PICTURES to parts
+        }
+        val actualRoot = if (forceDownloads) Environment.DIRECTORY_DOWNLOADS else preferredRoot
+        val allParts = buildList {
+            add(actualRoot)
+            addAll(userSubParts)
+            addAll(subDirs)
+        }
+        return TargetDirectory(rootDir = actualRoot, relativePath = allParts.joinToString("/"))
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun mediaCollectionFor(target: TargetDirectory): Uri =
+        if (target.rootDir == Environment.DIRECTORY_DOWNLOADS) {
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+
+    private fun persistFile(
+        ctx: Context,
+        sourceFile: File,
+        ext: String,
+        resolved: ResolvedDownloadPath,
+        folderPref: String,
+        forceDownloads: Boolean,
+        dateTakenEpochSec: Long
+    ): Uri? {
+        val target = resolveTargetDirectory(folderPref, resolved.subDirs, forceDownloads)
+        val mime = mimeFor(ext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = mediaCollectionFor(target)
             val contentValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(ext))
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePathQ(folderPref, ext))
+                put(MediaStore.MediaColumns.DISPLAY_NAME, resolved.fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, target.relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                if (dateTakenEpochSec > 0L && collection == MediaStore.Images.Media.EXTERNAL_CONTENT_URI) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenEpochSec * 1000L)
+                }
             }
-            val uri = ctx.contentResolver.insert(mediaCollectionFor(ext), contentValues)
+            val uri = ctx.contentResolver.insert(collection, contentValues)
                 ?: throw Exception("MediaStore insert failed")
             try {
-                ctx.contentResolver.openOutputStream(uri)?.use { os -> writer(os) }
-                    ?: throw Exception("Output stream unavailable")
+                ctx.contentResolver.openOutputStream(uri)?.use { os ->
+                    FileInputStream(sourceFile).use { fis -> fis.copyTo(os) }
+                } ?: throw Exception("Output stream unavailable")
+                val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                ctx.contentResolver.update(uri, publish, null, null)
             } catch (e: Exception) {
                 runCatching { ctx.contentResolver.delete(uri, null, null) }
                 throw e
@@ -437,18 +751,19 @@ object DownloadManager {
             return uri
         } else {
             @Suppress("DEPRECATION")
-            val baseDir = when {
-                folderPref.startsWith("Downloads") -> Environment.DIRECTORY_DOWNLOADS
-                folderPref.startsWith("DCIM") -> Environment.DIRECTORY_DCIM
-                else -> envDirFor(ext)
-            }
-            val subName = if (folderPref.contains("/")) folderPref.substringAfter("/") else "FurFlix"
-            val dir = File(Environment.getExternalStoragePublicDirectory(baseDir), subName)
+            val rootFile = Environment.getExternalStoragePublicDirectory(target.rootDir)
+            val subPath = target.relativePath.substringAfter('/', "FurFlix")
+            val dir = File(rootFile, subPath)
             dir.mkdirs()
-            val file = File(dir, finalName)
-            FileOutputStream(file).use { fos -> writer(fos) }
-            android.media.MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), arrayOf(mimeFor(ext)), null)
-            return null
+            val destFile = File(dir, resolved.fileName)
+            FileInputStream(sourceFile).use { fis ->
+                FileOutputStream(destFile).use { fos -> fis.copyTo(fos) }
+            }
+            if (dateTakenEpochSec > 0L) {
+                runCatching { destFile.setLastModified(dateTakenEpochSec * 1000L) }
+            }
+            MediaScannerConnection.scanFile(ctx, arrayOf(destFile.absolutePath), arrayOf(mime), null)
+            return Uri.fromFile(destFile)
         }
     }
 
@@ -460,33 +775,48 @@ object DownloadManager {
         mainHandler.post { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
     }
 
-    private fun buildFileName(title: String, submissionId: String, url: String): String {
-        val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(60).ifEmpty { "submission" }
-        val ext = url.substringBefore('?').substringAfterLast('.', "").lowercase()
-            .takeIf { it in KNOWN_EXTS } ?: "jpg"
-        return "${safeTitle}_$submissionId.$ext"
+    private fun buildFallbackFileName(title: String, submissionId: String, url: String): String {
+        val ext = extFromUrl(url).takeIf { it in KNOWN_EXTS } ?: "jpg"
+        return DownloadFilenameTemplate.render(
+            DownloadFilenameTemplate.DEFAULT_TEMPLATE,
+            DownloadNamingContext(id = submissionId, title = title, extension = ext)
+        ).fileName
     }
 
-    /** URL 无可辨识后缀时按响应类型回填扩展名；否则信任入队时的推断。 */
-    private fun renameWithExtension(fileName: String, ext: String): String {
-        val currentExt = fileName.substringAfterLast('.', "").lowercase()
-        return if (currentExt == ext || (currentExt in KNOWN_EXTS && currentExt != "jpg")) {
-            fileName
-        } else {
-            "${fileName.substringBeforeLast('.')}.$ext"
+    internal fun extFromUrl(url: String): String =
+        url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+    internal fun resolveExtension(url: String, contentType: String?): String {
+        val fromUrl = extFromUrl(url)
+        if (fromUrl in KNOWN_EXTS) return fromUrl
+        val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return when (mime) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            "image/bmp" -> "bmp"
+            "audio/mpeg", "audio/mp3" -> "mp3"
+            "audio/mp4", "audio/x-m4a", "audio/m4a" -> "m4a"
+            "audio/ogg", "application/ogg" -> "ogg"
+            "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+            "audio/flac", "audio/x-flac" -> "flac"
+            "audio/aac" -> "aac"
+            "audio/midi", "audio/mid", "audio/x-midi" -> "mid"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/quicktime" -> "mov"
+            "text/plain" -> "txt"
+            "application/pdf" -> "pdf"
+            "application/msword" -> "doc"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/rtf", "text/rtf" -> "rtf"
+            "application/x-shockwave-flash" -> "swf"
+            else -> "jpg"
         }
     }
 
-    private fun resolveExtension(url: String, contentType: String?): String {
-        val fromUrl = url.substringBefore('?').substringAfterLast('.', "").lowercase()
-        if (fromUrl in KNOWN_EXTS) return fromUrl
-        val fromType = contentType
-            ?.takeIf { it.substringBefore('/') == "image" || it.substringBefore('/') == "audio" || it.substringBefore('/') == "text" || it.substringBefore('/') == "application" }
-            ?.substringAfter('/')?.substringBefore(';')?.lowercase()
-        return if (fromType in KNOWN_EXTS) fromType!! else "jpg"
-    }
-
-    private fun mimeFor(ext: String): String = when (ext) {
+    internal fun mimeFor(ext: String): String = when (ext.lowercase(Locale.ROOT)) {
         "gif" -> "image/gif"
         "png" -> "image/png"
         "webp" -> "image/webp"
@@ -498,6 +828,9 @@ object DownloadManager {
         "flac" -> "audio/flac"
         "aac" -> "audio/aac"
         "mid", "midi" -> "audio/midi"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
         "txt" -> "text/plain"
         "pdf" -> "application/pdf"
         "doc" -> "application/msword"
@@ -507,51 +840,55 @@ object DownloadManager {
         else -> "image/jpeg"
     }
 
-    private fun relativePathQ(folderPref: String, ext: String): String {
-        val root = envDirFor(ext)
-        return if (folderPref.isNotEmpty()) {
-            val parts = folderPref.split("/")
-            if (parts.size > 1) parts[0] + "/" + parts.drop(1).joinToString("/")
-            else root + "/" + folderPref
-        } else {
-            root + "/FurFlix"
-        }
-    }
-
-    private fun alreadyDownloaded(ctx: Context, fileName: String): Boolean = try {
+    private fun alreadyDownloaded(
+        ctx: Context,
+        resolved: ResolvedDownloadPath,
+        folderPref: String,
+        forceDownloads: Boolean
+    ): Boolean = try {
+        val target = resolveTargetDirectory(folderPref, resolved.subDirs, forceDownloads)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // 下载按扩展名分流到 Images/Audio/Downloads 三个集合，查重须覆盖全部
-            val collections = listOf(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            )
-            collections.any { uri ->
-                ctx.contentResolver.query(
-                    uri,
-                    arrayOf(MediaStore.MediaColumns._ID),
-                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
-                    arrayOf(fileName),
-                    null
-                )?.use { it.count > 0 } ?: false
-            }
+            val collection = mediaCollectionFor(target)
+            ctx.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
+                arrayOf(resolved.fileName, target.relativePath, "${target.relativePath}/"),
+                null
+            )?.use { it.count > 0 } ?: false
         } else {
-            // pre-Q：按扩展名落在对应公共目录的 FurFlix 子目录
-            val ext = fileName.substringAfterLast('.', "").lowercase()
-            val dir = File(Environment.getExternalStoragePublicDirectory(envDirFor(ext)), "FurFlix")
-            File(dir, fileName).exists()
+            @Suppress("DEPRECATION")
+            val rootFile = Environment.getExternalStoragePublicDirectory(target.rootDir)
+            val subPath = target.relativePath.substringAfter('/', "FurFlix")
+            File(File(rootFile, subPath), resolved.fileName).exists()
         }
     } catch (_: Exception) {
         false
     }
 
-    private fun writeMeta(ctx: Context, submissionId: String, author: String, title: String) {
+    private fun writeMeta(
+        ctx: Context,
+        submissionId: String,
+        author: String,
+        authorUsername: String,
+        title: String,
+        fileName: String,
+        uri: Uri?
+    ) {
+        if (submissionId.isBlank()) return
         val metadata = JSONObject().apply {
             put("author", author)
+            put("authorUsername", authorUsername)
             put("title", title)
             put("postId", submissionId)
+            put("fileName", fileName)
+            if (uri != null) put("uri", uri.toString())
         }.toString()
-        ctx.getSharedPreferences("downloads_meta", Context.MODE_PRIVATE)
-            .edit().putString(submissionId, metadata).apply()
+        ctx.getSharedPreferences("downloads_meta", Context.MODE_PRIVATE).edit().apply {
+            putString(submissionId, metadata)
+            if (fileName.isNotBlank()) putString("file:$fileName", submissionId)
+            if (uri != null) putString("uri:$uri", submissionId)
+            apply()
+        }
     }
 }

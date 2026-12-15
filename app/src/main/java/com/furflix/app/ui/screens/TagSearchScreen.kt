@@ -114,8 +114,8 @@ fun TagSearchScreen(
     LaunchedEffect(warmingSpec) { viewModel.updateWarmingSpec(warmingSpec) }
     DisposableEffect(Unit) { onDispose { viewModel.cancelPreload() } }
 
-    // 搜索页顶栏（返回 + 搜索框 + 过滤行）随滚动显隐：与首页/我的共用同一套
-    // 阈值与切换冷却锁（BarsVisibility）；视图模式切换时复位可见。
+    // 搜索页顶栏（返回 + 搜索框 + 过滤行）随滚动显隐：遵守全局"滚动自动隐藏顶底栏"设置
+    val autoHideBars by repository.hideBarsOnScrollFlow.collectAsState(initial = true)
     val tagScrollSource = remember { mutableStateOf<(() -> Pair<Int, Int>?)?>(null) }
     val tagBars = rememberBarsVisibility(effectiveSearchView) { tagScrollSource.value?.invoke() }
 
@@ -146,16 +146,13 @@ fun TagSearchScreen(
             var draftFilters by remember(searchFilters) { mutableStateOf(searchFilters) }
             val searchQuery by viewModel.searchQuery.collectAsState()
             val tagSuggestions by viewModel.tagSuggestions.collectAsState()
-            // 搜索框草稿外置（与首页搜索 tab 同款）：多选模式切换/筛选面板开合
-            // 期间草稿不丢
-            val searchBarDraft = remember {
-                com.furflix.app.ui.screens.SearchBarDraftState()
-            }
+            // 搜索框草稿托管在 TagSearchViewModel 中：入页自动带入当前标签，重搜/返回不丢失
+            val searchBarDraft = viewModel.searchBarDraft
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // 搜索页顶栏：下滚收起、上滚唤回；筛选面板展开期间保持可见
+                // 搜索页顶栏：遵循 hideBarsOnScrollFlow，筛选面板展开期间保持可见
                 AnimatedVisibility(
-                    visible = tagBars.visible || showFilters,
+                    visible = !autoHideBars || tagBars.visible || showFilters,
                     enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it },
                     exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it }
                 ) {
@@ -171,8 +168,8 @@ fun TagSearchScreen(
                             draft = searchBarDraft,
                             onTypingWordChanged = { viewModel.fetchTagSuggestions(it) },
                             onSearch = { query ->
-                                // 粘贴 FA 链接直达：作品/用户/搜索页，搜索链不进普通搜索
-                                when (val link = com.furflix.app.data.remote.parseFaLink(query)) {
+                                // 支持完整 FA 链接、纯数字作品 ID（如 66212428）、@作者ID（如 @zyyphelze）直达
+                                when (val link = com.furflix.app.data.remote.parseSearchDirectTarget(query)) {
                                     is com.furflix.app.data.remote.FaLink.Submission -> onNavigateToPost(link.id)
                                     is com.furflix.app.data.remote.FaLink.User -> {
                                         val tab = link.tab

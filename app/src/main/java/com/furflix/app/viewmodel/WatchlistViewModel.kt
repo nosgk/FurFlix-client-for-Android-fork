@@ -10,7 +10,10 @@ import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.WatchlistUser
+import com.furflix.app.data.remote.FavoritesSearchEngine
+import com.furflix.app.data.remote.FavoritesSearchState
 import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.ui.components.SubmissionFilterState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +69,12 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var _lastNsfwEnabled: Boolean? = null
 
+    /** 我的收藏全页遍历搜索引擎与筛选状态（托管在 VM 中，进详情页返回不丢结果）。 */
+    private val favoritesSearchEngine = FavoritesSearchEngine(viewModelScope)
+    val favoritesSearchState: StateFlow<FavoritesSearchState> = favoritesSearchEngine.state
+    private val _favoritesFilter = MutableStateFlow(SubmissionFilterState())
+    val favoritesFilter: StateFlow<SubmissionFilterState> = _favoritesFilter.asStateFlow()
+
     /** 个人收藏画廊（FA 游标分页）的分页与后台缩略图预加载控制器。 */
     private val favoritesPager by lazy {
         GalleryPaginationController(
@@ -74,6 +83,12 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
             onPageApplied = { payload ->
                 _favoritesList.value = payload.submissions
                 favoritesMore = payload.hasNext
+                if (payload.page == 1 && payload.submissions.isNotEmpty()) {
+                    val key = favoritesPager.state.value.contextKey
+                    if (key.isNotEmpty()) {
+                        favoritesSearchEngine.seedFirstPage(key, payload)
+                    }
+                }
                 if (payload.submissions.isEmpty()) {
                     _errorMessage.value = getApplication<Application>().getString(R.string.profile_no_favorites)
                 } else {
@@ -103,12 +118,36 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearFavoritesPreloadError() = favoritesPager.clearPreloadError()
     fun retryFavoritesFailure() = favoritesPager.retryLastFailure()
 
+    fun updateFavoritesFilter(filter: SubmissionFilterState, immediate: Boolean = false) {
+        _favoritesFilter.value = filter
+        viewModelScope.launch {
+            val username = repository.getUsername()
+            if (username.isEmpty()) return@launch
+            val nsfw = repository.nsfwEnabledFlow.first()
+            val ctxKey = GalleryPaginationController.myFavoritesContextKey(username, nsfw)
+            favoritesSearchEngine.updateFilter(
+                contextKey = ctxKey,
+                filter = filter,
+                debounceMs = if (immediate) 0L else 450L
+            ) { page, cursorUrl ->
+                repository.getUserFavoritesWithPagination(username, page, cursorUrl)
+            }
+        }
+    }
+
+    fun submitFavoritesSearch() = updateFavoritesFilter(_favoritesFilter.value, immediate = true)
+    fun stopFavoritesSearch() = favoritesSearchEngine.stopScan()
+    fun continueFavoritesSearch() = favoritesSearchEngine.continueScan()
+    fun retryFavoritesSearch() = favoritesSearchEngine.retryScan()
+
     init {
         _loggedInUsername.value = repository.getUsername()
         loadData()
         viewModelScope.launch {
             repository.nsfwEnabledFlow.collect { nsfw ->
                 if (_lastNsfwEnabled != null && _lastNsfwEnabled != nsfw) {
+                    favoritesSearchEngine.invalidate()
+                    _favoritesFilter.value = SubmissionFilterState()
                     _favoritesList.value = emptyList()
                     if (_currentTab.value == TAB_FAVORITES) {
                         loadData(force = true)
@@ -133,6 +172,8 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
         val currentUsername = repository.getUsername()
         if (currentUsername != _loggedInUsername.value) {
             favoritesPager.cancelPreload()
+            favoritesSearchEngine.invalidate()
+            _favoritesFilter.value = SubmissionFilterState()
             _loggedInUsername.value = currentUsername
             _favoritesList.value = emptyList()
             _followingList.value = emptyList()
@@ -154,7 +195,15 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun refresh() {
         when (_currentTab.value) {
-            TAB_FAVORITES -> { favoritesPage = 1; favoritesMore = true }
+            TAB_FAVORITES -> {
+                favoritesPage = 1
+                favoritesMore = true
+                favoritesSearchEngine.invalidate()
+                val activeFilter = _favoritesFilter.value
+                if (activeFilter.query.isNotBlank() || activeFilter.type != com.furflix.app.ui.components.SubmissionTypeGroup.ALL) {
+                    updateFavoritesFilter(activeFilter, immediate = true)
+                }
+            }
             TAB_FOLLOWING -> { followingPage = 1; followingMore = true }
             TAB_FOLLOWERS -> { followersPage = 1; followersMore = true }
         }

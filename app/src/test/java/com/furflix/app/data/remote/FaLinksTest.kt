@@ -184,4 +184,31 @@ class FaLinksTest {
         assertEquals("7days", liveSearch.filters.range)
         assertEquals("extended", liveSearch.filters.mode)
     }
+
+    @Test
+    fun `search direct target jumps on numeric submission id and at-prefixed username`() {
+        val post = parseSearchDirectTarget("66212428") as? FaLink.Submission
+            ?: error("expected direct Submission")
+        assertEquals("66212428", post.id)
+
+        val userHalf = parseSearchDirectTarget("@zyyphelze") as? FaLink.User
+            ?: error("expected direct User for @zyyphelze")
+        assertEquals("zyyphelze", userHalf.username)
+
+        val userFullWidth = parseSearchDirectTarget("＠dark_wolf.99-a~") as? FaLink.User
+            ?: error("expected direct User for full-width ＠")
+        assertEquals("dark_wolf.99-a~", userFullWidth.username)
+
+        // 剪贴板解析 parseFaLink 不得误判裸数字或 @用户名
+        assertNull(parseFaLink("66212428"))
+        assertNull(parseFaLink("@zyyphelze"))
+
+        // FA 搜索语法与多词查询不得被劫持为直达
+        assertNull(parseSearchDirectTarget("@keywords"))
+        assertNull(parseSearchDirectTarget("@title"))
+        assertNull(parseSearchDirectTarget("@keywords fox"))
+        assertNull(parseSearchDirectTarget("66212428 wolf"))
+        assertNull(parseSearchDirectTarget("@zyyphelze art"))
+        assertNull(parseSearchDirectTarget("0"))
+    }
 }

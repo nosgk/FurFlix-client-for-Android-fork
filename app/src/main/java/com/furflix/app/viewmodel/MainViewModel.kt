@@ -713,12 +713,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Session",
                         "Restored saved session for user=${_username.value}"
                     )
-                    if (_browseSubmissions.value.isEmpty()) {
-                        loadBrowse()
+                    // 会话恢复后按默认/当前选中页签补载（修复启动页设为"最新"时冷启动在 cookie 恢复前拉空的问题）
+                    when (_selectedTab.value) {
+                        TAB_LATEST -> if (_latestSubmissions.value.isEmpty()) loadLatest()
+                        TAB_BROWSE -> if (_browseSubmissions.value.isEmpty()) loadBrowse()
+                        else -> if (_browseSubmissions.value.isEmpty()) loadBrowse(allowCacheRestore = true)
                     }
                 } else {
                     com.furflix.app.data.log.AppLog.info("Session", "No active saved session; browsing as guest")
-                    if (_browseSubmissions.value.isEmpty()) {
+                    if (_selectedTab.value == TAB_BROWSE && _browseSubmissions.value.isEmpty()) {
                         loadBrowse()
                     }
                 }
@@ -1335,6 +1338,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 持久化搜索框草稿（托管在 VM 中，切 tab / 滚动收起 / 进详情返回不再清空搜索词）。 */
+    val searchBarDraft = com.furflix.app.ui.screens.SearchBarDraftState()
+
     /**
      * 服务端检索统计（#query-stats：逐词命中 + 结果区间 + 耗时）。
      * 随一次搜索原子更新；null = 尚无/已失效。取代旧的逐词全量搜索假计数。
@@ -1357,6 +1363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (query.isBlank() && !currentFilters.hasKeywords) return
         val safePage = initialPage.coerceAtLeast(1)
         _searchQuery.value = query
+        searchBarDraft.syncFromQuery(query)
         _hasSearched.value = true
         searchPage = safePage
         searchHasMore = true
@@ -1471,27 +1478,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 下载一件作品：仅入队 DownloadManager（进度/速度/状态由任务流承载）。
-     * 下载方式分流：original = 下载原件（d.furaffinity.net，无下载锚点回落展示
-     * 文件）；copy（默认）= 复制详情页正式载入的展示文件。
+     * 下载一件作品：直接传入完整 [Submission] 给 [DownloadManager]，确保非图片媒体取到原件、
+     * 自定义命名模板/媒体元数据/音乐封面嵌入/同名缩略图全链路可用。
      */
     fun downloadImage(sub: Submission) {
-        viewModelScope.launch {
-            val method = repository.downloadMethodFlow.first()
-            val url = if (method == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
-                sub.fileUrl.ifEmpty { sub.fullImageUrl }
-            } else {
-                sub.fullImageUrl
-            }
-            if (url.isEmpty()) return@launch
-            DownloadManager.enqueue(
-                context = getApplication(),
-                submissionId = sub.id,
-                url = url,
-                author = sub.author,
-                title = sub.title
-            )
-        }
+        DownloadManager.enqueue(
+            context = getApplication(),
+            sub = sub
+        )
     }
 
     fun logout() {
@@ -1547,11 +1541,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cacheDir.deleteRecursively()
                 cacheDir.mkdirs()
 
-                // Rebuild global Coil loader with fresh caches
+                // 直接复用 ImageLoaderFactory 重建后的单例，避免 .newBuilder().build() 产生不受缓存配额管控的分叉实例
                 val ctx = getApplication<Application>()
                 val newLoader = com.furflix.app.ui.components.ImageLoaderFactory.getInstance(ctx)
-                    .newBuilder()
-                    .build()
                 coil3.SingletonImageLoader.setUnsafe(newLoader)
 
                 withContext(Dispatchers.Main) {

@@ -959,12 +959,8 @@ fun HomeScreen(
                         val searchFilters by viewModel.searchFilters.collectAsState()
                         var draftFilters by remember(searchFilters) { mutableStateOf(searchFilters) }
                         val searchQuery = viewModel.searchQuery.collectAsState().value
-                        // 搜索框草稿外置：挂在本页组合层，头部滚动收起/切 tab/进详情
-                        // 返回时 SearchBar 虽被移出组合，草稿仍存活——不再"搜索后
-                        // 框被清空"（结果还在而输入没了）
-                        val searchBarDraft = remember {
-                            com.furflix.app.ui.screens.SearchBarDraftState()
-                        }
+                        // 搜索框草稿托管在 MainViewModel 中：切 tab / 顶栏收起 / 进详情返回 / 按返回键退出结果均不清空搜索词
+                        val searchBarDraft = viewModel.searchBarDraft
                         // 新搜索 / 筛选重搜回顶由 GalleryScrollMemory(resetEpoch = searchResetEpoch)
                         // 精确驱动；此处不再监听 searchQuery 盲目 scrollToItem(0)，彻底消除详情页返回重置。
                         
@@ -972,9 +968,7 @@ fun HomeScreen(
                             if (showFilters) {
                                 showFilters = false
                             } else {
-                                // 返回键 = 主动放弃本轮搜索：连草稿一起清（用户显式重置
-                                // 语义不变；被动丢草稿的场景已由外置 draft 修复）
-                                searchBarDraft.clear()
+                                // 返回键回到搜索引导页，但保留搜索框内容便于微调重搜（需要清空可点输入框右侧 ×）
                                 viewModel.resetSearch()
                             }
                         }
@@ -999,8 +993,8 @@ fun HomeScreen(
                                     onTypingWordChanged = { viewModel.fetchTagSuggestions(it) },
                                     draft = searchBarDraft,
                                     onSearch = { query ->
-                                        // 粘贴 FA 链接直达：作品/用户/搜索页，搜索链不进普通搜索
-                                        when (val link = com.furflix.app.data.remote.parseFaLink(query)) {
+                                        // 支持完整 FA 链接、纯数字作品 ID（如 66212428）、@作者ID（如 @zyyphelze）直达
+                                        when (val link = com.furflix.app.data.remote.parseSearchDirectTarget(query)) {
                                             is com.furflix.app.data.remote.FaLink.Submission -> {
                                                 focusManager.clearFocus()
                                                 onNavigateToPost(link.id)
@@ -1230,6 +1224,14 @@ fun HomeScreen(
                                             text = stringResource(R.string.search_furaffinity),
                                             style = MaterialTheme.typography.titleMedium,
                                             color = SubtleGray
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.search_direct_tip),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SubtleGray.copy(alpha = 0.78f),
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 32.dp)
                                         )
                                     }
                                 }

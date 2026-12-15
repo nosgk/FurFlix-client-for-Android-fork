@@ -44,6 +44,11 @@ class TagSearchViewModel(
     private val _searchQuery = MutableStateFlow(initialQuery)
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    /** 持久化搜索框草稿：进入标签搜索页即显示当前查询词，并在重搜/返回时保留。 */
+    val searchBarDraft = com.furflix.app.ui.screens.SearchBarDraftState().apply {
+        syncFromQuery(initialQuery)
+    }
+
     /** 服务端检索统计（#query-stats：逐词命中 + 结果区间 + 耗时）。 */
     private val _queryStats = MutableStateFlow<com.furflix.app.data.model.SearchQueryStats?>(null)
     val queryStats: StateFlow<com.furflix.app.data.model.SearchQueryStats?> = _queryStats.asStateFlow()
@@ -114,6 +119,7 @@ class TagSearchViewModel(
     ) {
         if (filters != null) _searchFilters.value = filters.normalized()
         if (newQuery != _searchQuery.value) _searchQuery.value = newQuery
+        searchBarDraft.syncFromQuery(newQuery)
         val safePage = initialPage.coerceAtLeast(1)
         _errorMessage.value = null
         _isLoading.value = true

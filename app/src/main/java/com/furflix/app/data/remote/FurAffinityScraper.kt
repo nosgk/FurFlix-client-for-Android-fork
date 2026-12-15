@@ -141,14 +141,20 @@ object FurAffinityScraper {
         FurSession.clearSession()
     }
 
+    /** 8 位日期路径（//a.furaffinity.net/YYYYMMDD/<user>.gif）实测可能 404，改走规范 slug 直链；9 位以上 Unix 时间戳保留。 */
+    private val DATED_AVATAR_PATH_REGEX =
+        Regex("""^https?://a\.furaffinity\.net/\d{8}/[^/?#]+$""", RegexOption.IGNORE_CASE)
+
+    /** 带数字前缀的头像地址（//a.furaffinity.net/<digits>/<name>.gif）→ 无前缀规范回落地址。 */
+    private val NUMBERED_AVATAR_PATH_REGEX =
+        Regex("""^(https?://a\.furaffinity\.net)/\d+/([^/?#]+)$""", RegexOption.IGNORE_CASE)
+
     /**
      * 归一化 FA 头像 URL：
      *  - 补全 `https:` / `$FA_BASE`；
+     *  - 8 位日期占位路径改走规范 slug 直链 `a.furaffinity.net/{slug}.gif`（2026-12 实测部分日期路径返回 404，
+     *    而无前缀 slug 直链 HTTP 200）；9 位以上 Unix 时间戳路径保留；
      *  - 缺失或非本站地址按规范 slug（小写、去下划线）回落 `a.furaffinity.net/{slug}.gif`。
-     *
-     * 不要按"日期路径 = 无自定义头像"判空：2026-12 实测 `//a.furaffinity.net/YYYYMMDD/<user>.gif`
-     * 对没有自定义头像的用户返回站点默认头像（HTTP 200），把这类 URL 当空串会让头像整块消失，
-     * 而 `a.furaffinity.net/{slug}.gif` 对任意用户都能解析到其当前头像/默认头像。
      */
     fun resolveAvatarUrl(rawSrc: String?, fallbackUsername: String): String {
         val trimmed = rawSrc?.trim().orEmpty()
@@ -157,11 +163,22 @@ object FurAffinityScraper {
             trimmed.startsWith("/") -> "$FA_BASE$trimmed"
             else -> trimmed
         }
+        val slug = FurSession.canonicalFaSlug(fallbackUsername)
         if (normalized.startsWith("http://", true) || normalized.startsWith("https://", true)) {
+            if (DATED_AVATAR_PATH_REGEX.matches(normalized) && slug.isNotEmpty()) {
+                return "https://a.furaffinity.net/$slug.gif"
+            }
             return normalized
         }
-        val slug = FurSession.canonicalFaSlug(fallbackUsername)
         return if (slug.isNotEmpty()) "https://a.furaffinity.net/$slug.gif" else ""
+    }
+
+    /** 带时间戳/日期段的头像加载失败时，推导无前缀的 `a.furaffinity.net/{file}` 回落地址。 */
+    fun avatarFallbackUrl(url: String): String? {
+        val clean = url.substringBefore('#').substringBefore('?').trim()
+        val m = NUMBERED_AVATAR_PATH_REGEX.find(clean) ?: return null
+        val fallback = "${m.groupValues[1]}/${m.groupValues[2]}"
+        return fallback.takeIf { !it.equals(clean, ignoreCase = true) }
     }
 
     private suspend fun fetchDocument(url: String, forceNsfw: Boolean? = null): org.jsoup.nodes.Document =
@@ -1328,7 +1345,19 @@ object FurAffinityScraper {
         var views = 0
         var favorites = 0
         var comments = 0
-        var date = doc.selectFirst("span.popup_date")?.attr("title")?.trim() ?: ""
+        val dateEl = doc.selectFirst("span.popup_date")
+        val uploadTimestamp = dateEl?.attr("data-time")?.trim()?.toLongOrNull() ?: 0L
+        val titleDate = dateEl?.attr("title")?.trim().orEmpty()
+        val textDate = dateEl?.text()?.trim().orEmpty()
+        fun looksRelativeDate(s: String): Boolean =
+            s.contains("ago", ignoreCase = true) || s.equals("just now", ignoreCase = true)
+        var date = when {
+            textDate.isNotEmpty() && !looksRelativeDate(textDate) -> textDate
+            titleDate.isNotEmpty() && !looksRelativeDate(titleDate) -> titleDate
+            uploadTimestamp > 0L -> java.text.SimpleDateFormat("MMM d, yyyy HH:mm", java.util.Locale.US)
+                .format(java.util.Date(uploadTimestamp * 1000L))
+            else -> titleDate.ifEmpty { textDate }
+        }
 
         if (sidebar != null) {
             for (section in sidebar.select("section, div.stats-row, .mobile-section, .info-container div")) {
@@ -1358,16 +1387,23 @@ object FurAffinityScraper {
             .map { it.text().trim() }
             .filter { it.isNotEmpty() && it.length < 50 }
 
-        var fileUrl = ""
         // 新版式 Download 是 .submission-options 里文本链接直指 d.furaffinity.net;
-        // 优先主图 data-fullview-src(与 fullImageUrl 同源),再旧路径选择器,再文本匹配
+        // 音乐页还自带 audio#c-musicPlayer_inner[src]，Flash 页自带 ruffle-object/object#flash_embed[data]
         val dlLink = doc.selectFirst("a[href*=\"/download/\"], a.download, a.button[href*=\"d.furaffinity.net\"]")
             ?: doc.select("a").firstOrNull {
                 it.text().trim().equals("Download", ignoreCase = true) &&
                     it.attr("href").contains("d.furaffinity.net")
             }
-        fileUrl = when {
+        val audioPlayerSrc = doc.selectFirst("audio#c-musicPlayer_inner[src], audio[src], audio source[src]")
+            ?.attr("src")?.trim().orEmpty()
+        val flashEmbed = doc.selectFirst(
+            "ruffle-object#flash_embed, object#flash_embed, object[type=\"application/x-shockwave-flash\"], ruffle-object[type=\"application/x-shockwave-flash\"]"
+        )
+        val flashDataSrc = flashEmbed?.attr("data")?.trim().orEmpty()
+        var fileUrl = when {
             dlLink != null -> absoluteFaUrl(dlLink.attr("href"))
+            audioPlayerSrc.isNotEmpty() -> absoluteFaUrl(audioPlayerSrc)
+            flashDataSrc.isNotEmpty() -> absoluteFaUrl(flashDataSrc)
             fullImageUrl.isNotEmpty() -> fullImageUrl
             else -> ""
         }
@@ -1391,15 +1427,14 @@ object FurAffinityScraper {
         var fileSize = ""
         var fileType = ""
 
-        // Flash 作品：object#flash_embed 携带原始画布尺寸（FA 页面用 Ruffle 模拟播放）
-        val flashEmbed = doc.selectFirst(
-            "object#flash_embed, object[type=\"application/x-shockwave-flash\"]"
-        )
+        // Flash 作品：ruffle-object/object#flash_embed 携带原始画布尺寸（FA 页面用 Ruffle 模拟播放）
         var flashWidth = 0
         var flashHeight = 0
         if (flashEmbed != null) {
-            flashWidth = flashEmbed.attr("data-width").toIntOrNull() ?: 0
-            flashHeight = flashEmbed.attr("data-height").toIntOrNull() ?: 0
+            flashWidth = flashEmbed.attr("data-width").toIntOrNull()
+                ?: flashEmbed.attr("width").toIntOrNull() ?: 0
+            flashHeight = flashEmbed.attr("data-height").toIntOrNull()
+                ?: flashEmbed.attr("height").toIntOrNull() ?: 0
         }
 
         val statsLabels = doc.select("div.submission-content-stats span.highlight span")
@@ -1428,15 +1463,21 @@ object FurAffinityScraper {
         // 作品所属画廊文件夹（sidebar-lower 的 Folders 区块）
         val folders = parseSubmissionFolders(doc)
 
-        // 封面：音频/文档/Flash 类作品的 fullImageUrl 会落成**原件直链**（mp3/pdf/swf），
-        // 当封面渲染必然失败；而这类作品的详情页往往不给封面（og:image 会回落成站点
-        // logo 横幅，实测 /view/66696429/）。故按"作品号 + 原件直链里的上传时间戳"
-        // 推导缩略图地址——见 [faDerivedThumbnailUrl]。
-        val derivedCover = fullImageUrl.ifEmpty { authorAvatar }
-        val coverUrl = if (IMAGE_URL_REGEX.containsMatchIn(derivedCover)) {
-            derivedCover
-        } else {
-            faDerivedThumbnailUrl(submissionId, fileUrl) ?: derivedCover
+        // 封面：音频/文档/Flash 类作品的 img#submissionImg 往往给出高分辨率封面；若无 img#submissionImg
+        // （如 Flash 页），则优先取非站点 logo 的 og:image，再按原件时间戳推导缩略图。
+        val ogImage = doc.selectFirst("meta[property=\"og:image\"]")?.attr("content")?.trim().orEmpty()
+            .let { raw ->
+                val abs = if (raw.isNotEmpty()) absoluteFaUrl(raw) else ""
+                val isSitePlaceholder = abs.contains("/themes/", ignoreCase = true) ||
+                    abs.contains("/media/banners/", ignoreCase = true) ||
+                    abs.contains("logo", ignoreCase = true)
+                if (abs.isNotEmpty() && !isSitePlaceholder && IMAGE_URL_REGEX.containsMatchIn(abs)) abs else ""
+            }
+        val derivedCover = fullImageUrl.ifEmpty { ogImage }.ifEmpty { authorAvatar }
+        val coverUrl = when {
+            IMAGE_URL_REGEX.containsMatchIn(derivedCover) -> derivedCover
+            ogImage.isNotEmpty() -> ogImage
+            else -> faDerivedThumbnailUrl(submissionId, fileUrl) ?: derivedCover
         }
 
         // ── minigallery：本作品在作者列表中的位置辅助（2026-12-02 实测结构）──
@@ -1482,6 +1523,7 @@ object FurAffinityScraper {
             favorites = favorites,
             comments = commentList.size,
             date = date,
+            uploadTimestamp = uploadTimestamp,
             tags = tags,
             fileUrl = fileUrl,
             fileName = fileName,
@@ -1613,22 +1655,41 @@ object FurAffinityScraper {
         // iOS approach: watching = URL path starts with /unwatch/
         val isWatching = watchUrlAttr.startsWith("/unwatch/")
 
-        // 头像只认页面所有者容器：登录态页头菜单里的 loggedin_user_avatar 同样带 `avatar` 类，
-        // 且文档顺序比 userpage-nav-avatar 更靠前；旧选择器里的 img.avatar 会被它劫持，
-        // 结果所有用户页都显示登录者自己的头像（其 8 位日期路径还会被判空 → 头像整块消失）。
-        val avatarEl = doc.selectFirst(
-            "userpage-nav-avatar img, userpage-nav-header img, " +
+        // 头像只认页面所有者容器，并优先筛选 a.furaffinity.net（排除 avatar-decor 叠层与勋章图）：
+        // 登录态页头菜单里的 loggedin_user_avatar 同样带 `avatar` 类且文档顺序更靠前，绝不能命中。
+        val pageOwnerHref = doc.selectFirst("userpage-nav-avatar a[href*=\"/user/\"], userpage-nav-header a[href*=\"/user/\"]")
+            ?.attr("href").orEmpty()
+        val pageOwnerFromDom = if (pageOwnerHref.contains("/user/")) {
+            pageOwnerHref.substringAfter("/user/").substringBefore("/").trim()
+        } else ""
+        val ownerCandidates = listOf(cleanUsername, pageOwnerFromDom)
+            .flatMap { listOf(it, FurSession.canonicalFaSlug(it)) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(java.util.Locale.ROOT) }
+        fun extractImgSrc(el: org.jsoup.nodes.Element): String =
+            el.attr("src").trim().ifEmpty { el.attr("data-src").trim() }
+        val avatarCandidates = doc.select(
+            "userpage-nav-avatar img, userpage-nav-header a[href*=\"/user/\"] img, " +
                 "#userpage-header img, .userpage-avatars img, img.user-nav-avatar"
-        )
-        val rawAvatar = avatarEl?.attr("src")?.trim()?.ifEmpty { avatarEl.attr("data-src").trim() }.orEmpty()
-        // 双保险：文件名必须属于页面所有者（含规范 slug），否则视为未取到走 slug 回调
-        val ownerSlug = FurSession.canonicalFaSlug(cleanUsername)
+        ).filter { el ->
+            val src = extractImgSrc(el)
+            src.isNotEmpty() &&
+                !el.hasClass("loggedin_user_avatar") &&
+                !src.contains("/avatar-decor/", ignoreCase = true) &&
+                !src.contains("/badges/", ignoreCase = true) &&
+                !src.contains("/themes/", ignoreCase = true)
+        }
+        val avatarEl = avatarCandidates.firstOrNull { el ->
+            extractImgSrc(el).contains("a.furaffinity.net", ignoreCase = true)
+        } ?: avatarCandidates.firstOrNull()
+        val rawAvatar = avatarEl?.let { extractImgSrc(it) }.orEmpty()
+        // 双保险：文件名必须属于页面所有者（含规范 slug 与 DOM 权威所有者名），否则走 slug 回落
         val avatarBelongsToOwner = rawAvatar.isEmpty() ||
-            rawAvatar.contains("/$cleanUsername.", ignoreCase = true) ||
-            (ownerSlug.isNotEmpty() && rawAvatar.contains("/$ownerSlug.", ignoreCase = true))
+            ownerCandidates.any { candidate -> rawAvatar.contains("/$candidate.", ignoreCase = true) }
+        val fallbackOwner = pageOwnerFromDom.ifEmpty { cleanUsername }
         val avatarUrl = resolveAvatarUrl(
             rawSrc = if (avatarBelongsToOwner) rawAvatar else "",
-            fallbackUsername = cleanUsername
+            fallbackUsername = fallbackOwner
         )
 
         fun normalizeBannerSrc(raw: String): String {

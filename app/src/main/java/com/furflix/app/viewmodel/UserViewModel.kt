@@ -16,8 +16,12 @@ import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.UserProfile
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.remote.CloudflareBlockedException
+import com.furflix.app.data.remote.FavoritesSearchEngine
+import com.furflix.app.data.remote.FavoritesSearchState
 import com.furflix.app.data.remote.GuestBlockedException
 import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.ui.components.SubmissionFilterState
+import com.furflix.app.ui.components.SubmissionTypeGroup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -116,6 +120,12 @@ class UserViewModel(
 
     private var _lastNsfwEnabled: Boolean? = null
 
+    /** 该用户收藏夹的全页遍历搜索引擎与筛选状态。 */
+    private val favoritesSearchEngine = FavoritesSearchEngine(viewModelScope)
+    val favoritesSearchState: StateFlow<FavoritesSearchState> = favoritesSearchEngine.state
+    private val _favoritesFilter = MutableStateFlow(SubmissionFilterState())
+    val favoritesFilter: StateFlow<SubmissionFilterState> = _favoritesFilter.asStateFlow()
+
     /** 画廊（主画廊 / Scraps / 文件夹 / 收藏）共享的分页与后台缩略图预加载控制器。 */
     private val galleryPager by lazy {
         GalleryPaginationController(
@@ -123,6 +133,12 @@ class UserViewModel(
             scope = viewModelScope,
             onPageApplied = { payload ->
                 _submissions.value = payload.submissions
+                if (_currentTab.value == TAB_FAVORITES && payload.page == 1 && payload.submissions.isNotEmpty()) {
+                    val key = galleryPager.state.value.contextKey
+                    if (key.isNotEmpty()) {
+                        favoritesSearchEngine.seedFirstPage(key, payload)
+                    }
+                }
                 if (payload.submissions.isEmpty()) {
                     _errorMessage.value = when {
                         _currentTab.value == TAB_FAVORITES ->
@@ -183,6 +199,26 @@ class UserViewModel(
     fun clearGalleryPreloadError() = galleryPager.clearPreloadError()
     fun retryGalleryFailure() = galleryPager.retryLastFailure()
 
+    fun updateFavoritesFilter(filter: SubmissionFilterState, immediate: Boolean = false) {
+        _favoritesFilter.value = filter
+        viewModelScope.launch {
+            val nsfw = currentNsfw()
+            val ctxKey = GalleryPaginationController.userFavoritesContextKey(username, nsfw)
+            favoritesSearchEngine.updateFilter(
+                contextKey = ctxKey,
+                filter = filter,
+                debounceMs = if (immediate) 0L else 450L
+            ) { page, cursorUrl ->
+                repository.getUserFavoritesWithPagination(username, page, cursorUrl)
+            }
+        }
+    }
+
+    fun submitFavoritesSearch() = updateFavoritesFilter(_favoritesFilter.value, immediate = true)
+    fun stopFavoritesSearch() = favoritesSearchEngine.stopScan()
+    fun continueFavoritesSearch() = favoritesSearchEngine.continueScan()
+    fun retryFavoritesSearch() = favoritesSearchEngine.retryScan()
+
     init {
         loadProfile()
         // 首屏按构造时指定的 tab 加载，不再等 NSFW 首帧后无条件 loadGallery：
@@ -204,6 +240,8 @@ class UserViewModel(
                             loadGallery(force = true)
                         }
                     } else if (_currentTab.value == TAB_FAVORITES) {
+                        favoritesSearchEngine.invalidate()
+                        _favoritesFilter.value = SubmissionFilterState()
                         loadFavorites(force = true)
                     }
                 }
@@ -589,7 +627,15 @@ class UserViewModel(
         }
         when (_currentTab.value) {
             TAB_GALLERY -> { _submissions.value = emptyList(); loadGallery(force = true) }
-            TAB_FAVORITES -> { _submissions.value = emptyList(); loadFavorites(force = true) }
+            TAB_FAVORITES -> {
+                favoritesSearchEngine.invalidate()
+                _submissions.value = emptyList()
+                loadFavorites(force = true)
+                val activeFilter = _favoritesFilter.value
+                if (activeFilter.query.isNotBlank() || activeFilter.type != SubmissionTypeGroup.ALL) {
+                    updateFavoritesFilter(activeFilter, immediate = true)
+                }
+            }
             TAB_WATCHING -> { _watchingList.value = emptyList(); loadWatching(force = true) }
             TAB_WATCHERS -> { _watchersList.value = emptyList(); loadWatchers(force = true) }
             TAB_JOURNALS -> { _journals.value = emptyList(); loadJournals(force = true) }

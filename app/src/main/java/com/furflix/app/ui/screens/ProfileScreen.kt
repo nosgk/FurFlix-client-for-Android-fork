@@ -129,6 +129,8 @@ fun ProfileScreen(
     val followingHasMore by viewModel.followingHasMore.collectAsState()
     val followersHasMore by viewModel.followersHasMore.collectAsState()
     val favoritesPagination by viewModel.favoritesPagination.collectAsState()
+    val favoritesFilter by viewModel.favoritesFilter.collectAsState()
+    val favoritesSearchState by viewModel.favoritesSearchState.collectAsState()
 
     // 关注卡片的横幅走共享仓库：“我的-关注列表”与用户页关注/粉丝 tab 同源同缓存
     val context = LocalContext.current
@@ -262,7 +264,16 @@ fun ProfileScreen(
                     )
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = {
-                        val ids = if (favSelectionActive) favoritesList.map { it.id } else historyEntries.map { it.id }
+                        val ids = if (favSelectionActive) {
+                            val activeFavs = if (favoritesSearchState.active) {
+                                favoritesSearchState.matches
+                            } else {
+                                applySubmissionFilter(favoritesList, favoritesFilter)
+                            }
+                            activeFavs.map { it.id }
+                        } else {
+                            historyEntries.map { it.id }
+                        }
                         SelectionStore.selectAll(selectAllSource, ids)
                     }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.DoneAll, contentDescription = stringResource(R.string.action_select_all), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -320,6 +331,13 @@ fun ProfileScreen(
             when (page) {
                 0 -> FavoritesContent(
                     submissions = favoritesList,
+                    favFilter = favoritesFilter,
+                    favSearchState = favoritesSearchState,
+                    onFavFilterChange = { viewModel.updateFavoritesFilter(it) },
+                    onFavSearchSubmit = { viewModel.submitFavoritesSearch() },
+                    onStopFavSearch = { viewModel.stopFavoritesSearch() },
+                    onContinueFavSearch = { viewModel.continueFavoritesSearch() },
+                    onRetryFavSearch = { viewModel.retryFavoritesSearch() },
                     isLoading = isLoading,
                     isLoadingMore = isLoadingMore,
                     errorMessage = errorMessage,
@@ -430,6 +448,13 @@ fun ProfileScreen(
 @Composable
 private fun FavoritesContent(
     submissions: List<com.furflix.app.data.model.Submission>,
+    favFilter: SubmissionFilterState,
+    favSearchState: com.furflix.app.data.remote.FavoritesSearchState,
+    onFavFilterChange: (SubmissionFilterState) -> Unit,
+    onFavSearchSubmit: () -> Unit,
+    onStopFavSearch: () -> Unit,
+    onContinueFavSearch: () -> Unit,
+    onRetryFavSearch: () -> Unit,
     isLoading: Boolean,
     isLoadingMore: Boolean,
     errorMessage: String?,
@@ -463,21 +488,23 @@ private fun FavoritesContent(
     onWarmVisibleStats: suspend (List<String>) -> Unit = {}
 ) {
     var favSubTab by remember { mutableIntStateOf(0) }
-    LaunchedEffect(favSubTab) {
-        onMyFavoritesSubTabChanged(favSubTab == 0)
+    LaunchedEffect(favSubTab, favSearchState.active) {
+        onMyFavoritesSubTabChanged(favSubTab == 0 && !favSearchState.active)
         if (favSubTab != 0) onCancelPreload()
     }
-    // 检索筛选只作用于"我的收藏"子栏目；筛选/排序均在已加载列表上做（FA 收藏夹
-    // 后端不接受筛选参数，站点侧也没有收藏夹搜索）
-    var favFilter by remember { mutableStateOf(SubmissionFilterState()) }
-    val favVisible = remember(submissions, favFilter) {
-        applySubmissionFilter(submissions, favFilter)
+    // 全页遍历搜索激活时直接展示跨页命中列表；未激活时仅对本页做排序/展示
+    val favVisible = remember(submissions, favFilter, favSearchState) {
+        if (favSearchState.active) {
+            favSearchState.matches
+        } else {
+            applySubmissionFilter(submissions, favFilter)
+        }
     }
     Column(modifier = Modifier.fillMaxSize()) {
         // 子栏目行 + 筛选栏属于"收藏页顶栏"：与共享顶栏/底栏同一套滚动显隐，
         // 下滑沉浸浏览时一起收起（切换冷却锁见 BarsVisibility）。
         AnimatedVisibility(
-            visible = barsVisible,
+            visible = barsVisible || favSearchState.active,
             enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it },
             exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it }
         ) {
@@ -491,11 +518,17 @@ private fun FavoritesContent(
                     onTabSelected = { favSubTab = it },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
-                if (favSubTab == 0 && submissions.isNotEmpty()) {
+                if (favSubTab == 0 && (submissions.isNotEmpty() || favSearchState.active)) {
                     SubmissionFilterBar(
                         state = favFilter,
-                        onStateChange = { favFilter = it },
-                        resultCount = favVisible.size
+                        onStateChange = onFavFilterChange,
+                        resultCount = favVisible.size,
+                        placeholderText = stringResource(R.string.fav_search_hint),
+                        traversalState = favSearchState,
+                        onSearchSubmit = onFavSearchSubmit,
+                        onStopScan = onStopFavSearch,
+                        onContinueScan = onContinueFavSearch,
+                        onRetryScan = onRetryFavSearch
                     )
                 }
             }
@@ -509,15 +542,18 @@ private fun FavoritesContent(
                     onRegisterScrollSource = onRegisterScrollSource,
                     scrollToTopTrigger = scrollToTopTrigger
                 )
-                else -> if (submissions.isNotEmpty() && favVisible.isEmpty() && !isLoadingMore) {
+                else -> if ((submissions.isNotEmpty() || favSearchState.active) &&
+                    favVisible.isEmpty() && !isLoadingMore && !favSearchState.isScanning
+                ) {
                     EmptyState(
                         message = stringResource(R.string.list_filter_empty),
                         icon = Icons.Default.Search
                     )
                 } else MyFavoritesContent(
-                    submissions = submissions,
+                    submissions = if (favSearchState.active) favVisible else submissions,
                     displaySubmissions = favVisible,
-                    isLoading = isLoading,
+                    showPageFooter = !favSearchState.active,
+                    isLoading = isLoading || (favSearchState.isScanning && favVisible.isEmpty()),
                     isLoadingMore = isLoadingMore,
                     errorMessage = errorMessage,
                     viewMode = viewMode,
@@ -546,6 +582,7 @@ private fun FavoritesContent(
 private fun MyFavoritesContent(
     submissions: List<com.furflix.app.data.model.Submission>,
     displaySubmissions: List<com.furflix.app.data.model.Submission> = submissions,
+    showPageFooter: Boolean = true,
     isLoading: Boolean,
     isLoadingMore: Boolean,
     errorMessage: String?,
@@ -672,16 +709,18 @@ private fun MyFavoritesContent(
                                     onAuthorClick = { onNavigateToUser(it) }
                                 )
                             }
-                            item(
-                                span = StaggeredGridItemSpan.FullLine,
-                                key = "page_footer",
-                                contentType = "footer"
-                            ) {
-                                GalleryPageFooter(
-                                    state = paginationState,
-                                    onPrevPage = onPrevPage,
-                                    onNextPage = onNextPage
-                                )
+                            if (showPageFooter) {
+                                item(
+                                    span = StaggeredGridItemSpan.FullLine,
+                                    key = "page_footer",
+                                    contentType = "footer"
+                                ) {
+                                    GalleryPageFooter(
+                                        state = paginationState,
+                                        onPrevPage = onPrevPage,
+                                        onNextPage = onNextPage
+                                    )
+                                }
                             }
                         }
                         }
@@ -751,16 +790,18 @@ private fun MyFavoritesContent(
                                 onAuthorClick = { onNavigateToUser(it) }
                             )
                         }
-                        item(
-                            span = { GridItemSpan(maxLineSpan) },
-                            key = "page_footer",
-                            contentType = "footer"
-                        ) {
-                            GalleryPageFooter(
-                                state = paginationState,
-                                onPrevPage = onPrevPage,
-                                onNextPage = onNextPage
-                            )
+                        if (showPageFooter) {
+                            item(
+                                span = { GridItemSpan(maxLineSpan) },
+                                key = "page_footer",
+                                contentType = "footer"
+                            ) {
+                                GalleryPageFooter(
+                                    state = paginationState,
+                                    onPrevPage = onPrevPage,
+                                    onNextPage = onNextPage
+                                )
+                            }
                         }
                     }
                     }
@@ -827,12 +868,14 @@ private fun MyFavoritesContent(
                                 onAuthorClick = { onNavigateToUser(it) }
                             )
                         }
-                        item(key = "page_footer", contentType = "footer") {
-                            GalleryPageFooter(
-                                state = paginationState,
-                                onPrevPage = onPrevPage,
-                                onNextPage = onNextPage
-                            )
+                        if (showPageFooter) {
+                            item(key = "page_footer", contentType = "footer") {
+                                GalleryPageFooter(
+                                    state = paginationState,
+                                    onPrevPage = onPrevPage,
+                                    onNextPage = onNextPage
+                                )
+                            }
                         }
                     }
                     }

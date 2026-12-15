@@ -55,6 +55,7 @@ import com.furflix.app.ui.theme.Pink
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
@@ -77,9 +78,7 @@ fun SplashScreen(
     var bannerUrl by remember { mutableStateOf<String?>(null) }
     var bannerFetchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    // 横幅展示策略（设置→外观）：联网刷新开关 + 横屏上/下 + 竖屏左/右
-    val bannerRefresh by (repository?.splashBannerRefreshFlow
-        ?: kotlinx.coroutines.flow.flowOf(true)).collectAsState(initial = true)
+    // 横幅展示策略（设置→外观）：横屏上/下 + 竖屏左/右（联网刷新开关在 LaunchedEffect 内实时读取 first()，避免初值竞态）
     val bannerLandscapeTop by (repository?.splashBannerLandscapeTopFlow
         ?: kotlinx.coroutines.flow.flowOf(true)).collectAsState(initial = true)
     val bannerPortraitRight by (repository?.splashBannerPortraitRightFlow
@@ -105,9 +104,11 @@ fun SplashScreen(
     LaunchedEffect(Unit) {
         if (repository != null) {
             bannerFetchJob = launch {
+                // 直接挂起读 DataStore 真实值，避免 collectAsState(initial = true) 首帧覆盖关闭态
+                val allowRefresh = repository.splashBannerRefreshFlow.first()
                 // 当日缓存未命中时：开=联网刷新；关=只用本地缓存（可为隔日旧图，零流量）
                 val url = repository.loadSiteBanner()
-                    ?: if (bannerRefresh) repository.refreshSiteBanner()
+                    ?: if (allowRefresh) repository.refreshSiteBanner()
                     else repository.loadSiteBannerCached()
                 if (!url.isNullOrEmpty()) bannerUrl = url
             }

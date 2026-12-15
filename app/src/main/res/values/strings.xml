@@ -259,7 +259,7 @@
     <string name="settings_download_dialog_title">Download Folder</string>
     <string name="settings_download_base_dir">Base Directory</string>
     <string name="settings_download_pictures">Pictures</string>
-    <string name="settings_download_downloads">Downloads</string>
+    <string name="settings_download_downloads">Download</string>
     <string name="settings_download_dcim">DCIM</string>
     <string name="settings_download_subfolder">Subfolder Name</string>
     <string name="settings_download_path_preview">Save to: %s</string>
@@ -457,7 +457,7 @@
     <string name="profile_followers_list">Followers</string>
     <string name="nav_tab_downloads">Downloads</string>
 
-    <string name="search_hint">Search or # for tags...</string>
+    <string name="search_hint">Search, #tag, ID, or @artist…</string>
     <string name="search_recent">Recent Searches</string>
     <string name="search_clear_recent">Clear</string>
     <string name="search_furaffinity">Search FurAffinity</string>
@@ -816,5 +816,65 @@
     <string name="gallery_preload_skipped_thumbs">Preloaded (skipped %1$d timed-out/failed thumbs)</string>
     <!-- %1$d = skipped pages count -->
     <string name="gallery_preload_skipped_pages">Preloaded (skipped %1$d failed/timed-out pages)</string>
+
+    <!-- Full-traversal favorites search -->
+    <string name="fav_search_hint">Search all favorites (title, artist, ID)…</string>
+    <!-- %1$d = scanned pages, %2$d = scanned items, %3$d = matched items -->
+    <string name="fav_search_scanning">Scanning page %1$d (%2$d items) · %3$d matched</string>
+    <!-- %1$d = scanned pages, %2$d = scanned items, %3$d = matched items -->
+    <string name="fav_search_paused">Scanned %1$d pages (%2$d items) · %3$d matched</string>
+    <!-- %1$d = total pages, %2$d = total items, %3$d = matched items -->
+    <string name="fav_search_complete">Searched all %1$d pages (%2$d items) · %3$d matched</string>
+    <!-- %1$d = scanned pages, %2$d = matched items -->
+    <string name="fav_search_interrupted">Stopped at page %1$d · %2$d matched</string>
+    <string name="fav_search_stop">Stop</string>
+    <string name="fav_search_continue">Scan more</string>
+
+    <!-- Search direct jump & clear -->
+    <string name="cd_clear_search">Clear search</string>
+    <!-- %s = numeric submission ID -->
+    <string name="search_direct_jump_post">Jump to submission #%s</string>
+    <!-- %s = artist username -->
+    <string name="search_direct_jump_user">Jump to artist @%s</string>
+    <string name="search_direct_jump_link">Open FurAffinity link</string>
+    <string name="search_direct_tip">Tip: Enter a numeric ID (e.g. 66212428) or @username to jump directly</string>
+
+    <!-- Downloads & filename template & metadata -->
+    <string name="toast_no_app_to_open">No installed app can open this file type</string>
+    <string name="settings_section_experience">Experience</string>
+    <string name="settings_section_downloads">Downloads &amp; Media</string>
+    <string name="settings_section_system">System &amp; Diagnostics</string>
+    <string name="settings_download_template">Filename Template</string>
+    <string name="settings_download_template_dialog_title">Download Filename Template</string>
+    <string name="settings_download_template_subtitle">Tap tokens below to insert. Use / for subfolders; file extension is added automatically.</string>
+    <string name="settings_download_template_input_label">Template</string>
+    <string name="settings_download_template_preview">Path Preview</string>
+    <string name="settings_download_template_tokens_title">Tap to Insert Token</string>
+    <string name="settings_download_template_presets_title">Quick Presets</string>
+    <string name="settings_download_template_reset">Reset</string>
+    <string name="token_hint_title">Submission title</string>
+    <string name="token_hint_id">Submission ID</string>
+    <string name="token_hint_author">Artist display name</string>
+    <string name="token_hint_username">Artist username</string>
+    <string name="token_hint_date">Upload date (YYYY-MM-DD)</string>
+    <string name="token_hint_rating">Content rating</string>
+    <string name="token_hint_category">Artwork category</string>
+    <string name="token_hint_type">Media type</string>
+    <string name="token_hint_slash">Subfolder separator</string>
+    <string name="template_preset_default">Default</string>
+    <string name="template_preset_author">By Artist</string>
+    <string name="template_preset_author_date">Artist + Date</string>
+    <string name="template_preset_type_author">Type + Artist</string>
+    <string name="settings_download_write_metadata">Write Media Metadata</string>
+    <string name="settings_download_write_metadata_desc">Embed artist (name@id), upload date, and description. Music cover art &amp; sidecar thumbnails are saved automatically.</string>
+    <!-- %s = configured subfolder name -->
+    <string name="settings_download_non_image_note">Non-image media (music, stories, Flash) and their same-name thumbnails are saved under Download/%s.</string>
+
+    <!-- Appearance sections -->
+    <string name="settings_appearance_section_theme">Theme &amp; Typography</string>
+    <string name="settings_appearance_section_browsing">Gallery &amp; Browsing</string>
+    <string name="settings_appearance_section_image">Image Quality &amp; Decoding</string>
+    <string name="settings_appearance_section_detail">Detail Page Layout</string>
+    <string name="settings_appearance_section_banners">Splash &amp; Watchlist Banners</string>
 
 </resources>

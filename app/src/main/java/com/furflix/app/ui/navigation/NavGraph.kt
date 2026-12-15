@@ -257,7 +257,13 @@ fun FurFlixNavGraph(
                     )
                 )
                 sharedUserViewModel = userViewModel
-                submissions = userViewModel.submissions.collectAsState().value
+                val userTab = userViewModel.currentTab.collectAsState().value
+                val userFavSearch = userViewModel.favoritesSearchState.collectAsState().value
+                submissions = if (userTab == com.furflix.app.viewmodel.UserViewModel.TAB_FAVORITES && userFavSearch.active) {
+                    userFavSearch.matches
+                } else {
+                    userViewModel.submissions.collectAsState().value
+                }
                 onLoadMore = {}
             } else if (source.startsWith("author_")) {
                 // 从详情页「作者画廊」条带点入：source 后段是队列键（gallery~user 等），
@@ -271,7 +277,12 @@ fun FurFlixNavGraph(
                     mainViewModel.locateAuthorGalleryByKey(feedKey, postId)
                 }
             } else if (source == "favorites") {
-                submissions = watchlistViewModel.favoritesList.collectAsState().value
+                val favSearch = watchlistViewModel.favoritesSearchState.collectAsState().value
+                submissions = if (favSearch.active) {
+                    favSearch.matches
+                } else {
+                    watchlistViewModel.favoritesList.collectAsState().value
+                }
                 onLoadMore = {}
             } else if (source.startsWith("tag_")) {
                 val tag = source.removePrefix("tag_")
@@ -376,7 +387,8 @@ fun FurFlixNavGraph(
 
         composable(Routes.STORAGE_SETTINGS) {
             StorageScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                viewModel = mainViewModel
             )
         }
 

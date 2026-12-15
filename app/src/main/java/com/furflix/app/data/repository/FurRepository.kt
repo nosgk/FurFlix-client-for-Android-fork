@@ -252,6 +252,8 @@ class FurRepository(private val context: Context) {
         private val NSFW_ENABLED_KEY = booleanPreferencesKey("nsfw_enabled")
     private val DOWNLOAD_FOLDER_KEY = stringPreferencesKey("download_folder")
     private val DOWNLOAD_METHOD_KEY = stringPreferencesKey("download_method")
+    private val DOWNLOAD_FILENAME_TEMPLATE_KEY = stringPreferencesKey("download_filename_template")
+    private val DOWNLOAD_WRITE_METADATA_KEY = booleanPreferencesKey("download_write_metadata")
     private val DETAIL_IMAGE_QUALITY_KEY = intPreferencesKey("detail_image_quality")
     private val IMAGE_INTERPOLATION_KEY = intPreferencesKey("image_interpolation")
     private val IMAGE_FIDELITY_KEY = booleanPreferencesKey("image_fidelity")
@@ -271,6 +273,20 @@ class FurRepository(private val context: Context) {
     private val SPLASH_BANNER_REFRESH_KEY = booleanPreferencesKey("splash_banner_refresh")
     private val SPLASH_BANNER_LANDSCAPE_TOP_KEY = booleanPreferencesKey("splash_banner_landscape_top")
     private val SPLASH_BANNER_PORTRAIT_RIGHT_KEY = booleanPreferencesKey("splash_banner_portrait_right")
+
+        /**
+         * 规范化下载目录偏好：Android MediaStore 公共下载目录标准名为 `Download`（单数），
+         * 旧版设置曾写入 `Downloads/...`（复数）会在 Android 10+ 触发 Scoped Storage 异常。
+         */
+        fun normalizeDownloadFolder(raw: String): String {
+            val trimmed = raw.trim().replace('\\', '/').trim('/')
+            return when {
+                trimmed.equals("Downloads", ignoreCase = true) -> android.os.Environment.DIRECTORY_DOWNLOADS
+                trimmed.startsWith("Downloads/", ignoreCase = true) ->
+                    "${android.os.Environment.DIRECTORY_DOWNLOADS}/${trimmed.substringAfter('/')}"
+                else -> trimmed
+            }
+        }
 
         @Volatile
         private var INSTANCE: FurRepository? = null
@@ -869,11 +885,46 @@ class FurRepository(private val context: Context) {
     }
 
     val downloadFolderFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[DOWNLOAD_FOLDER_KEY] ?: ""
+        normalizeDownloadFolder(prefs[DOWNLOAD_FOLDER_KEY] ?: "")
     }
 
     suspend fun saveDownloadFolder(uriString: String) {
-        context.dataStore.edit { prefs -> prefs[DOWNLOAD_FOLDER_KEY] = uriString }
+        context.dataStore.edit { prefs ->
+            prefs[DOWNLOAD_FOLDER_KEY] = normalizeDownloadFolder(uriString)
+        }
+    }
+
+    /**
+     * 自定义下载文件名命名模板（支持 `/` 分级子文件夹与 `{title}`/`{id}`/`{author}` 等占位符）。
+     * 默认 `{title}_{id}`，与旧版命名完全兼容。
+     */
+    val downloadFilenameTemplateFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[DOWNLOAD_FILENAME_TEMPLATE_KEY]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: com.furflix.app.data.download.DownloadFilenameTemplate.DEFAULT_TEMPLATE
+    }
+
+    suspend fun saveDownloadFilenameTemplate(template: String) {
+        val cleaned = template.trim()
+            .ifEmpty { com.furflix.app.data.download.DownloadFilenameTemplate.DEFAULT_TEMPLATE }
+        context.dataStore.edit { prefs ->
+            prefs[DOWNLOAD_FILENAME_TEMPLATE_KEY] = cleaned
+        }
+    }
+
+    /**
+     * 下载媒体时是否写入元数据（作者 `作者昵称@用户名`、上传日期、作品简介）；默认开启。
+     * 音频作品的封面嵌入不受该开关关闭影响（始终自动尝试写入）。
+     */
+    val downloadWriteMetadataFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[DOWNLOAD_WRITE_METADATA_KEY] ?: true
+    }
+
+    suspend fun saveDownloadWriteMetadata(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[DOWNLOAD_WRITE_METADATA_KEY] = enabled
+        }
     }
 
     /**

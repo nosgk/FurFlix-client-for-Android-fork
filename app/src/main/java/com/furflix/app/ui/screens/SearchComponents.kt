@@ -5,9 +5,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -36,7 +39,9 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -76,6 +81,8 @@ import com.furflix.app.data.model.SearchFilters
 import com.furflix.app.data.model.SearchResultView
 import com.furflix.app.data.model.addTagToken
 import com.furflix.app.data.model.toggleTagExclusion
+import com.furflix.app.data.remote.FaLink
+import com.furflix.app.data.remote.parseSearchDirectTarget
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.DarkSurface
@@ -90,10 +97,8 @@ import com.furflix.app.ui.theme.SubtleGray
  */
 
 /**
- * 搜索框草稿（框内文本 + 标签 chips）的持有者：由调用方在本页组合层
- * `remember { SearchBarDraftState() }` 后传入，SearchBar 从组合树移除
- * （头部滚动收起/切 tab/进详情返回）期间草稿存活——
- * 此前草稿是组件本地 remember，任何移除组合的路径都会把用户刚输的查询清空。
+ * 搜索框草稿（框内文本 + 标签 chips）的持有者：托管在 ViewModel 中，
+ * 切 tab / 顶栏随滚动收起 / 进详情返回 / 点最近搜索与预设时草稿全程存活，不再无故清空。
  */
 class SearchBarDraftState {
     var text: String by mutableStateOf("")
@@ -102,6 +107,27 @@ class SearchBarDraftState {
     fun clear() {
         text = ""
         tags = emptyList()
+    }
+
+    /** 将完整搜索串（如 `wolf @keywords blue !feral`）同步还原到输入框文本与标签 chips。 */
+    fun syncFromQuery(rawQuery: String) {
+        val trimmed = rawQuery.trim()
+        val match = KEYWORDS_GROUP_RE.find(trimmed)
+        if (match != null) {
+            text = trimmed.substring(0, match.range.first).trim()
+            tags = match.groupValues[1].trim()
+                .split(WHITESPACE_RE)
+                .filter { it.isNotEmpty() }
+                .distinct()
+        } else {
+            text = trimmed
+            tags = emptyList()
+        }
+    }
+
+    companion object {
+        private val KEYWORDS_GROUP_RE = Regex("""(?:^|\s)@keywords\s+(.+)$""", RegexOption.IGNORE_CASE)
+        private val WHITESPACE_RE = Regex("""\s+""")
     }
 }
 
@@ -115,16 +141,9 @@ fun SearchBar(
     isFilterOpen: Boolean = false,
     tagSuggestions: List<String> = emptyList(),
     onTypingWordChanged: (String) -> Unit = {},
-    /** 外置草稿：传入后框内文本/标签存到调用方，组合移除不再清空输入 */
+    /** 外置草稿：传入后框内文本/标签托管在 ViewModel，组合移除/切页不再清空输入 */
     draft: SearchBarDraftState? = null
 ) {
-    // 输入框是本地草稿：query 只在“提交搜索”时向外回写，绝不反向灌回输入框
-    // （此前 remember(query) 会在搜索触发时把框内容重置成上次查询词——“带入之前
-    // 的搜索词”的根因）。标签 chips 同样只由本轮输入产生，不再从旧查询解析继承。
-    // 传了 [draft] 则草稿外置存活（见 SearchBarDraftState KDoc）。
-    // 草稿路由:传了 draft 则文本/标签读写走外置状态(组合移除仍存活),
-    // 否则走组件本地 remember。Kotlin 局部变量不能声明 get() 访问器(CI 实证),
-    // 故用显式读写函数;下文 curTags()/curText() 即"当前生效的草稿值"。
     var localTags by remember { mutableStateOf(emptyList<String>()) }
     var localText by remember { mutableStateOf("") }
     fun curTags(): List<String> = draft?.tags ?: localTags
@@ -132,245 +151,335 @@ fun SearchBar(
     fun setTags(v: List<String>) { if (draft != null) draft.tags = v else localTags = v }
     fun setText(v: String) { if (draft != null) draft.text = v else localText = v }
     val keyboardController = LocalSoftwareKeyboardController.current
-    val scrollState = rememberScrollState()
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
-    androidx.compose.runtime.LaunchedEffect(curText(), curTags().size) {
-        scrollState.animateScrollTo(scrollState.maxValue)
+    val directTarget = remember(curText(), curTags()) {
+        if (curTags().isEmpty()) parseSearchDirectTarget(curText()) else null
+    }
+
+    fun submitCurrentQuery() {
+        val trimmedInput = curText().trim()
+        if (curTags().isEmpty() && parseSearchDirectTarget(trimmedInput) != null) {
+            onSearch(trimmedInput)
+            onTypingWordChanged("")
+            keyboardController?.hide()
+            return
+        }
+        var finalText = trimmedInput
+        var updatedTags = curTags()
+        val lastWord = finalText.split(" ").lastOrNull()
+        if (lastWord != null && lastWord.startsWith("#") && lastWord.length > 1) {
+            updatedTags = addTagToken(updatedTags, lastWord.removePrefix("#"))
+            setTags(updatedTags)
+            finalText = finalText.substringBeforeLast(lastWord).trim()
+        }
+        val finalQuery = buildString {
+            append(finalText)
+            if (updatedTags.isNotEmpty()) {
+                if (isNotEmpty()) append(" ")
+                append("@keywords ")
+                append(updatedTags.joinToString(" "))
+            }
+        }
+        if (finalQuery.isNotBlank()) {
+            setText(finalText)
+            onSearch(finalQuery.trim())
+            onTypingWordChanged("")
+            keyboardController?.hide()
+        }
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
             shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
             color = CardBackground,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-            shadowElevation = 8.dp,
+            shadowElevation = 6.dp,
             tonalElevation = 4.dp
         ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
+            Column(modifier = Modifier.fillMaxWidth().animateContentSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { submitCurrentQuery() },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = stringResource(R.string.nav_tab_search),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 8.dp)
-                    .horizontalScroll(scrollState)
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
-                    },
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                curTags().forEach { tag ->
-                    val excluded = tag.startsWith("!")
-                    Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        color = if (excluded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    ) {
-                        Row(
-                            // Tap flips the polarity in place (chip stays put);
-                            // the trailing × removes it entirely.
+                    Box(modifier = Modifier.weight(1f)) {
+                        TextField(
+                            value = curText(),
+                            onValueChange = { newText ->
+                                val commitWord = if (newText.endsWith(" ")) {
+                                    val words = newText.trimEnd().split(" ")
+                                    val lastWord = words.lastOrNull()
+                                    lastWord != null && lastWord.startsWith("#") && lastWord.length > 1
+                                } else false
+                                if (commitWord) {
+                                    val words = newText.trimEnd().split(" ")
+                                    val lastWord = words.last()
+                                    setTags(addTagToken(curTags(), lastWord.removePrefix("#")))
+                                    setText(words.dropLast(1).joinToString(" ").let { if (it.isNotEmpty()) "$it " else "" })
+                                    onTypingWordChanged("")
+                                    return@TextField
+                                }
+                                setText(newText)
+
+                                if (curTags().isEmpty() && parseSearchDirectTarget(newText) != null) {
+                                    onTypingWordChanged("")
+                                } else {
+                                    val currentWord = newText.split(" ").lastOrNull() ?: ""
+                                    if (currentWord.startsWith("#")) {
+                                        onTypingWordChanged(currentWord.removePrefix("#"))
+                                    } else {
+                                        onTypingWordChanged(currentWord)
+                                    }
+                                }
+                            },
                             modifier = Modifier
-                                .clickable { setTags(toggleTagExclusion(curTags(), tag)) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = tag.removePrefix("!"),
-                                color = DarkSurface,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                textDecoration = if (excluded) TextDecoration.LineThrough else null
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown &&
+                                        event.key == Key.Backspace &&
+                                        curText().isEmpty() && curTags().isNotEmpty()
+                                    ) {
+                                        setTags(curTags().dropLast(1))
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { submitCurrentQuery() }),
+                            placeholder = {
+                                Text(
+                                    stringResource(R.string.search_hint),
+                                    color = MutedText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                cursorColor = MaterialTheme.colorScheme.primary
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                        )
+
+                        DropdownMenu(
+                            expanded = directTarget == null && tagSuggestions.isNotEmpty(),
+                            onDismissRequest = { onTypingWordChanged("") },
+                            properties = androidx.compose.ui.window.PopupProperties(focusable = false),
+                            modifier = Modifier.background(DarkSurfaceVariant).heightIn(max = 250.dp)
+                        ) {
+                            tagSuggestions.forEach { suggestion ->
+                                DropdownMenuItem(
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    text = {
+                                        Surface(
+                                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                        ) {
+                                            Text(
+                                                "#$suggestion",
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                color = DarkSurface,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        setTags(addTagToken(curTags(), suggestion))
+                                        val words = curText().split(" ").toMutableList()
+                                        if (words.isNotEmpty()) {
+                                            words.removeAt(words.lastIndex)
+                                        }
+                                        setText(words.joinToString(" ") + if (words.isNotEmpty()) " " else "")
+                                        onTypingWordChanged("")
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (curText().isNotEmpty() || curTags().isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                setText("")
+                                setTags(emptyList())
+                                onTypingWordChanged("")
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_remove),
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable { setTags(curTags() - tag) },
-                                tint = DarkSurface
+                                contentDescription = stringResource(R.string.cd_clear_search),
+                                tint = MutedText,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                }
 
-                // 原生 TextField：此前用 BasicTextField + 零宽字符(\u200B)哨兵判断退格，
-                // 中文/日文等组词输入法在组词过程中会吞掉该哨兵，导致输入被整体清空并
-                // 误删一个标签 chip（“必须切英文输入法才能输”的根因）。原生字段不需要
-                // 哨兵：空框退格删最后一个标签由 onPreviewKeyEvent 处理。
-                TextField(
-                    value = curText(),
-                    onValueChange = { newText ->
-                        val commitWord = if (newText.endsWith(" ")) {
-                            val words = newText.trimEnd().split(" ")
-                            val lastWord = words.lastOrNull()
-                            lastWord != null && lastWord.startsWith("#") && lastWord.length > 1
-                        } else false
-                        if (commitWord) {
-                            val words = newText.trimEnd().split(" ")
-                            val lastWord = words.last()
-                            setTags(addTagToken(curTags(), lastWord.removePrefix("#")))
-                            setText(words.dropLast(1).joinToString(" ").let { if (it.isNotEmpty()) "$it " else "" })
-                            onTypingWordChanged("")
-                            return@TextField
+                    Box {
+                        IconButton(onClick = onFilterClick, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                if (isFilterOpen) Icons.Default.KeyboardArrowUp else Icons.Default.FilterList,
+                                contentDescription = stringResource(R.string.cd_filters),
+                                tint = if (activeFilterCount > 0 || isFilterOpen) MaterialTheme.colorScheme.primary else MutedText
+                            )
                         }
-                        setText(newText)
-
-                        val currentWord = newText.split(" ").lastOrNull() ?: ""
-                        if (currentWord.startsWith("#")) {
-                            onTypingWordChanged(currentWord.removePrefix("#"))
-                        } else {
-                            onTypingWordChanged(currentWord)
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(focusRequester)
-                        .onPreviewKeyEvent { event ->
-                            // 输入框为空时按退格：删除最后一个标签 chip
-                            if (event.type == KeyEventType.KeyDown &&
-                                event.key == Key.Backspace &&
-                                curText().isEmpty() && curTags().isNotEmpty()
+                        if (activeFilterCount > 0) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-2).dp),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(9.dp),
+                                color = MaterialTheme.colorScheme.primary
                             ) {
-                                setTags(curTags().dropLast(1))
-                                true
-                            } else {
-                                false
-                            }
-                        },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            var finalText = curText().trim()
-                            val lastWord = finalText.split(" ").lastOrNull()
-                            if (lastWord != null && lastWord.startsWith("#") && lastWord.length > 1) {
-                                setTags(addTagToken(curTags(), lastWord.removePrefix("#")))
-                                finalText = finalText.substringBeforeLast(lastWord).trim()
-                            }
-
-                            val finalQuery = buildString {
-                                append(finalText)
-                                if (curTags().isNotEmpty()) {
-                                    if (isNotEmpty()) append(" ")
-                                    // Single @keywords group so "!tag" exclusions
-                                    // apply within the same set as the includes.
-                                    append("@keywords ")
-                                    append(curTags().joinToString(" "))
-                                }
-                            }
-                            if (finalQuery.isNotBlank()) {
-                                onSearch(finalQuery.trim())
-                                // 提交后保留查询内容：框内文本与标签 chips 原样留存，
-                                // 用户能接着微调再搜（此前会在提交瞬间清空，导致
-                                // 想改一个词就得整条重打）。
-                                // 文本回写为已去标签前缀的剩余词，chips 即已提交的
-                                // 关键词——两者合起来正是刚才那条查询。
-                                setText(finalText)
-                                onTypingWordChanged("")
-                                keyboardController?.hide()
-                            }
-                        }
-                    ),
-                    placeholder = {
-                        Text(stringResource(R.string.search_hint), color = MutedText, style = MaterialTheme.typography.bodyMedium)
-                    },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                        unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        cursorColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-
-                DropdownMenu(
-                    expanded = tagSuggestions.isNotEmpty(),
-                    onDismissRequest = { onTypingWordChanged("") },
-                    properties = androidx.compose.ui.window.PopupProperties(focusable = false),
-                    modifier = Modifier.background(DarkSurfaceVariant).heightIn(max = 250.dp)
-                ) {
-                    tagSuggestions.forEach { suggestion ->
-                        DropdownMenuItem(
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            text = {
-                                Surface(
-                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Text(
-                                        "#$suggestion",
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        text = activeFilterCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = DarkSurface,
-                                        style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                            },
-                            onClick = {
-                                setTags(addTagToken(curTags(), suggestion))
-                                val words = curText().split(" ").toMutableList()
-                                if (words.isNotEmpty()) {
-                                    words.removeAt(words.lastIndex)
-                                }
-                                setText(words.joinToString(" ") + if (words.isNotEmpty()) " " else "")
-                                onTypingWordChanged("")
                             }
-                        )
+                        }
                     }
                 }
-            }
 
-
-            Box {
-                IconButton(onClick = onFilterClick, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        if (isFilterOpen) Icons.Default.KeyboardArrowUp else Icons.Default.FilterList,
-                        contentDescription = stringResource(R.string.cd_filters),
-                        tint = if (activeFilterCount > 0 || isFilterOpen) MaterialTheme.colorScheme.primary else MutedText
-                    )
-                }
-                if (activeFilterCount > 0) {
-                    Surface(
+                // 标签 chips 独立折行展示在搜索框底部，不再与输入框挤在同一横滚行内
+                if (curTags().isNotEmpty()) {
+                    FlowRow(
                         modifier = Modifier
-                            .size(18.dp)
-                            .align(Alignment.TopEnd)
-                            .offset(x = 2.dp, y = (-2).dp),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(9.dp),
-                        color = MaterialTheme.colorScheme.primary
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = activeFilterCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DarkSurface,
-                                fontWeight = FontWeight.Bold
-                            )
+                        curTags().forEach { tag ->
+                            val excluded = tag.startsWith("!")
+                            Surface(
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                                color = if (excluded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clickable { setTags(toggleTagExclusion(curTags(), tag)) }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "#${tag.removePrefix("!")}",
+                                        color = DarkSurface,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        textDecoration = if (excluded) TextDecoration.LineThrough else null
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.cd_remove),
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { setTags(curTags() - tag) },
+                                        tint = DarkSurface
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+
+        // 数字作品 ID / @作者ID / FA 链接直达提示条
+        if (directTarget != null) {
+            val (icon, titleText, subtitleText) = when (directTarget) {
+                is FaLink.Submission -> Triple(
+                    Icons.Default.Tag,
+                    stringResource(R.string.search_direct_jump_post, directTarget.id),
+                    "furaffinity.net/view/${directTarget.id}/"
+                )
+                is FaLink.User -> Triple(
+                    Icons.Default.Person,
+                    stringResource(R.string.search_direct_jump_user, directTarget.username),
+                    "furaffinity.net/user/${directTarget.username}/"
+                )
+                else -> Triple(
+                    Icons.Default.Link,
+                    stringResource(R.string.search_direct_jump_link),
+                    curText().trim()
+                )
+            }
+            Surface(
+                onClick = { submitCurrentQuery() },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = titleText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SubtleGray,
+                            maxLines = 1
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     }
-
-
-}
 }
 
 /** 搜索结果视图切换的图标映射（紧凑→瀑布流→大图→列表循环）。 */

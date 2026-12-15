@@ -1,18 +1,15 @@
 package com.furflix.app.ui.screens
 
-import androidx.compose.material3.MaterialTheme
-
 import android.os.Environment
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,18 +21,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import com.furflix.app.R
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.furflix.app.ui.components.DefaultHazeStyle
+import com.furflix.app.R
+import com.furflix.app.data.download.DownloadFilenameTemplate
+import com.furflix.app.data.remote.FurAffinityScraper
+import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.ui.components.DownloadFilenameTemplateDialog
 import com.furflix.app.ui.components.HazeTopAppBar
-import com.furflix.app.ui.theme.*
+import com.furflix.app.ui.components.UserAvatar
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -57,26 +59,32 @@ fun SettingsScreen(
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
     val username by viewModel.username.collectAsState()
 
-    // 剪贴板链接识别开关（回前台检测 FA 链接并询问跳转）
-    val context2 = androidx.compose.ui.platform.LocalContext.current
-    val repository2 = remember { com.furflix.app.data.repository.FurRepository.getInstance(context2) }
-    val scope2 = rememberCoroutineScope()
-    val clipboardLinkEnabled by repository2.clipboardLinkEnabledFlow.collectAsState(initial = true)
-    val favoriteDownloadAll by repository2.favoriteDownloadAllFlow.collectAsState(initial = false)
-    val logLevelName by repository2.logLevelFlow.collectAsState(initial = "INFO")
-    var showLogLevelDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val repository = remember { FurRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
+
+    val clipboardLinkEnabled by repository.clipboardLinkEnabledFlow.collectAsState(initial = true)
+    val favoriteDownloadAll by repository.favoriteDownloadAllFlow.collectAsState(initial = false)
+    val logLevelName by repository.logLevelFlow.collectAsState(initial = "INFO")
+    val downloadMethod by repository.downloadMethodFlow.collectAsState(initial = FurRepository.DOWNLOAD_METHOD_COPY)
+    val downloadTemplate by repository.downloadFilenameTemplateFlow.collectAsState(
+        initial = DownloadFilenameTemplate.DEFAULT_TEMPLATE
+    )
+    val downloadWriteMetadata by repository.downloadWriteMetadataFlow.collectAsState(initial = true)
+    val downloadOpenTarget by repository.downloadOpenTargetFlow.collectAsState(
+        initial = FurRepository.DOWNLOAD_OPEN_SYSTEM
+    )
 
     val downloadPath by viewModel.downloadFolder.collectAsState()
-    val displayPath = downloadPath.ifEmpty { "Pictures/FurFlix" }
+    val displayPath = FurRepository.normalizeDownloadFolder(downloadPath).ifEmpty { "Pictures/FurFlix" }
+
+    var showLogLevelDialog by remember { mutableStateOf(false) }
     var showDownloadFolderDialog by remember { mutableStateOf(false) }
-
-    // 下载方式：copy = 复制详情页正式载入的文件；original = 下载原图原件
-    val downloadMethod by repository2.downloadMethodFlow.collectAsState(
-        initial = com.furflix.app.data.repository.FurRepository.DOWNLOAD_METHOD_COPY
-    )
+    var showDownloadTemplateDialog by remember { mutableStateOf(false) }
     var showDownloadMethodDialog by remember { mutableStateOf(false) }
-
+    var showDownloadOpenTargetDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+
     val appLocales = androidx.appcompat.app.AppCompatDelegate.getApplicationLocales()
     val currentLanguageCode = appLocales[0]?.language
     // 语言锚点恒显母语名(不参与翻译);"zh" 仅作比对键,应用侧实际写入 zh-CN
@@ -86,7 +94,6 @@ fun SettingsScreen(
 
     val hazeState = remember { HazeState() }
 
-
     Scaffold(
         containerColor = Color.Black,
         topBar = {
@@ -95,7 +102,10 @@ fun SettingsScreen(
                 hazeState = hazeState,
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back)
+                        )
                     }
                 }
             )
@@ -108,14 +118,12 @@ fun SettingsScreen(
                 .background(Color.Black)
                 .hazeSource(state = hazeState)
         ) {
-
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-
                 // --- Account Hero Card ---
                 AccountHeroCard(
                     isLoggedIn = isLoggedIn,
@@ -124,12 +132,12 @@ fun SettingsScreen(
                     onLogoutClick = { viewModel.logout() }
                 )
 
-                // --- General Group ---
-                SettingsSectionHeader(stringResource(R.string.settings_general))
+                // --- Group 1: Experience ---
+                SettingsSectionHeader(stringResource(R.string.settings_section_experience))
                 SettingsGroupCard {
                     SettingsRow(
                         icon = Icons.Default.ColorLens,
-                        iconColor = Color(0xFF9C27B0),
+                        iconColor = Color(0xFFAB47BC),
                         title = stringResource(R.string.settings_appearance),
                         subtitle = stringResource(R.string.settings_appearance_desc),
                         onClick = onNavigateToAppearance
@@ -158,7 +166,91 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_playlists_desc),
                         onClick = onNavigateToPlaylists
                     )
+                }
+
+                // --- Group 2: Downloads & Media ---
+                SettingsSectionHeader(stringResource(R.string.settings_section_downloads))
+                SettingsGroupCard {
+                    SettingsRow(
+                        icon = Icons.Default.FolderOpen,
+                        iconColor = Color(0xFF4CAF50),
+                        title = stringResource(R.string.settings_downloads_folder),
+                        subtitle = displayPath,
+                        onClick = { showDownloadFolderDialog = true }
+                    )
                     SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.DriveFileRenameOutline,
+                        iconColor = Color(0xFF26C6DA),
+                        title = stringResource(R.string.settings_download_template),
+                        subtitle = downloadTemplate,
+                        onClick = { showDownloadTemplateDialog = true }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.FileCopy,
+                        iconColor = Color(0xFF03A9F4),
+                        title = stringResource(R.string.settings_download_method),
+                        subtitle = stringResource(
+                            if (downloadMethod == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
+                                R.string.settings_download_method_original
+                            } else {
+                                R.string.settings_download_method_copy
+                            }
+                        ),
+                        onClick = { showDownloadMethodDialog = true }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Info,
+                        iconColor = Color(0xFF7E57C2),
+                        title = stringResource(R.string.settings_download_write_metadata),
+                        subtitle = stringResource(R.string.settings_download_write_metadata_desc),
+                        onClick = { scope.launch { repository.saveDownloadWriteMetadata(!downloadWriteMetadata) } },
+                        trailing = {
+                            Switch(
+                                checked = downloadWriteMetadata,
+                                onCheckedChange = { checked ->
+                                    scope.launch { repository.saveDownloadWriteMetadata(checked) }
+                                }
+                            )
+                        }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.OpenInNew,
+                        iconColor = Color(0xFFFFB300),
+                        title = stringResource(R.string.settings_download_open_target),
+                        subtitle = stringResource(
+                            if (downloadOpenTarget == FurRepository.DOWNLOAD_OPEN_INAPP) {
+                                R.string.settings_download_open_inapp
+                            } else {
+                                R.string.settings_download_open_system
+                            }
+                        ),
+                        onClick = { showDownloadOpenTargetDialog = true }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Favorite,
+                        iconColor = Color(0xFFFF007F),
+                        title = stringResource(R.string.settings_fav_download_all),
+                        subtitle = stringResource(R.string.settings_fav_download_all_desc),
+                        onClick = { scope.launch { repository.saveFavoriteDownloadAll(!favoriteDownloadAll) } },
+                        trailing = {
+                            Switch(
+                                checked = favoriteDownloadAll,
+                                onCheckedChange = { checked ->
+                                    scope.launch { repository.saveFavoriteDownloadAll(checked) }
+                                }
+                            )
+                        }
+                    )
+                }
+
+                // --- Group 3: System & Diagnostics ---
+                SettingsSectionHeader(stringResource(R.string.settings_section_system))
+                SettingsGroupCard {
                     SettingsRow(
                         icon = Icons.Default.Language,
                         iconColor = Color(0xFF2196F3),
@@ -168,14 +260,19 @@ fun SettingsScreen(
                         trailing = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
                                     text = currentLanguageName,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                Icon(
+                                    Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     )
@@ -185,31 +282,23 @@ fun SettingsScreen(
                         iconColor = Color(0xFF8BC34A),
                         title = stringResource(R.string.settings_clipboard_link),
                         subtitle = stringResource(R.string.settings_clipboard_link_desc),
-                        onClick = { scope2.launch { repository2.saveClipboardLinkEnabled(!clipboardLinkEnabled) } },
+                        onClick = { scope.launch { repository.saveClipboardLinkEnabled(!clipboardLinkEnabled) } },
                         trailing = {
                             Switch(
                                 checked = clipboardLinkEnabled,
                                 onCheckedChange = { checked ->
-                                    scope2.launch { repository2.saveClipboardLinkEnabled(checked) }
+                                    scope.launch { repository.saveClipboardLinkEnabled(checked) }
                                 }
                             )
                         }
                     )
                     SettingsDivider()
                     SettingsRow(
-                        icon = Icons.Default.Favorite,
-                        iconColor = Color(0xFFFF007F),
-                        title = stringResource(R.string.settings_fav_download_all),
-                        subtitle = stringResource(R.string.settings_fav_download_all_desc),
-                        onClick = { scope2.launch { repository2.saveFavoriteDownloadAll(!favoriteDownloadAll) } },
-                        trailing = {
-                            Switch(
-                                checked = favoriteDownloadAll,
-                                onCheckedChange = { checked ->
-                                    scope2.launch { repository2.saveFavoriteDownloadAll(checked) }
-                                }
-                            )
-                        }
+                        icon = Icons.Default.DeleteSweep,
+                        iconColor = Color(0xFFFF5252),
+                        title = stringResource(R.string.settings_storage_management),
+                        subtitle = stringResource(R.string.settings_storage_management_desc),
+                        onClick = onNavigateToStorage
                     )
                     SettingsDivider()
                     SettingsRow(
@@ -219,14 +308,21 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_logs_desc),
                         onClick = { showLogLevelDialog = true },
                         trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
                                     text = logLevelLabel(logLevelName),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                Icon(
+                                    Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     )
@@ -240,45 +336,114 @@ fun SettingsScreen(
                     )
                 }
 
-                // --- Storage Group ---
-                SettingsSectionHeader(stringResource(R.string.settings_storage))
-                SettingsGroupCard {
-                    SettingsRow(
-                        icon = Icons.Default.DeleteSweep,
-                        iconColor = Color(0xFFFF5252),
-                        title = stringResource(R.string.settings_storage_management),
-                        subtitle = stringResource(R.string.settings_storage_management_desc),
-                        onClick = onNavigateToStorage
-                    )
-                    SettingsDivider()
-                    SettingsRow(
-                        icon = Icons.Default.FolderOpen,
-                        iconColor = Color(0xFF4CAF50),
-                        title = stringResource(R.string.settings_downloads_folder),
-                        subtitle = displayPath,
-                        onClick = { showDownloadFolderDialog = true }
-                    )
-                    SettingsDivider()
-                    SettingsRow(
-                        icon = Icons.Default.FileCopy,
-                        iconColor = Color(0xFF03A9F4),
-                        title = stringResource(R.string.settings_download_method),
-                        subtitle = stringResource(
-                            if (downloadMethod == com.furflix.app.data.repository.FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
-                                R.string.settings_download_method_original
-                            } else {
-                                R.string.settings_download_method_copy
-                            }
-                        ),
-                        onClick = { showDownloadMethodDialog = true }
-                    )
-                }
-
-                // --- About Group ---
+                // --- Group 4: About ---
                 SettingsSectionHeader(stringResource(R.string.settings_about))
                 AboutHeroCard(onClick = onNavigateToAbout)
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+        }
+    }
+
+    if (showDownloadTemplateDialog) {
+        DownloadFilenameTemplateDialog(
+            initialTemplate = downloadTemplate,
+            baseFolder = displayPath,
+            onDismiss = { showDownloadTemplateDialog = false },
+            onSave = { newTemplate ->
+                scope.launch { repository.saveDownloadFilenameTemplate(newTemplate) }
+                showDownloadTemplateDialog = false
+            }
+        )
+    }
+
+    if (showDownloadOpenTargetDialog) {
+        Dialog(onDismissRequest = { showDownloadOpenTargetDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(22.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DialogIconTile(icon = Icons.Default.OpenInNew, color = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                stringResource(R.string.settings_download_open_target),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                stringResource(R.string.settings_download_open_target_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            Triple(
+                                FurRepository.DOWNLOAD_OPEN_SYSTEM,
+                                R.string.settings_download_open_system,
+                                Icons.Default.PhotoLibrary
+                            ),
+                            Triple(
+                                FurRepository.DOWNLOAD_OPEN_INAPP,
+                                R.string.settings_download_open_inapp,
+                                Icons.Default.Pets
+                            )
+                        ).forEach { (target, titleRes, icon) ->
+                            val isSelected = downloadOpenTarget == target
+                            val bgColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+                                label = "openTargetBg"
+                            )
+                            val borderColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                label = "openTargetBorder"
+                            )
+                            val textColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                label = "openTargetText"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(bgColor)
+                                    .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        scope.launch { repository.saveDownloadOpenTarget(target) }
+                                        showDownloadOpenTargetDialog = false
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    stringResource(titleRes),
+                                    color = textColor,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -286,42 +451,50 @@ fun SettingsScreen(
     if (showLogLevelDialog) {
         Dialog(onDismissRequest = { showLogLevelDialog = false }) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
+                Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.BugReport, color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Text(stringResource(R.string.settings_logs), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            stringResource(R.string.settings_logs),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val levels = listOf("DEBUG", "INFO", "WARNING", "ERROR", "OFF")
                         levels.forEach { name ->
+                            val selected = logLevelName == name
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent
+                                    )
                                     .clickable {
-                                        scope2.launch { repository2.saveLogLevel(name) }
+                                        scope.launch { repository.saveLogLevel(name) }
                                         com.furflix.app.data.log.AppLog.setLevel(
                                             runCatching { com.furflix.app.data.log.AppLog.Level.valueOf(name) }
                                                 .getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
                                         )
                                         showLogLevelDialog = false
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
-                                    selected = logLevelName == name,
+                                    selected = selected,
                                     onClick = {
-                                        scope2.launch { repository2.saveLogLevel(name) }
+                                        scope.launch { repository.saveLogLevel(name) }
                                         com.furflix.app.data.log.AppLog.setLevel(
                                             runCatching { com.furflix.app.data.log.AppLog.Level.valueOf(name) }
                                                 .getOrDefault(com.furflix.app.data.log.AppLog.Level.INFO)
@@ -335,9 +508,9 @@ fun SettingsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
@@ -348,11 +521,7 @@ fun SettingsScreen(
                                 onNavigateToLogs()
                             }
                         ) {
-                            Icon(
-                                Icons.Default.Description,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.settings_logs_viewer))
                         }
@@ -365,19 +534,23 @@ fun SettingsScreen(
     if (showLanguageDialog) {
         Dialog(onDismissRequest = { showLanguageDialog = false }) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
+                Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.Language, color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Text(stringResource(R.string.settings_language), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            stringResource(R.string.settings_language),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val isSystemSelected = appLocales.isEmpty
@@ -397,7 +570,7 @@ fun SettingsScreen(
                                     )
                                     showLanguageDialog = false
                                 }
-                                .padding(16.dp),
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -430,7 +603,7 @@ fun SettingsScreen(
                                         )
                                         showLanguageDialog = false
                                     }
-                                    .padding(16.dp),
+                                    .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -454,15 +627,15 @@ fun SettingsScreen(
     if (showDownloadMethodDialog) {
         Dialog(onDismissRequest = { showDownloadMethodDialog = false }) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
+                Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.FileCopy, color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(16.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
                         Text(
                             stringResource(R.string.settings_download_method),
                             style = MaterialTheme.typography.titleLarge,
@@ -470,17 +643,27 @@ fun SettingsScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            com.furflix.app.data.repository.FurRepository.DOWNLOAD_METHOD_COPY to R.string.settings_download_method_copy_desc,
-                            com.furflix.app.data.repository.FurRepository.DOWNLOAD_METHOD_ORIGINAL to R.string.settings_download_method_original_desc
+                            FurRepository.DOWNLOAD_METHOD_COPY to R.string.settings_download_method_copy_desc,
+                            FurRepository.DOWNLOAD_METHOD_ORIGINAL to R.string.settings_download_method_original_desc
                         ).forEach { (method, descRes) ->
                             val isSelected = downloadMethod == method
-                            val bgColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                            val borderColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                            val textColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            val bgColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+                                label = "methodBg"
+                            )
+                            val borderColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                label = "methodBorder"
+                            )
+                            val textColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                label = "methodText"
+                            )
 
                             Row(
                                 modifier = Modifier
@@ -489,14 +672,14 @@ fun SettingsScreen(
                                     .background(bgColor)
                                     .border(1.dp, borderColor, RoundedCornerShape(16.dp))
                                     .clickable {
-                                        scope2.launch { repository2.saveDownloadMethod(method) }
+                                        scope.launch { repository.saveDownloadMethod(method) }
                                         showDownloadMethodDialog = false
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    if (method == com.furflix.app.data.repository.FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
+                                    if (method == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
                                         Icons.Default.Download
                                     } else {
                                         Icons.Default.FileCopy
@@ -509,7 +692,7 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         stringResource(
-                                            if (method == com.furflix.app.data.repository.FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
+                                            if (method == FurRepository.DOWNLOAD_METHOD_ORIGINAL) {
                                                 R.string.settings_download_method_original
                                             } else {
                                                 R.string.settings_download_method_copy
@@ -526,7 +709,12 @@ fun SettingsScreen(
                                     )
                                 }
                                 if (isSelected) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
@@ -537,98 +725,148 @@ fun SettingsScreen(
     }
 
     if (showDownloadFolderDialog) {
-        var selectedBaseDir by remember { mutableStateOf(if (displayPath.startsWith("Downloads")) "Downloads" else if (displayPath.startsWith("DCIM")) "DCIM" else "Pictures") }
-        var subfolderName by remember { mutableStateOf(if (displayPath.contains("/")) displayPath.substringAfter("/") else "FurFlix") }
+        val initialBase = when {
+            displayPath.startsWith(Environment.DIRECTORY_DOWNLOADS, ignoreCase = true) -> Environment.DIRECTORY_DOWNLOADS
+            displayPath.startsWith(Environment.DIRECTORY_DCIM, ignoreCase = true) -> Environment.DIRECTORY_DCIM
+            else -> Environment.DIRECTORY_PICTURES
+        }
+        var selectedBaseDir by remember(displayPath) { mutableStateOf(initialBase) }
+        var subfolderName by remember(displayPath) {
+            mutableStateOf(if (displayPath.contains("/")) displayPath.substringAfter("/") else "FurFlix")
+        }
 
         Dialog(onDismissRequest = { showDownloadFolderDialog = false }) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
+                Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.FolderSpecial, color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Text(stringResource(R.string.settings_download_dialog_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            stringResource(R.string.settings_download_dialog_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
-                    Text(stringResource(R.string.settings_download_base_dir), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        stringResource(R.string.settings_download_base_dir),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("Pictures", "Downloads", "DCIM").forEach { dir ->
+                        listOf(
+                            Environment.DIRECTORY_PICTURES,
+                            Environment.DIRECTORY_DOWNLOADS,
+                            Environment.DIRECTORY_DCIM
+                        ).forEach { dir ->
                             val isSelected = selectedBaseDir == dir
-                            val bgColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                            val borderColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                            val textColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                            
+                            val bgColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+                                label = "dirBg"
+                            )
+                            val borderColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                label = "dirBorder"
+                            )
+                            val textColor by animateColorAsState(
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                label = "dirText"
+                            )
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(bgColor)
-                                    .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                                    .border(1.dp, borderColor, RoundedCornerShape(14.dp))
                                     .clickable { selectedBaseDir = dir }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val icon = when(dir) {
-                                    "Pictures" -> Icons.Default.Image
-                                    "Downloads" -> Icons.Default.Download
+                                val icon = when (dir) {
+                                    Environment.DIRECTORY_PICTURES -> Icons.Default.Image
+                                    Environment.DIRECTORY_DOWNLOADS -> Icons.Default.Download
                                     else -> Icons.Default.CameraAlt
                                 }
-                                Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(22.dp))
+                                Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(
-                                    when(dir) {
-                                        "Pictures" -> stringResource(R.string.settings_download_pictures)
-                                        "Downloads" -> stringResource(R.string.settings_download_downloads)
+                                    when (dir) {
+                                        Environment.DIRECTORY_PICTURES -> stringResource(R.string.settings_download_pictures)
+                                        Environment.DIRECTORY_DOWNLOADS -> stringResource(R.string.settings_download_downloads)
                                         else -> stringResource(R.string.settings_download_dcim)
                                     },
-                                    color = textColor, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold
+                                    color = textColor,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
                                 if (isSelected) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                    Text(stringResource(R.string.settings_download_subfolder), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        stringResource(R.string.settings_download_subfolder),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = subfolderName,
                         onValueChange = { subfolderName = it.replace(Regex("[^a-zA-Z0-9_-]"), "") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp)
+                        shape = RoundedCornerShape(14.dp)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
+                    val effectiveSub = subfolderName.ifEmpty { "FurFlix" }
                     Text(
-                        stringResource(R.string.settings_download_path_preview, "$selectedBaseDir/${subfolderName.ifEmpty { "..." }}"),
-                        style = MaterialTheme.typography.bodySmall,
+                        stringResource(R.string.settings_download_path_preview, "$selectedBaseDir/$effectiveSub"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.settings_download_non_image_note, effectiveSub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    )
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { showDownloadFolderDialog = false }) {
-                            Text(stringResource(R.string.action_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                stringResource(R.string.action_cancel),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = {
-                                val newFolder = if (subfolderName.isEmpty()) selectedBaseDir else "$selectedBaseDir/$subfolderName"
+                                val newFolder = "$selectedBaseDir/$effectiveSub"
                                 viewModel.setDownloadFolder(newFolder)
                                 showDownloadFolderDialog = false
                             },
@@ -651,7 +889,7 @@ private fun AccountHeroCard(
     onLogoutClick: () -> Unit
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(22.dp)
 
     Surface(
         modifier = Modifier
@@ -662,27 +900,45 @@ private fun AccountHeroCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            if (isLoggedIn && username.isNotBlank() && !username.contains(" ")) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .border(
-                            width = 1.5.dp,
-                            color = primary.copy(alpha = 0.5f),
-                            shape = CircleShape
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.25f)),
+                        .size(48.dp)
+                        .border(1.5.dp, primary.copy(alpha = 0.55f), CircleShape)
+                        .padding(2.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Person, contentDescription = null, tint = primary, modifier = Modifier.size(22.dp))
+                    UserAvatar(
+                        url = FurAffinityScraper.resolveAvatarUrl("", username),
+                        size = 44.dp
+                    )
+                }
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .border(width = 1.5.dp, color = primary.copy(alpha = 0.5f), shape = CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.25f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Person,
+                            contentDescription = null,
+                            tint = primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
@@ -693,12 +949,19 @@ private fun AccountHeroCard(
                     text = if (isLoggedIn) username else stringResource(R.string.settings_not_logged_in),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 if (isLoggedIn) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF2EA043)))
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF2EA043))
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.settings_account_connected),
@@ -727,7 +990,12 @@ private fun AccountHeroCard(
                         .background(Color(0xFFFF5252).copy(alpha = 0.08f))
                         .border(1.dp, Color(0xFFFF5252).copy(alpha = 0.22f), CircleShape)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = stringResource(R.string.cd_logout), tint = Color(0xFFFF5252), modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = stringResource(R.string.cd_logout),
+                        tint = Color(0xFFFF5252),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             } else {
                 Box(
@@ -737,7 +1005,12 @@ private fun AccountHeroCard(
                         .background(primary.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = primary, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = primary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -750,9 +1023,9 @@ internal fun SettingsSectionHeader(text: String) {
         text = text.uppercase(),
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-        letterSpacing = 1.5.sp,
-        modifier = Modifier.padding(start = 8.dp, top = 24.dp, bottom = 8.dp)
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+        letterSpacing = 1.2.sp,
+        modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp)
     )
 }
 
@@ -760,7 +1033,7 @@ internal fun SettingsSectionHeader(text: String) {
 internal fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
@@ -771,9 +1044,9 @@ internal fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun SettingsDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 76.dp),
+        modifier = Modifier.padding(start = 70.dp, end = 16.dp),
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
     )
 }
 
@@ -781,13 +1054,13 @@ internal fun SettingsDivider() {
 private fun DialogIconTile(icon: ImageVector, color: Color) {
     Box(
         modifier = Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(color.copy(alpha = 0.12f))
-            .border(1.dp, color.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
+            .size(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.26f), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(24.dp))
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -796,25 +1069,27 @@ private fun AboutHeroCard(onClick: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Row(
-            modifier = Modifier.clickable(onClick = onClick).padding(20.dp),
+            modifier = Modifier
+                .clickable(onClick = onClick)
+                .padding(18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(primary.copy(alpha = 0.12f))
-                    .border(1.dp, primary.copy(alpha = 0.30f), RoundedCornerShape(16.dp)),
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(primary.copy(alpha = 0.14f))
+                    .border(1.dp, primary.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Pets, contentDescription = null, tint = primary, modifier = Modifier.size(28.dp))
+                Icon(Icons.Default.Pets, contentDescription = null, tint = primary, modifier = Modifier.size(26.dp))
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     "FurFlix",
@@ -825,7 +1100,7 @@ private fun AboutHeroCard(onClick: () -> Unit) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     stringResource(R.string.settings_about_desc),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -837,21 +1112,6 @@ private fun AboutHeroCard(onClick: () -> Unit) {
             )
         }
     }
-}
-
-@Composable
-private fun CtaChip(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    )
 }
 
 @Composable
@@ -867,16 +1127,19 @@ internal fun SettingsRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(iconColor.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(30.dp))
+            Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(21.dp))
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -885,22 +1148,27 @@ internal fun SettingsRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
             if (subtitle.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         if (trailing != null) {
             trailing()
         } else {
-            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
-
 
 /** 日志级别名 → 本地化标签（设置行 trailing 与五档对话框共用）。 */
 @Composable

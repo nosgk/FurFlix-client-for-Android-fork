@@ -7,52 +7,96 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import com.furflix.app.data.download.DownloadManager
+import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 data class DownloadedItem(
     val uri: Uri,
     val filename: String,
     val width: Int = 0,
     val height: Int = 0,
-    val mimeType: String = ""
+    val mimeType: String = "",
+    val relativePath: String = "",
+    val sidecarThumbUri: Uri? = null,
+    val dateAddedSec: Long = 0L
 ) {
     /** 宽高未知（旧数据或 pre-Q 量测失败）时按 1:1 处理，不劣于旧版显示。 */
     val ratio: Float
         get() = if (width > 0 && height > 0) width.toFloat() / height else 1f
 
-    /** 音频/文档类下载：无位图可解，列表按类型图标呈现。 */
-    val isAudio: Boolean get() = mimeType.startsWith("audio")
-    val isDoc: Boolean get() = mimeType.startsWith("application/")
+    val extension: String
+        get() = filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+    val isAudio: Boolean
+        get() = mimeType.startsWith("audio/") || extension in DownloadManager.AUDIO_EXTS
+
+    val isVideo: Boolean
+        get() = mimeType.startsWith("video/") || extension in DownloadManager.VIDEO_EXTS
+
+    val isDoc: Boolean
+        get() = mimeType.startsWith("application/") ||
+            mimeType.startsWith("text/") ||
+            extension in DownloadManager.DOC_EXTS
+
+    val isImage: Boolean
+        get() = !isAudio && !isVideo && !isDoc
 }
 
 object DownloadHelper {
 
-    /** 下载按扩展名分流到 Images/Audio/Downloads 三个集合（与 DownloadManager 写入侧对应）。 */
-    private val COLLECTION_QUERIES = listOf(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES,
-        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MUSIC,
-        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
-        } else null)
-    ).filterNotNull()
-
     suspend fun getDownloadedImages(context: Context): List<DownloadedItem> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<DownloadedItem>()
+        val rawItems = mutableListOf<DownloadedItem>()
         try {
+            val folderPref = runCatching {
+                FurRepository.getInstance(context).downloadFolderFlow.first()
+            }.getOrDefault("")
+            val configuredImageDir = DownloadManager.resolveTargetDirectory(
+                folderPref = folderPref,
+                subDirs = emptyList(),
+                forceDownloads = false
+            )
+            val configuredNonImageDir = DownloadManager.resolveTargetDirectory(
+                folderPref = folderPref,
+                subDirs = emptyList(),
+                forceDownloads = true
+            )
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val projection = arrayOf(
                     MediaStore.MediaColumns._ID,
                     MediaStore.MediaColumns.DISPLAY_NAME,
                     MediaStore.MediaColumns.MIME_TYPE,
                     MediaStore.MediaColumns.WIDTH,
-                    MediaStore.MediaColumns.HEIGHT
+                    MediaStore.MediaColumns.HEIGHT,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.DATE_ADDED
                 )
-                for ((collection, rootDir) in COLLECTION_QUERIES) {
-                    val relativeLocation = rootDir + File.separator + "FurFlix"
+
+                val queries = LinkedHashSet<Pair<Uri, String>>().apply {
+                    // 用户配置的当前目录
+                    if (configuredImageDir.rootDir == Environment.DIRECTORY_DOWNLOADS) {
+                        add(MediaStore.Downloads.EXTERNAL_CONTENT_URI to configuredImageDir.relativePath)
+                    } else {
+                        add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI to configuredImageDir.relativePath)
+                    }
+                    add(MediaStore.Downloads.EXTERNAL_CONTENT_URI to configuredNonImageDir.relativePath)
+                    // 兜底兼容历史默认目录（用户修改过目录或旧版写入 Music/FurFlix 仍可见）
+                    add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_PICTURES}/FurFlix")
+                    add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MUSIC}/FurFlix")
+                    add(MediaStore.Downloads.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_DOWNLOADS}/FurFlix")
+                }
+
+                // 按 (归一化目录, 文件名小写) 去重，防止 Downloads 与 Images/Audio 集合返回同一物理文件
+                val dedup = LinkedHashMap<String, DownloadedItem>()
+                for ((collection, prefix) in queries) {
+                    val cleanPrefix = prefix.trimEnd('/')
                     val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
-                    val selectionArgs = arrayOf("%$relativeLocation%")
+                    val selectionArgs = arrayOf("$cleanPrefix%")
                     val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
                     context.contentResolver.query(
                         collection,
@@ -61,56 +105,140 @@ object DownloadHelper {
                         selectionArgs,
                         sortOrder
                     )?.use { cursor ->
-                        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                        val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                        val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
-                        val widthColumn = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
-                        val heightColumn = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                        val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                        val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                        val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                         while (cursor.moveToNext()) {
-                            val id = cursor.getLong(idColumn)
-                            val name = cursor.getString(nameColumn) ?: ""
+                            val id = cursor.getLong(idCol)
+                            val name = cursor.getString(nameCol) ?: continue
+                            val relPath = (if (relCol >= 0) cursor.getString(relCol) else null)
+                                ?.trimEnd('/') ?: cleanPrefix
+                            val mime = (cursor.getString(mimeCol) ?: "").ifBlank { guessMimeFromName(name) }
+                            val width = if (widthCol >= 0) cursor.getInt(widthCol) else 0
+                            val height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
+                            val dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                             val contentUri = Uri.withAppendedPath(collection, id.toString())
-                            items.add(
-                                DownloadedItem(
-                                    contentUri,
-                                    name,
-                                    width = if (widthColumn >= 0) cursor.getInt(widthColumn) else 0,
-                                    height = if (heightColumn >= 0) cursor.getInt(heightColumn) else 0,
-                                    mimeType = cursor.getString(mimeColumn) ?: ""
-                                )
+                            val key = "${relPath.lowercase(Locale.ROOT)}/${name.lowercase(Locale.ROOT)}"
+                            val candidate = DownloadedItem(
+                                uri = contentUri,
+                                filename = name,
+                                width = width,
+                                height = height,
+                                mimeType = mime,
+                                relativePath = relPath,
+                                dateAddedSec = dateAdded
                             )
+                            val existing = dedup[key]
+                            if (existing == null || (existing.width == 0 && candidate.width > 0)) {
+                                dedup[key] = candidate
+                            }
                         }
                     }
                 }
+                rawItems.addAll(dedup.values)
             } else {
-                // pre-Q：扫描各公共目录的 FurFlix 子目录；位图只对图片量尺寸
-                for (rootDir in listOf(Environment.DIRECTORY_PICTURES, Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_DOWNLOADS)) {
-                    val dir = File(Environment.getExternalStoragePublicDirectory(rootDir), "FurFlix")
-                    if (!dir.exists()) continue
-                    dir.listFiles()?.sortedByDescending { it.lastModified() }?.forEach { file ->
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(file.absolutePath, bounds)
-                        items.add(
-                            DownloadedItem(
-                                Uri.fromFile(file),
-                                file.name,
-                                width = bounds.outWidth,
-                                height = bounds.outHeight,
-                                mimeType = guessMimeFromName(file.name)
-                            )
-                        )
+                // pre-Q：递归扫描配置目录与历史默认目录（支持模板创建的 `/` 子文件夹）
+                @Suppress("DEPRECATION")
+                val roots = LinkedHashSet<File>().apply {
+                    fun addDir(target: DownloadManager.TargetDirectory) {
+                        val sub = target.relativePath.substringAfter('/', "FurFlix")
+                        add(File(Environment.getExternalStoragePublicDirectory(target.rootDir), sub))
                     }
+                    addDir(configuredImageDir)
+                    addDir(configuredNonImageDir)
+                    add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "FurFlix"))
+                    add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "FurFlix"))
+                    add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FurFlix"))
+                }
+                val seenPaths = HashSet<String>()
+                for (dir in roots) {
+                    if (!dir.exists() || !dir.isDirectory) continue
+                    dir.walkTopDown()
+                        .filter { it.isFile && seenPaths.add(it.absolutePath) }
+                        .forEach { file ->
+                            val mime = guessMimeFromName(file.name)
+                            val isImg = mime.isEmpty() || mime.startsWith("image/")
+                            var w = 0
+                            var h = 0
+                            if (isImg) {
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                                w = bounds.outWidth
+                                h = bounds.outHeight
+                            }
+                            rawItems.add(
+                                DownloadedItem(
+                                    uri = Uri.fromFile(file),
+                                    filename = file.name,
+                                    width = w,
+                                    height = h,
+                                    mimeType = mime,
+                                    relativePath = file.parentFile?.absolutePath.orEmpty(),
+                                    dateAddedSec = file.lastModified() / 1000L
+                                )
+                            )
+                        }
                 }
             }
         } catch (e: Exception) {
             Log.e("DownloadHelper", "Error getting downloaded images", e)
         }
-        items
+        pairSidecarThumbnails(rawItems).sortedByDescending { it.dateAddedSec }
     }
 
-    private fun guessMimeFromName(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase()
+    /**
+     * 将同目录中与非图片媒体同主文件名的缩略图绑定到媒体卡片的 [DownloadedItem.sidecarThumbUri]，
+     * 并从顶层列表隐藏已被绑定的附属缩略图，避免下载页出现“音频+封面”两条重复卡片。
+     */
+    internal fun pairSidecarThumbnails(items: List<DownloadedItem>): List<DownloadedItem> {
+        if (items.isEmpty()) return items
+        val thumbLookup = HashMap<String, DownloadedItem>()
+        for (item in items) {
+            if (item.isImage) {
+                val key = stemKey(item.relativePath, item.filename)
+                thumbLookup.putIfAbsent(key, item)
+            }
+        }
+        val pairedSidecarUris = HashSet<Uri>()
+        val enriched = items.map { item ->
+            if (!item.isImage) {
+                val key = stemKey(item.relativePath, item.filename)
+                val sidecar = thumbLookup[key]
+                if (sidecar != null) {
+                    pairedSidecarUris.add(sidecar.uri)
+                    item.copy(
+                        sidecarThumbUri = sidecar.uri,
+                        width = if (item.width > 0) item.width else sidecar.width,
+                        height = if (item.height > 0) item.height else sidecar.height
+                    )
+                } else {
+                    item
+                }
+            } else {
+                item
+            }
+        }
+        return enriched.filterNot { it.isImage && it.uri in pairedSidecarUris }
+    }
+
+    private fun stemKey(relativePath: String, filename: String): String {
+        val dir = relativePath.trimEnd('/').lowercase(Locale.ROOT)
+        val stem = filename.substringBeforeLast('.', filename).lowercase(Locale.ROOT)
+        return "$dir/$stem"
+    }
+
+    fun guessMimeFromName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "bmp" -> "image/bmp"
             "mp3" -> "audio/mpeg"
             "m4a" -> "audio/mp4"
             "ogg" -> "audio/ogg"
@@ -118,6 +246,10 @@ object DownloadHelper {
             "flac" -> "audio/flac"
             "aac" -> "audio/aac"
             "mid", "midi" -> "audio/midi"
+            "mp4" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "txt" -> "text/plain"
             "pdf" -> "application/pdf"
             "doc" -> "application/msword"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -128,11 +260,20 @@ object DownloadHelper {
     }
 
     /**
-     * 该本地副本是否仍然存在。content Uri 以能否查到行判定，file Uri 以文件是否存在判定。
-     * 供 [DownloadedMediaRegistry] 做完整性自检：用户在文件管理器里删掉的文件必须
-     * 立刻从"已下载"登记里消失。查询本身失败（多为权限/瞬时错误）时保守返回 true，
-     * 宁可多留一条登记，也不要把有效副本误判成已删除。
+     * 解析已下载条目的作品 ID：优先读 `downloads_meta` 中的 uri/文件名反向索引
+     * （兼容不含 `{id}` 的自定义命名模板），无命中再回落文件名尾部 `_<id>` 解析。
      */
+    fun resolvePostId(context: Context, uri: Uri?, filename: String): String? {
+        val prefs = context.getSharedPreferences("downloads_meta", Context.MODE_PRIVATE)
+        if (uri != null) {
+            prefs.getString("uri:$uri", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        if (filename.isNotBlank()) {
+            prefs.getString("file:$filename", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return DownloadedMediaRegistry.postIdFromFileName(filename)
+    }
+
     fun exists(context: Context, uri: Uri): Boolean = try {
         if (uri.scheme == "content") {
             context.contentResolver.query(
@@ -146,22 +287,33 @@ object DownloadHelper {
         true
     }
 
-    fun deleteImage(context: Context, uri: Uri): Boolean {
+    fun deleteImage(context: Context, uri: Uri, sidecarThumbUri: Uri? = null): Boolean {
         return try {
-            var deleted = false
-            if (uri.scheme == "content") {
-                deleted = context.contentResolver.delete(uri, null, null) > 0
+            val name = queryDisplayName(context, uri) ?: uri.lastPathSegment ?: ""
+            val id = resolvePostId(context, uri, name)
+            val deleted = if (uri.scheme == "content") {
+                context.contentResolver.delete(uri, null, null) > 0
             } else {
-                deleted = uri.path?.let { File(it).delete() } ?: false
+                uri.path?.let { File(it).delete() } ?: false
             }
             if (deleted) {
-                // 清理孤儿元数据：parseMeta 以文件名尾部的数字 id 为键
-                val name = queryDisplayName(context, uri) ?: uri.lastPathSegment ?: ""
-                val id = name.substringAfterLast("_", "").takeWhile { it.isDigit() }
-                if (id.isNotEmpty()) {
-                    context.getSharedPreferences("downloads_meta", Context.MODE_PRIVATE)
-                        .edit().remove(id).apply()
-                    // 同步撤销"已下载"登记：否则详情页仍会拿这个已删文件的 Uri 去加载
+                sidecarThumbUri?.let { thumb ->
+                    runCatching {
+                        if (thumb.scheme == "content") {
+                            context.contentResolver.delete(thumb, null, null)
+                        } else {
+                            thumb.path?.let { File(it).delete() }
+                        }
+                    }
+                }
+                val prefs = context.getSharedPreferences("downloads_meta", Context.MODE_PRIVATE)
+                prefs.edit().apply {
+                    if (!id.isNullOrEmpty()) remove(id)
+                    if (name.isNotBlank()) remove("file:$name")
+                    remove("uri:$uri")
+                    apply()
+                }
+                if (!id.isNullOrEmpty()) {
                     DownloadedMediaRegistry.unregister(id)
                 }
             }
