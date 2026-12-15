@@ -90,21 +90,6 @@
 - **图片管线**：有界进度注册表（`ImageLoadProgress`，96 上限淘汰 + 120ms 节流）、动态缩略图档位协商（`DynamicThumbnail`）、失败退避重试（`RetryInterceptor`）、前后台流量闸门（`AppLifecycleTracker`）。
 - **搜索 ↔ URL 契约**：`FaLinks` 纯 Kotlin 解析 + `SearchUrlContractTest` 锁定四方镜像（站内状态 / URL / 预设 / 筛选面板）。
 
----
-
-## 构建与验证
-
-**本项目禁止本地构建。** 所有验证一律走 GitHub Actions（`.github/workflows/build.yml`，仅 `workflow_dispatch` 手动触发，推送不自动构建）：
-
-- `./gradlew :app:lintDebug` — lint（含 i18n 翻译审计）
-- `./gradlew :app:testDebugUnitTest` — JVM 单元测试
-- `./gradlew :app:assembleRelease -Pabi=arm64-v8a` — arm64-v8a 签名 release APK
-- `build_type: debug` 可产出全 ABI debug 包
-
-签名密钥只存在于 CI secrets（`KEYSTORE_BASE64` 等四件套），本地无 keystore、无构建链，属有意设计。R8 混淆映射（mapping.txt）随每次构建归档，崩溃堆栈可用其还原。
-
----
-
 ## 贡献指南
 
 动手前先读：
