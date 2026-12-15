@@ -267,7 +267,7 @@
     <string name="settings_download_base_dir">基础目录</string>
     <!-- Pictures/Downloads/DCIM 是系统真实目录名,保留英文不译 -->
     <string name="settings_download_pictures">Pictures</string>
-    <string name="settings_download_downloads">Downloads</string>
+    <string name="settings_download_downloads">Download</string>
     <string name="settings_download_dcim">DCIM</string>
     <string name="settings_download_subfolder">子文件夹名称</string>
     <string name="settings_download_path_preview">保存至:%s</string>
@@ -466,7 +466,7 @@
     <string name="profile_followers_list">关注者</string>
     <string name="nav_tab_downloads">下载</string>
 
-    <string name="search_hint">搜索,或输入 # 查找标签…</string>
+    <string name="search_hint">搜索、#标签、作品 ID 或 @作者…</string>
     <string name="search_recent">最近搜索</string>
     <string name="search_clear_recent">清除</string>
     <string name="search_furaffinity">搜索 FurAffinity</string>
@@ -829,5 +829,65 @@
     <string name="gallery_preload_skipped_thumbs">已跳过 %1$d 张超时/失败缩略图</string>
     <!-- %1$d = 失败/超时页数 -->
     <string name="gallery_preload_skipped_pages">已跳过 %1$d 个超时/失败页面</string>
+
+    <!-- 收藏夹全页遍历搜索 -->
+    <string name="fav_search_hint">遍历搜索全部收藏（标题、作者、ID）…</string>
+    <!-- %1$d = 已遍历页数, %2$d = 已扫描作品数, %3$d = 命中作品数 -->
+    <string name="fav_search_scanning">正在遍历第 %1$d 页（共 %2$d 件）· 已命中 %3$d 件</string>
+    <!-- %1$d = 已遍历页数, %2$d = 已扫描作品数, %3$d = 命中作品数 -->
+    <string name="fav_search_paused">已遍历 %1$d 页（共 %2$d 件）· 命中 %3$d 件</string>
+    <!-- %1$d = 总页数, %2$d = 总作品数, %3$d = 命中作品数 -->
+    <string name="fav_search_complete">已遍历全部 %1$d 页（共 %2$d 件）· 共命中 %3$d 件</string>
+    <!-- %1$d = 已遍历页数, %2$d = 命中作品数 -->
+    <string name="fav_search_interrupted">在第 %1$d 页中断 · 已命中 %2$d 件</string>
+    <string name="fav_search_stop">停止</string>
+    <string name="fav_search_continue">继续遍历</string>
+
+    <!-- 搜索框直达跳转与清空 -->
+    <string name="cd_clear_search">清空搜索框</string>
+    <!-- %s = 作品数字 ID -->
+    <string name="search_direct_jump_post">直达作品 #%s</string>
+    <!-- %s = 作者用户名 -->
+    <string name="search_direct_jump_user">直达作者 @%s</string>
+    <string name="search_direct_jump_link">打开 FurAffinity 链接</string>
+    <string name="search_direct_tip">小贴士：输入纯数字作品 ID（如 66212428）或 @作者ID（如 @zyyphelze）可直接跳转</string>
+
+    <!-- 下载、自定义命名模板与媒体元数据 -->
+    <string name="toast_no_app_to_open">未找到可打开该文件类型的应用</string>
+    <string name="settings_section_experience">浏览与体验</string>
+    <string name="settings_section_downloads">下载与媒体</string>
+    <string name="settings_section_system">系统与诊断</string>
+    <string name="settings_download_template">自定义下载命名模板</string>
+    <string name="settings_download_template_dialog_title">自定义下载命名模板</string>
+    <string name="settings_download_template_subtitle">点击下方键值按钮插入模板，支持用 / 分级建文件夹，扩展名自动追加。</string>
+    <string name="settings_download_template_input_label">命名模板</string>
+    <string name="settings_download_template_preview">保存路径预览</string>
+    <string name="settings_download_template_tokens_title">点击插入键值</string>
+    <string name="settings_download_template_presets_title">常用预设</string>
+    <string name="settings_download_template_reset">恢复默认</string>
+    <string name="token_hint_title">作品标题</string>
+    <string name="token_hint_id">作品数字 ID</string>
+    <string name="token_hint_author">作者昵称</string>
+    <string name="token_hint_username">作者用户名</string>
+    <string name="token_hint_date">上传日期（年-月-日）</string>
+    <string name="token_hint_rating">内容分级</string>
+    <string name="token_hint_category">作品分类</string>
+    <string name="token_hint_type">媒体类型</string>
+    <string name="token_hint_slash">分级子文件夹</string>
+    <string name="template_preset_default">默认</string>
+    <string name="template_preset_author">按作者分目录</string>
+    <string name="template_preset_author_date">按作者 + 日期</string>
+    <string name="template_preset_type_author">按类型 + 作者</string>
+    <string name="settings_download_write_metadata">写入媒体元数据</string>
+    <string name="settings_download_write_metadata_desc">自动写入作者（昵称@用户名）、上传日期与作品简介；音乐封面与非图片同名缩略图自动保存。</string>
+    <!-- %s = 配置的子目录名 -->
+    <string name="settings_download_non_image_note">非图片媒体（音乐、文学、Flash 等）及其同名缩略图会统一保存到 Download/%s。</string>
+
+    <!-- 外观设置分组标题 -->
+    <string name="settings_appearance_section_theme">主题与字体</string>
+    <string name="settings_appearance_section_browsing">画廊与浏览</string>
+    <string name="settings_appearance_section_image">画质与解码</string>
+    <string name="settings_appearance_section_detail">详情页布局</string>
+    <string name="settings_appearance_section_banners">启动页与关注卡片</string>
 
 </resources>
