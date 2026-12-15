@@ -915,6 +915,7 @@ private fun AccountHeroCard(
                 ) {
                     UserAvatar(
                         url = FurAffinityScraper.resolveAvatarUrl("", username),
+                        contentDescription = stringResource(R.string.cd_avatar_of, username),
                         size = 44.dp
                     )
                 }

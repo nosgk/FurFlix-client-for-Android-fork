@@ -76,7 +76,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     val favoritesFilter: StateFlow<SubmissionFilterState> = _favoritesFilter.asStateFlow()
 
     /** 个人收藏画廊（FA 游标分页）的分页与后台缩略图预加载控制器。 */
-    private val favoritesPager by lazy {
+    private val favoritesPager: GalleryPaginationController by lazy {
         GalleryPaginationController(
             context = getApplication(),
             scope = viewModelScope,

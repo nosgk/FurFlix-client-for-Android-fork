@@ -127,7 +127,7 @@ class UserViewModel(
     val favoritesFilter: StateFlow<SubmissionFilterState> = _favoritesFilter.asStateFlow()
 
     /** 画廊（主画廊 / Scraps / 文件夹 / 收藏）共享的分页与后台缩略图预加载控制器。 */
-    private val galleryPager by lazy {
+    private val galleryPager: GalleryPaginationController by lazy {
         GalleryPaginationController(
             context = getApplication(),
             scope = viewModelScope,
