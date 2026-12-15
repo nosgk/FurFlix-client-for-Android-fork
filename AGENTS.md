@@ -15,9 +15,9 @@
 - **禁止本地构建**。所有验证一律走 GitHub Actions 手动 dispatch(工作流已改为
   仅 `workflow_dispatch` 触发,推送不再自动构建;构建时机由维护者批准后发起:
   Build workflow = `lintDebug` + `testDebugUnitTest` + APK 构建与自动创建 GitHub
-  Release;支持选择 `release_type`(`pre-release` 默认 / `release`)、`build_type`
-  (`v8a` 默认 arm64-v8a 签名 Release 包 / `debug` 全 ABI 调试包)与 `version_bump`
-  (`patch` 默认 / `minor` / `major`),语义化版本号从 `v1.1.2` 起随构建递增;
+  Release;提供中文选择菜单支持 `release_type`(预发布默认 / 正式发布)、`build_type`
+  (v8a 正式包默认 / debug 调试包)、`version_bump`(patch 默认 / minor / major)及
+  `dry_run`,语义化版本号由 `.github/workflows/next_version.py` 从 `v1.1.2` 起随构建递增;
   Quality workflow 为质量门禁,同批运行)。
 - 提交前最低自检:XML 改动用解析器验良构;Kotlin 改动靠 CI 把关。
 

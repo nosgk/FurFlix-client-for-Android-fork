@@ -35,7 +35,7 @@ android {
         // 独立版本线:与上游(FurrychX)的 versionCode/versionName 完全脱钩,
         // 只在本线内单调递增;上游的 7/1.7beta 不再是合并时需要采纳的对齐项。
         // CI 构建通过 -PappVersionCode / -PappVersionName 注入自动递增的语义化版本
-        // (见 scripts/next-version.py 与 .github/workflows/build.yml);未传参时回落基线值。
+        // (见 .github/workflows/next_version.py 与 .github/workflows/build.yml);未传参时回落基线值。
         versionCode = (project.findProperty("appVersionCode") as? String)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }

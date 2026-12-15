@@ -1,88 +1,143 @@
-name: Build
+name: 安卓构建与发布
 
-# 触发策略:仅手动 dispatch。私有仓库 Actions 分钟数有限(2000 min/月),
-# 推送不再自动触发构建;构建时机由维护者显式批准后 dispatch。
-# 版本号采用 SemVer 2.0.0 预发布语义自动递增(起点 v1.1.2):
-#   pre-release -> v1.1.2-pre.1 -> v1.1.2-pre.2 -> ...
-#   release     -> v1.1.2 -> 下次构建进位 v1.1.3-pre.1 / v1.1.3
+# 手动触发：中文选择菜单，支持 预发布 / 正式发布 与 v8a 正式包 / debug 调试包，默认 预发布 + v8a 正式包。
+# 版本号按 SemVer 随构建自动递增（从 v1.1.2 起步），仅基于 Git Tag 管理，不回写分支提交。
+# 私有仓库 Actions 分钟数与存储额度有限，仅保留手动 workflow_dispatch 触发。
 on:
   workflow_dispatch:
     inputs:
       release_type:
-        description: 'Release channel: pre-release (default, vX.Y.Z-pre.N) or release (vX.Y.Z)'
-        type: choice
+        description: "发布类型（默认：预发布）"
         required: false
-        default: 'pre-release'
+        type: choice
+        default: "预发布 (pre-release)"
         options:
-          - pre-release
-          - release
+          - "预发布 (pre-release)"
+          - "正式发布 (release)"
       build_type:
-        description: 'Build variant: v8a (default, arm64-v8a signed release APK) or debug (all ABIs debug APK)'
-        type: choice
+        description: "构建变体（默认：v8a 正式包）"
         required: false
-        default: 'v8a'
+        type: choice
+        default: "v8a 正式包"
         options:
-          - v8a
-          - debug
+          - "v8a 正式包"
+          - "debug 调试包"
       version_bump:
-        description: 'SemVer bump level when advancing from last stable release: patch (default) / minor / major'
-        type: choice
+        description: "版本号递增级别（存在未转正预发布时沿用当前目标版本）"
         required: false
-        default: 'patch'
+        type: choice
+        default: "修订号 (patch)"
         options:
-          - patch
-          - minor
-          - major
+          - "修订号 (patch)"
+          - "次版本 (minor)"
+          - "主版本 (major)"
+      release_title:
+        description: "发布标题（留空默认使用版本号标签）"
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: "构建分支 / 标签 / 提交（留空默认当前分支）"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "试运行（仅构建并上传产物，不创建标签与 GitHub Release）"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
-# 串行化发布构建，避免并发触发时读到相同基线而产生重复版本号/标签竞态。
+# 串行化发布任务，避免并发构建读取到相同旧 Tag 导致版本号冲突。
 concurrency:
-  group: build-release
+  group: android-release
   cancel-in-progress: false
 
 jobs:
   build:
+    name: 安卓构建与发布 (${{ inputs.release_type || '预发布 (pre-release)' }} / ${{ inputs.build_type || 'v8a 正式包' }})
     # 钉住当前 latest 同款镜像：ubuntu-latest 将于 2026-10-19 迁移 Ubuntu 26
     runs-on: ubuntu-24.04
-    env:
-      RELEASE_TYPE: ${{ inputs.release_type || 'pre-release' }}
-      BUILD_TYPE: ${{ inputs.build_type || 'v8a' }}
-      VERSION_BUMP: ${{ inputs.version_bump || 'patch' }}
     steps:
-      - uses: actions/checkout@v5
+      - name: 检出仓库
+        uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.ref }}
           fetch-depth: 0
+          fetch-tags: true
 
-      - name: Compute next semantic version
-        id: version
+      - name: 解析构建参数与同步标签
+        id: meta
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_VERSION_BUMP: ${{ inputs.version_bump }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            > "$RUNNER_TEMP/releases.json"
-          git ls-remote --tags --refs origin | awk '{print $2}' | sed 's#^refs/tags/##' \
-            > "$RUNNER_TEMP/origin-tags.txt"
-          python3 scripts/next-version.py \
+          START_EPOCH=$(date +%s)
+
+          INPUT_RELEASE_TYPE="${INPUT_RELEASE_TYPE:-预发布 (pre-release)}"
+          INPUT_BUILD_TYPE="${INPUT_BUILD_TYPE:-v8a 正式包}"
+          INPUT_VERSION_BUMP="${INPUT_VERSION_BUMP:-修订号 (patch)}"
+
+          case "$INPUT_RELEASE_TYPE" in
+            *pre-release*|*预发布*) release_type="pre-release" ;;
+            *release*|*正式发布*) release_type="release" ;;
+            *) echo "::error::未知的发布类型: $INPUT_RELEASE_TYPE"; exit 1 ;;
+          esac
+
+          case "$INPUT_BUILD_TYPE" in
+            *debug*|*调试*) build_type="debug" ;;
+            *v8a*|*正式*) build_type="v8a" ;;
+            *) echo "::error::未知的构建变体: $INPUT_BUILD_TYPE"; exit 1 ;;
+          esac
+
+          case "$INPUT_VERSION_BUMP" in
+            *major*|*主版本*) version_bump="major" ;;
+            *minor*|*次版本*) version_bump="minor" ;;
+            *patch*|*修订*) version_bump="patch" ;;
+            *) echo "::error::未知的版本递增级别: $INPUT_VERSION_BUMP"; exit 1 ;;
+          esac
+
+          git fetch --tags --force origin
+          COMMIT_SHA=$(git rev-parse HEAD)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+
+          {
+            echo "start_epoch=$START_EPOCH"
+            echo "release_type=$release_type"
+            echo "build_type=$build_type"
+            echo "version_bump=$version_bump"
+            echo "commit_sha=$COMMIT_SHA"
+            echo "short_sha=$SHORT_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 计算语义化版本号
+        id: version
+        env:
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+          VERSION_BUMP: ${{ steps.meta.outputs.version_bump }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          python3 ./.github/workflows/next_version.py \
             --release-type "$RELEASE_TYPE" \
             --bump "$VERSION_BUMP" \
-            --floor 1.1.2 \
-            --releases-json "$RUNNER_TEMP/releases.json" \
-            --tags-file "$RUNNER_TEMP/origin-tags.txt" \
+            --run-number "$RUN_NUMBER" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Set up JDK 17
+      - name: 配置 Java 环境
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Setup Gradle (with cache)
+      - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Lint (i18n translation audit included)
+      - name: Lint 检查（含 i18n 翻译审计）
         run: |
           chmod +x gradlew
           if ./gradlew :app:lintDebug > /tmp/lint.log 2>&1; then
@@ -102,9 +157,10 @@ jobs:
             exit 1
           fi
 
-      # 注解上限导致大部分告警不可见:完整报告归档,便于离线核对全部条目
-      - name: Archive lint reports
+      # 私有仓库 Actions 存储额度仅 0.5 GB/月：统一 3 天过期，且容错不阻断正式构建与 Release 发布
+      - name: 归档 Lint 报告
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: lint-reports
@@ -112,16 +168,16 @@ jobs:
             app/build/reports/lint-results-debug.html
             app/build/reports/lint-results-debug.xml
           if-no-files-found: warn
-          # 默认保留 90 天会让历史构建堆满私有仓库的 Actions 存储额度,以下产物统一缩到 3 天
           retention-days: 3
 
-      - name: Unit tests
+      - name: 单元测试
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest
 
-      - name: Archive unit test results
+      - name: 归档单元测试结果
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: unit-test-results
@@ -129,206 +185,271 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-      - name: Decode signing keystore
-        if: env.BUILD_TYPE == 'v8a'
+      - name: 配置发布签名密钥
+        id: signing
+        if: ${{ steps.meta.outputs.build_type == 'v8a' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/furflix-release.p12"
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/furflix-release.p12"
+            echo "mode=release-keystore" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未配置签名密钥，生成临时自签名证书；覆盖安装前需先卸载旧版本。"
+            keytool -genkeypair \
+              -keystore "$RUNNER_TEMP/furflix-release.p12" \
+              -storetype PKCS12 \
+              -alias furflix-release \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass furflixkey -keypass furflixkey \
+              -dname "CN=FurFlix, OU=FurFlix, O=FurFlix, C=US"
+            echo "mode=ephemeral-self-signed" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Build signed release APK (arm64-v8a)
-        if: env.BUILD_TYPE == 'v8a'
+      - name: 构建 Android APK
         env:
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          BUILD_NAME: ${{ steps.version.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           KEYSTORE_FILE: ${{ runner.temp }}/furflix-release.p12
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleRelease \
-            -Pabi=arm64-v8a \
-            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
-            -PappVersionName="${{ steps.version.outputs.version_name }}" \
-            --stacktrace
-
-      - name: Verify signature
-        if: env.BUILD_TYPE == 'v8a'
-        run: |
           set -euo pipefail
-          APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
-          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --print-certs "$APK"
-
-      # R8 混淆映射归档：release 崩溃堆栈里全是 a.b.c 之类的短名，没有
-      # mapping.txt 就无法定位。APK 内嵌的 r8-map-id 是 mapping 内容的哈希，
-      # 对得上才说明是同一构建（用于核对用户上报的堆栈归属哪次构建）。
-      - name: Archive R8 mapping
-        if: env.BUILD_TYPE == 'v8a'
-        run: |
-          MAP=app/build/outputs/mapping/release/mapping.txt
-          if [ -f "$MAP" ]; then
-            echo "r8-map-id candidate: $(sha256sum "$MAP" | cut -d' ' -f1)"
-            wc -l "$MAP"
+          chmod +x gradlew
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            ./gradlew :app:assembleDebug \
+              -PappVersionCode="$BUILD_NUMBER" \
+              -PappVersionName="$BUILD_NAME" \
+              --stacktrace
           else
-            echo "::warning::mapping.txt not found at $MAP"
+            if [ "$SIGNING_MODE" = "ephemeral-self-signed" ]; then
+              export KEYSTORE_PASSWORD="furflixkey"
+              export KEY_ALIAS="furflix-release"
+              export KEY_PASSWORD="furflixkey"
+            fi
+            ./gradlew :app:assembleRelease \
+              -Pabi=arm64-v8a \
+              -PappVersionCode="$BUILD_NUMBER" \
+              -PappVersionName="$BUILD_NAME" \
+              --stacktrace
           fi
 
-      - name: Build debug APK
-        if: env.BUILD_TYPE == 'debug'
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug \
-            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
-            -PappVersionName="${{ steps.version.outputs.version_name }}" \
-            --stacktrace
-
-      - name: Stage & verify versioned artifacts
+      - name: 打包并校验 APK
         id: package
         env:
-          VERSION_TAG: ${{ steps.version.outputs.tag }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          TAG: ${{ steps.version.outputs.tag }}
+          BUILD_NAME: ${{ steps.version.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
           set -euo pipefail
-          DIST_DIR="app/build/dist"
+          DIST_DIR="app/build/release-assets"
           rm -rf "$DIST_DIR"
           mkdir -p "$DIST_DIR"
 
+          mapping_file=""
           if [ "$BUILD_TYPE" = "debug" ]; then
-            SRC_APK=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
-            APK_NAME="FurFlix-${VERSION_TAG}-debug.apk"
-            ARTIFACT_NAME="FurFlix-${VERSION_TAG}-debug"
-            MAPPING_NAME=""
-            MAPPING_PATH=""
+            source_apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
+            apk_file="FurFlix-${TAG}-debug.apk"
+            artifact_name="FurFlix-${TAG}-debug"
           else
-            SRC_APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
-            APK_NAME="FurFlix-${VERSION_TAG}-arm64-v8a.apk"
-            ARTIFACT_NAME="FurFlix-${VERSION_TAG}-arm64-v8a"
-            SRC_MAP="app/build/outputs/mapping/release/mapping.txt"
-            if [ -f "$SRC_MAP" ]; then
-              MAPPING_NAME="FurFlix-${VERSION_TAG}-mapping.txt"
-              MAPPING_PATH="${DIST_DIR}/${MAPPING_NAME}"
-              cp "$SRC_MAP" "$MAPPING_PATH"
-            else
-              MAPPING_NAME=""
-              MAPPING_PATH=""
-            fi
+            source_apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
+            apk_file="FurFlix-${TAG}-arm64-v8a.apk"
+            artifact_name="FurFlix-${TAG}-arm64-v8a"
           fi
 
-          if [ -z "$SRC_APK" ] || [ ! -f "$SRC_APK" ]; then
-            echo "::error::Built APK not found for build_type=$BUILD_TYPE"
+          if [ -z "$source_apk" ] || [ ! -f "$source_apk" ]; then
+            echo "::error::未找到构建产出的 APK (build_type=$BUILD_TYPE)"
             exit 1
           fi
 
-          APK_PATH="${DIST_DIR}/${APK_NAME}"
-          cp "$SRC_APK" "$APK_PATH"
+          apk_path="${DIST_DIR}/${apk_file}"
+          cp "$source_apk" "$apk_path"
 
-          # 校验写入 APK 的实际 versionCode / versionName 与本次语义化版本一致
+          if [ "$BUILD_TYPE" = "v8a" ]; then
+            APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+            "$APKSIGNER" verify --print-certs "$apk_path"
+
+            # R8 混淆映射随 Release 一并归档，用于还原混淆后的崩溃堆栈
+            SRC_MAP="app/build/outputs/mapping/release/mapping.txt"
+            if [ -f "$SRC_MAP" ]; then
+              mapping_file="FurFlix-${TAG}-mapping.txt"
+              cp "$SRC_MAP" "${DIST_DIR}/${mapping_file}"
+              echo "r8-map-id candidate: $(sha256sum "$SRC_MAP" | awk '{print $1}')"
+              wc -l "$SRC_MAP"
+            else
+              echo "::warning::mapping.txt not found at $SRC_MAP"
+            fi
+          fi
+
+          # 校验打入 APK Manifest 的实际 versionCode / versionName 与计算值一致
           AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
-          "$AAPT2" dump badging "$APK_PATH" > "$RUNNER_TEMP/badging.txt"
+          "$AAPT2" dump badging "$apk_path" > "$RUNNER_TEMP/badging.txt"
           BADGING=$(head -n 1 "$RUNNER_TEMP/badging.txt")
           echo "APK badging: $BADGING"
           ACTUAL_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")
           ACTUAL_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-          if [ "$ACTUAL_CODE" != "$VERSION_CODE" ] || [ "$ACTUAL_NAME" != "$VERSION_NAME" ]; then
-            echo "::error::APK version mismatch: expected ${VERSION_NAME}(${VERSION_CODE}), got ${ACTUAL_NAME}(${ACTUAL_CODE})"
+          if [ "$ACTUAL_CODE" != "$BUILD_NUMBER" ] || [ "$ACTUAL_NAME" != "$BUILD_NAME" ]; then
+            echo "::error::APK 版本不匹配：期望 ${BUILD_NAME}(${BUILD_NUMBER})，实际 ${ACTUAL_NAME}(${ACTUAL_CODE})"
             exit 1
           fi
 
-          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
-          echo "Staged APK: $APK_NAME"
-          echo "SHA-256: $APK_SHA256"
+          sha_file="${apk_file}.sha256"
+          (cd "$DIST_DIR" && sha256sum "$apk_file" > "$sha_file")
+          apk_sha256=$(awk '{print $1}' "${DIST_DIR}/${sha_file}")
+          apk_size=$(du -h "$apk_path" | awk '{print $1}')
 
           {
-            echo "apk_path=$APK_PATH"
-            echo "apk_name=$APK_NAME"
-            echo "apk_sha256=$APK_SHA256"
-            echo "mapping_path=$MAPPING_PATH"
-            echo "mapping_name=$MAPPING_NAME"
-            echo "artifact_name=$ARTIFACT_NAME"
+            echo "apk_file=$apk_file"
+            echo "sha_file=$sha_file"
+            echo "mapping_file=$mapping_file"
+            echo "artifact_name=$artifact_name"
+            echo "apk_sha256=$apk_sha256"
+            echo "apk_size=$apk_size"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Upload build artifact
+      # 正式/预发布构建的产物会直接上传至 GitHub Release（不占 Actions Artifact 配额）；
+      # 因此非试运行模式下容错处理，避免私有仓库 0.5 GB Artifact 配额耗尽阻断发布。
+      - name: 上传构建产物
+        id: upload_artifact
+        continue-on-error: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.artifact_name }}
-          path: app/build/dist/*
+          path: app/build/release-assets/*
           if-no-files-found: error
           retention-days: 3
 
-      - name: Generate release notes
+      - name: 生成发布说明
+        id: notes
         env:
-          VERSION_TAG: ${{ steps.version.outputs.tag }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
-          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          TAG: ${{ steps.version.outputs.tag }}
+          FULL_VERSION: ${{ steps.version.outputs.full_version }}
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+          RELEASE_TYPE_LABEL: ${{ inputs.release_type || '预发布 (pre-release)' }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          PREV_TAG: ${{ steps.version.outputs.previous_tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          START_EPOCH: ${{ steps.meta.outputs.start_epoch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          APK_FILE: ${{ steps.package.outputs.apk_file }}
+          APK_SIZE: ${{ steps.package.outputs.apk_size }}
           APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
-          MAPPING_NAME: ${{ steps.package.outputs.mapping_name }}
+          MAPPING_FILE: ${{ steps.package.outputs.mapping_file }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
-          python3 scripts/release-notes.py \
-            --tag "$VERSION_TAG" \
-            --version-code "$VERSION_CODE" \
-            --release-type "$RELEASE_TYPE" \
-            --build-type "$BUILD_TYPE" \
-            --repo "$GITHUB_REPOSITORY" \
-            --sha "$GITHUB_SHA" \
-            --prev-tag "$PREV_TAG" \
-            --apk-name "$APK_NAME" \
-            --apk-sha256 "$APK_SHA256" \
-            --mapping-name "$MAPPING_NAME" \
-            --output "$RUNNER_TEMP/release-notes.md"
+          if [ -n "$RELEASE_TITLE" ]; then
+            title=$(printf '%s' "$RELEASE_TITLE" | tr '\r\n' ' ')
+          elif [ "$BUILD_TYPE" = "debug" ]; then
+            title="FurFlix ${TAG} (debug)"
+          else
+            title="FurFlix ${TAG}"
+          fi
+          echo "title=$title" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION_TAG: ${{ steps.version.outputs.tag }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
-          APK_PATH: ${{ steps.package.outputs.apk_path }}
-          APK_NAME: ${{ steps.package.outputs.apk_name }}
-          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
-          MAPPING_PATH: ${{ steps.package.outputs.mapping_path }}
-        run: |
-          set -euo pipefail
+          variant_label="arm64-v8a 正式包 (v8a，签名 Release APK)"
           if [ "$BUILD_TYPE" = "debug" ]; then
-            TITLE="FurFlix ${VERSION_TAG} (debug)"
-          else
-            TITLE="FurFlix ${VERSION_TAG}"
+            variant_label="全 ABI 调试包 (debug，含 LeakCanary，debug 签名，与正式签名包不可直接覆盖安装)"
           fi
 
-          ARGS=(
-            "$VERSION_TAG"
-            "$APK_PATH"
-          )
-          if [ -n "$MAPPING_PATH" ] && [ -f "$MAPPING_PATH" ]; then
-            ARGS+=("$MAPPING_PATH")
-          fi
-          ARGS+=(
-            --target "$GITHUB_SHA"
-            --title "$TITLE"
-            --notes-file "$RUNNER_TEMP/release-notes.md"
-          )
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            ARGS+=(--prerelease)
+          build_time=$(python3 -c "from datetime import datetime, timezone, timedelta; print(datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S (UTC+8)'))")
+          end_epoch=$(date +%s)
+          elapsed=$((end_epoch - START_EPOCH))
+          if [ "$elapsed" -ge 60 ]; then
+            build_duration="$((elapsed / 60))m $((elapsed % 60))s"
           else
-            ARGS+=(--latest)
+            build_duration="${elapsed}s"
           fi
 
-          RELEASE_URL=$(gh release create "${ARGS[@]}")
-          echo "Published release: $RELEASE_URL"
+          workflow_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          compare_target="$TAG"
+          if [ "$DRY_RUN" = "true" ]; then
+            compare_target="$SHORT_SHA"
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            full_changelog_url=$(COMPARE_TARGET="$compare_target" python3 -c "import os, urllib.parse; base = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']; print(base + '/compare/' + urllib.parse.quote(os.environ['PREV_TAG'], safe='.-_~') + '...' + urllib.parse.quote(os.environ['COMPARE_TARGET'], safe='.-_~'))")
+          else
+            full_changelog_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commits/${compare_target}"
+          fi
+
+          commits=""
+          if [ -n "$PREV_TAG" ] && git rev-parse --verify "${PREV_TAG}^{commit}" >/dev/null 2>&1; then
+            commits=$(git log --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" -n 50 || true)
+          fi
+          if [ -z "$commits" ]; then
+            commits=$(git log -1 --pretty=format:'- %s (`%h`)')
+          fi
 
           {
-            echo "### FurFlix 构建与发布摘要"
+            echo "## ${title}"
             echo ""
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
-            echo "| Tag | \`${VERSION_TAG}\` |"
-            echo "| versionName | \`${VERSION_NAME}\` |"
-            echo "| versionCode | \`${VERSION_CODE}\` |"
-            echo "| 发布渠道 | \`${RELEASE_TYPE}\` |"
-            echo "| 构建类型 | \`${BUILD_TYPE}\` |"
-            echo "| 安装包 | \`${APK_NAME}\` |"
+            echo "| 版本号 | \`${FULL_VERSION}\` |"
+            echo "| 发布类型 | ${RELEASE_TYPE_LABEL} |"
+            echo "| 构建变体 | ${variant_label} |"
+            echo "| 提交 | \`${SHORT_SHA}\` |"
+            echo "| 构建时间 | ${build_time}（耗时 ${build_duration}） |"
+            echo "| 产物 | \`${APK_FILE}\` (${APK_SIZE}) |"
             echo "| SHA-256 | \`${APK_SHA256}\` |"
-            echo "| GitHub Release | ${RELEASE_URL} |"
+            if [ -n "$MAPPING_FILE" ]; then
+              echo "| R8 混淆映射 | \`${MAPPING_FILE}\` |"
+            fi
+            echo ""
+            echo "### 变更摘要"
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              echo "自 \`${PREV_TAG}\` 以来的提交："
+              echo ""
+            fi
+            echo "$commits"
+            if [ "$SIGNING_MODE" = "ephemeral-self-signed" ]; then
+              echo ""
+              echo "> ⚠️ 本次构建未配置签名密钥，使用临时自签名证书；覆盖安装前需先卸载旧版本。"
+            fi
+            echo ""
+            echo "---"
+            echo ""
+            echo "- **Workflow Run**: ${workflow_run_url}"
+            echo "- **Full Changelog**: ${full_changelog_url}"
+            echo "- **构建时间**：${build_time}（耗时 ${build_duration}）"
+          } > release_notes.md
+
+      - name: 发布 GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ steps.meta.outputs.commit_sha }}
+          name: ${{ steps.notes.outputs.title }}
+          body_path: release_notes.md
+          prerelease: ${{ steps.meta.outputs.release_type == 'pre-release' }}
+          make_latest: ${{ steps.meta.outputs.release_type == 'release' && 'true' || 'false' }}
+          fail_on_unmatched_files: true
+          files: app/build/release-assets/*
+
+      - name: 写入运行摘要
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          ARTIFACT_OUTCOME: ${{ steps.upload_artifact.outcome }}
+        run: |
+          {
+            cat release_notes.md
+            if [ "$DRY_RUN" = "true" ]; then
+              echo ""
+              echo "> ℹ️ Dry run 模式：仅上传了 Actions Artifact，未创建 Tag 与 GitHub Release。"
+            elif [ "$ARTIFACT_OUTCOME" != "success" ]; then
+              echo ""
+              echo "> ⚠️ Actions Artifact 上传未成功（可能受私有仓库存储配额限制），构建产物已完整上传至 GitHub Release。"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
