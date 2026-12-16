@@ -92,9 +92,14 @@ import com.furflix.app.R
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.log.LogFileStore
 import com.furflix.app.data.repository.FurRepository
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -212,117 +217,128 @@ fun LogViewerScreen(
         reloadTail(scrollToBottom = wasNearBottom)
     }
 
-    Scaffold(
-        containerColor = Color.Black,
-        topBar = {
-            HazeTopAppBar(
-                title = {
-                    Column {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val topBarContent: @Composable (com.furflix.app.ui.glass.backdrop.Backdrop?) -> Unit = { barBackdrop ->
+        HazeTopAppBar(
+            title = {
+                Column {
+                    Text(
+                        text = stringResource(R.string.log_viewer_title),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (selectedMeta != null) {
+                        val sizeLabel = if (totalFileBytes <= 0L) {
+                            stringResource(R.string.log_viewer_file_size_empty)
+                        } else {
+                            Formatter.formatShortFileSize(context, totalFileBytes)
+                        }
                         Text(
-                            text = stringResource(R.string.log_viewer_title),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (selectedMeta != null) {
-                            val sizeLabel = if (totalFileBytes <= 0L) {
-                                stringResource(R.string.log_viewer_file_size_empty)
-                            } else {
-                                Formatter.formatShortFileSize(context, totalFileBytes)
-                            }
-                            Text(
-                                text = stringResource(
-                                    R.string.log_viewer_meta_summary,
-                                    sizeLabel,
-                                    loadedEntries.size
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { manualRefreshTick++ }) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.log_viewer_refresh)
-                        )
-                    }
-                    IconButton(
-                        enabled = selectedMeta != null,
-                        onClick = {
-                            val targetFile = selectedMeta?.file ?: return@IconButton
-                            scope.launch {
-                                val (text, truncated) = AppLog.readTailForCopy(targetFile)
-                                if (text.isBlank()) {
-                                    Toast.makeText(
-                                        context,
-                                        emptyToastText,
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    return@launch
-                                }
-                                copyToClipboard(context, "FurFlix Logs", text)
-                                Toast.makeText(
-                                    context,
-                                    if (truncated) copiedTailToastText else copiedToastText,
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = stringResource(R.string.log_viewer_copy_logs)
-                        )
-                    }
-                    IconButton(
-                        enabled = selectedMeta != null,
-                        onClick = {
-                            val targetFile = selectedMeta?.file ?: return@IconButton
-                            scope.launch {
-                                shareLogFile(
-                                    context = context,
-                                    file = targetFile,
-                                    shareTitle = shareTitleText,
-                                    shareFailedText = shareFailedText,
-                                    emptyText = emptyToastText
-                                )
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = stringResource(R.string.log_viewer_share_file)
-                        )
-                    }
-                    IconButton(
-                        enabled = selectedMeta != null,
-                        onClick = {
-                            val meta = selectedMeta ?: return@IconButton
-                            if (meta.isActive) {
-                                showClearActiveConfirm = true
-                            } else {
-                                pendingDeleteFile = meta
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = stringResource(R.string.log_viewer_clear)
+                            text = stringResource(
+                                R.string.log_viewer_meta_summary,
+                                sizeLabel,
+                                loadedEntries.size
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            )
+            },
+            hazeState = hazeState,
+            backdrop = barBackdrop,
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back)
+                    )
+                }
+            },
+            actions = {
+                IconButton(onClick = { manualRefreshTick++ }) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.log_viewer_refresh)
+                    )
+                }
+                IconButton(
+                    enabled = selectedMeta != null,
+                    onClick = {
+                        val targetFile = selectedMeta?.file ?: return@IconButton
+                        scope.launch {
+                            val (text, truncated) = AppLog.readTailForCopy(targetFile)
+                            if (text.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    emptyToastText,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@launch
+                            }
+                            copyToClipboard(context, "FurFlix Logs", text)
+                            Toast.makeText(
+                                context,
+                                if (truncated) copiedTailToastText else copiedToastText,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = stringResource(R.string.log_viewer_copy_logs)
+                    )
+                }
+                IconButton(
+                    enabled = selectedMeta != null,
+                    onClick = {
+                        val targetFile = selectedMeta?.file ?: return@IconButton
+                        scope.launch {
+                            shareLogFile(
+                                context = context,
+                                file = targetFile,
+                                shareTitle = shareTitleText,
+                                shareFailedText = shareFailedText,
+                                emptyText = emptyToastText
+                            )
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = stringResource(R.string.log_viewer_share_file)
+                    )
+                }
+                IconButton(
+                    enabled = selectedMeta != null,
+                    onClick = {
+                        val meta = selectedMeta ?: return@IconButton
+                        if (meta.isActive) {
+                            showClearActiveConfirm = true
+                        } else {
+                            pendingDeleteFile = meta
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = stringResource(R.string.log_viewer_clear)
+                    )
+                }
+            }
+        )
+    }
+
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) topBarContent(pageBackdrop)
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else Color.Black,
+        topBar = {
+            if (!glassEnabled) topBarContent(null)
         },
         floatingActionButton = {
             AnimatedVisibility(
@@ -357,8 +373,17 @@ fun LogViewerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = hazeState)
-                .padding(innerPadding)
+                .conditionalHazeSource(hazeState, glassEnabled)
+                .then(
+                    if (glassEnabled) {
+                        Modifier.padding(
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
+                            bottom = innerPadding.calculateBottomPadding()
+                        )
+                    } else {
+                        Modifier.padding(innerPadding)
+                    }
+                )
         ) {
             // 1. 日志存储路径卡片（完整展示本地目录 + 一键复制路径 + 打开所在文件夹）
             LogDirectoryCard(
@@ -544,6 +569,7 @@ fun LogViewerScreen(
                 }
             }
         }
+    }
     }
 
     // 删除单个日志文件确认

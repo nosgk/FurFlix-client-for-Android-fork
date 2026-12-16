@@ -116,11 +116,19 @@ import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.components.PawPullIndicator
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LiquidGlassTopEdgeScrim
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.backdrop.Backdrop
 import com.furflix.app.ui.glass.backdrop.layerBackdrop
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
+import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.glass.liquidGlass
-import dev.chrisbanes.haze.hazeSource
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.platform.LocalView
 
 import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
@@ -305,154 +313,162 @@ fun HomeScreen(
 
     val focusManager = LocalFocusManager.current
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
-    val ambientBackdrop = rememberLayerBackdrop()
     val pageBackdrop = rememberLayerBackdrop()
-    Box(modifier = Modifier.fillMaxSize()) {
-    if (glassEnabled) {
-        LiquidGlassAmbientBackground(
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(ambientBackdrop)
-        )
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topBarClearance = if (glassEnabled) statusBarTop + 68.dp else 0.dp
+
+    val topBarContent: @Composable (Backdrop?) -> Unit = { barBackdrop ->
+        AnimatedVisibility(
+            visible = barsVisible || selectionActive,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
+            exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (glassEnabled) {
+                    LiquidGlassTopEdgeScrim()
+                }
+                HazeTopAppBar(
+                    title = {
+                        if (selectionActive) {
+                            Text(
+                                text = stringResource(R.string.selection_mode_n, selection.ids.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Text(
+                                text = "FurFlix",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
+                    hazeState = hazeState,
+                    backdrop = barBackdrop,
+                    actions = {
+                        if (selectionActive) {
+                            val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
+                            IconButton(onClick = {
+                                val ids = when (selectedTab) {
+                                    0 -> viewModel.browseSubmissions.value
+                                    1 -> viewModel.latestSubmissions.value
+                                    else -> viewModel.searchSubmissions.value
+                                }.map { it.id }
+                                SelectionStore.selectAll(currentSource, ids)
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.DoneAll, contentDescription = stringResource(R.string.action_select_all), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { viewModel.batchFavorite(selection.ids.toList()) }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Favorite, contentDescription = stringResource(R.string.action_batch_favorite), tint = Color(0xFFFF007F), modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = {
+                                selection.ids.forEach { DownloadManager.enqueueDownload(context, it) }
+                                android.widget.Toast.makeText(context, batchQueuedText, android.widget.Toast.LENGTH_SHORT).show()
+                                SelectionStore.exit()
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Download, contentDescription = stringResource(R.string.action_batch_download), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { SelectionStore.exit() }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                        } else {
+                            IconButton(onClick = onNavigateToDownloads) {
+                                Icon(Icons.Default.Download, contentDescription = stringResource(R.string.nav_tab_downloads), tint = MaterialTheme.colorScheme.primary)
+                            }
+                            // NSFW toggle pill
+                            NsfwTogglePill(
+                                nsfwEnabled = nsfwEnabled,
+                                onToggle = {
+                                    viewModel.toggleNsfw()
+                                    coroutineScope.launch {
+                                        try {
+                                            scrollers[selectedTab]?.invoke()
+                                        } catch (_: Exception) {
+                                            // S-003:滚动/布局类取消异常,无用户可见后果,
+                                            // 按 ADR-0006 归为可忽略场景(不做静默吞掉的黑箱)。
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+
+                            // Gallery layout: grid → masonry → list
+                            // 搜索 tab 不显示：搜索页自有的 InlineFiltersRow 视图切换与其重复，
+                            // 双顶栏同现"两套画廊视图选项"即由此而来
+                            if (selectedTab != MainViewModel.TAB_SEARCH) {
+                                IconButton(
+                                    onClick = {
+                                        val next = when (viewMode) {
+                                            GalleryViewMode.GRID -> GalleryViewMode.MASONRY
+                                            GalleryViewMode.MASONRY -> GalleryViewMode.LIST
+                                            GalleryViewMode.LIST -> GalleryViewMode.GRID
+                                        }
+                                        pendingViewMode = next
+                                        coroutineScope.launch {
+                                            repository.saveViewMode(next)
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = when (viewMode) {
+                                            GalleryViewMode.GRID -> Icons.Default.GridView
+                                            GalleryViewMode.MASONRY -> Icons.Default.Dashboard
+                                            GalleryViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                        },
+                                        contentDescription = stringResource(R.string.cd_toggle_view_mode),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            // Show titles toggle
+                            // 刻意放在"非搜索 tab"判断之外：搜索结果页同样要能切卡片标题
+                            // （此前被包在视图切换的 if 里，搜索 tab 顶栏因此没有 'T'）
+                            IconButton(onClick = {
+                                pendingShowTitles = !showTitles
+                                coroutineScope.launch { repository.saveCardTitles(!showTitles) }
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Title,
+                                    contentDescription = stringResource(R.string.cd_toggle_titles),
+                                    tint = if (showTitles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            // Settings
+                            IconButton(onClick = onNavigateToSettings, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = stringResource(R.string.cd_settings),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
     }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
+        contentWindowInsets = if (glassEnabled) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         modifier = Modifier.pointerInput(Unit) {
             detectTapGestures(onTap = {
                 focusManager.clearFocus()
             })
         },
         topBar = {
-            AnimatedVisibility(
-                visible = barsVisible || selectionActive,
-                enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
-            ) {
-            HazeTopAppBar(
-                title = {
-                    if (selectionActive) {
-                        Text(
-                            text = stringResource(R.string.selection_mode_n, selection.ids.size),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Text(
-                            text = "FurFlix",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                },
-                hazeState = hazeState,
-                backdrop = if (glassEnabled) ambientBackdrop else null,
-                actions = {
-                    if (selectionActive) {
-                        val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
-                        IconButton(onClick = {
-                            val ids = when (selectedTab) {
-                                0 -> viewModel.browseSubmissions.value
-                                1 -> viewModel.latestSubmissions.value
-                                else -> viewModel.searchSubmissions.value
-                            }.map { it.id }
-                            SelectionStore.selectAll(currentSource, ids)
-                        }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.DoneAll, contentDescription = stringResource(R.string.action_select_all), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { viewModel.batchFavorite(selection.ids.toList()) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Favorite, contentDescription = stringResource(R.string.action_batch_favorite), tint = Color(0xFFFF007F), modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = {
-                            selection.ids.forEach { DownloadManager.enqueueDownload(context, it) }
-                            android.widget.Toast.makeText(context, batchQueuedText, android.widget.Toast.LENGTH_SHORT).show()
-                            SelectionStore.exit()
-                        }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Download, contentDescription = stringResource(R.string.action_batch_download), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { SelectionStore.exit() }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                    } else {
-                    IconButton(onClick = onNavigateToDownloads) {
-                        Icon(Icons.Default.Download, contentDescription = stringResource(R.string.nav_tab_downloads), tint = MaterialTheme.colorScheme.primary)
-                    }
-                    // NSFW toggle pill
-                    NsfwTogglePill(
-                        nsfwEnabled = nsfwEnabled,
-                        onToggle = { 
-                            viewModel.toggleNsfw()
-                            coroutineScope.launch {
-                                try {
-                                    scrollers[selectedTab]?.invoke()
-                                } catch (_: Exception) {
-                                    // S-003:滚动/布局类取消异常,无用户可见后果,
-                                    // 按 ADR-0006 归为可忽略场景(不做静默吞掉的黑箱)。
-                                }
-                            }
-                        },
-                        modifier = Modifier.padding(end = 8.dp)
-                    )
-
-                    // Gallery layout: grid → masonry → list
-                    // 搜索 tab 不显示：搜索页自有的 InlineFiltersRow 视图切换与其重复，
-                    // 双顶栏同现"两套画廊视图选项"即由此而来
-                    if (selectedTab != MainViewModel.TAB_SEARCH) {
-                    IconButton(
-                        onClick = {
-                            val next = when (viewMode) {
-                                GalleryViewMode.GRID -> GalleryViewMode.MASONRY
-                                GalleryViewMode.MASONRY -> GalleryViewMode.LIST
-                                GalleryViewMode.LIST -> GalleryViewMode.GRID
-                            }
-                            pendingViewMode = next
-                            coroutineScope.launch {
-                                repository.saveViewMode(next)
-                            }
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = when (viewMode) {
-                                GalleryViewMode.GRID -> Icons.Default.GridView
-                                GalleryViewMode.MASONRY -> Icons.Default.Dashboard
-                                GalleryViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
-                            },
-                            contentDescription = stringResource(R.string.cd_toggle_view_mode),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    }
-
-                    // Show titles toggle
-                    // 刻意放在"非搜索 tab"判断之外：搜索结果页同样要能切卡片标题
-                    // （此前被包在视图切换的 if 里，搜索 tab 顶栏因此没有 'T'）
-                    IconButton(onClick = {
-                        pendingShowTitles = !showTitles
-                        coroutineScope.launch { repository.saveCardTitles(!showTitles) }
-                    }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Title,
-                            contentDescription = stringResource(R.string.cd_toggle_titles),
-                            tint = if (showTitles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    // Settings
-                    IconButton(onClick = onNavigateToSettings, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = stringResource(R.string.cd_settings),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    }
-                }
-            )
+            if (!glassEnabled) {
+                topBarContent(null)
             }
         }
     ) { padding ->
@@ -577,14 +593,17 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                     .nestedScroll(nestedScrollConnection)
             ) {
+                if (glassEnabled) {
+                    LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+                }
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .hazeSource(state = hazeState)
-                        .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
+                        .conditionalHazeSource(hazeState, glassEnabled)
                         // 下拉时内容整体下移(橡皮筋),松手 spring 回弹;
                         // graphicsLayer 只改绘制位置,不影响命中测试与 Pager 滑动
                         .graphicsLayer { translationY = contentTranslationY },
@@ -598,7 +617,7 @@ fun HomeScreen(
                         val gridPadding = if (isList) 12.dp else 6.dp
                         val itemSpacing = if (isList) 12.dp else 4.dp
                         val compact = !isList
-                        val bottomBarClearance = 120.dp
+                        val bottomBarClearance = 120.dp + if (glassEnabled) navBarBottom else 0.dp
                         val submissions = if (page == 0) browseSubmissions else latestSubmissions
                         val pagePagination = if (page == 0) browsePagination else latestPagination
 
@@ -744,7 +763,7 @@ fun HomeScreen(
                                     contentPadding = PaddingValues(
                                         start = gridPadding,
                                         end = gridPadding,
-                                        top = gridPadding,
+                                        top = gridPadding + topBarClearance,
                                         bottom = gridPadding + bottomBarClearance
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
@@ -853,7 +872,7 @@ fun HomeScreen(
                                     contentPadding = PaddingValues(
                                         start = gridPadding,
                                         end = gridPadding,
-                                        top = gridPadding,
+                                        top = gridPadding + topBarClearance,
                                         bottom = gridPadding + bottomBarClearance
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
@@ -924,11 +943,16 @@ fun HomeScreen(
                             exit = fadeOut() + slideOutVertically { -it / 2 },
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(start = 12.dp, top = 8.dp)
+                                .padding(start = 12.dp, top = 8.dp + topBarClearance)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = Color.Black.copy(alpha = 0.55f)
+                            Box(
+                                modifier = if (glassEnabled) {
+                                    Modifier.liquidGlassChip()
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -937,14 +961,14 @@ fun HomeScreen(
                                     Icon(
                                         Icons.Default.CloudOff,
                                         contentDescription = null,
-                                        tint = Color.White.copy(alpha = 0.8f),
+                                        tint = Color.White.copy(alpha = 0.85f),
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.list_restored_from_cache),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.85f)
+                                        color = Color.White.copy(alpha = 0.90f)
                                     )
                                 }
                             }
@@ -993,7 +1017,21 @@ fun HomeScreen(
                         }
 
                         
+                        val searchTopSpacer by androidx.compose.animation.core.animateDpAsState(
+                            targetValue = if (!glassEnabled) {
+                                0.dp
+                            } else if (barsVisible || !hasSearched || showFilters || selectionActive) {
+                                topBarClearance
+                            } else {
+                                statusBarTop
+                            },
+                            animationSpec = tween(200),
+                            label = "searchTopClearance"
+                        )
                         Column(modifier = Modifier.fillMaxSize()) {
+                        if (searchTopSpacer > 0.dp) {
+                            Spacer(modifier = Modifier.height(searchTopSpacer))
+                        }
                         
                         val tagSuggestions by viewModel.tagSuggestions.collectAsState()
                         // 服务端检索统计（#query-stats）：逐词命中 + 结果区间 + 耗时
@@ -1102,7 +1140,21 @@ fun HomeScreen(
 
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (!hasSearched) {
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            val searchTopSpacer by androidx.compose.animation.core.animateDpAsState(
+                            targetValue = if (!glassEnabled) {
+                                0.dp
+                            } else if (barsVisible || !hasSearched || showFilters || selectionActive) {
+                                topBarClearance
+                            } else {
+                                statusBarTop
+                            },
+                            animationSpec = tween(200),
+                            label = "searchTopClearance"
+                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                        if (searchTopSpacer > 0.dp) {
+                            Spacer(modifier = Modifier.height(searchTopSpacer))
+                        }
                             // Search presets — full (query + filters) snapshots, one tap replays
                             if (searchPresets.isNotEmpty()) {
                                 Column(
@@ -1122,10 +1174,25 @@ fun HomeScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         searchPresets.forEach { preset ->
-                                            Surface(
-                                                shape = RoundedCornerShape(16.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                                                onClick = { viewModel.loadSearch(preset.query, preset.filters) }
+                                            val presetInteraction = remember { MutableInteractionSource() }
+                                            Box(
+                                                modifier = Modifier
+                                                    .then(
+                                                        if (glassEnabled) {
+                                                            Modifier
+                                                                .liquidPressFeedback(presetInteraction)
+                                                                .liquidGlassChip(selected = true)
+                                                        } else {
+                                                            Modifier
+                                                                .clip(RoundedCornerShape(16.dp))
+                                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                                                        }
+                                                    )
+                                                    .clickable(
+                                                        interactionSource = presetInteraction,
+                                                        indication = null,
+                                                        onClick = { viewModel.loadSearch(preset.query, preset.filters) }
+                                                    )
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1192,17 +1259,31 @@ fun HomeScreen(
                                     ) {
                                         recentSearches.forEach { query ->
                                             val displayQuery = query.replace("@keywords ", "#")
+                                            val recentInteraction = remember { MutableInteractionSource() }
 
-                                            Surface(
-                                                shape = RoundedCornerShape(16.dp),
-                                                color = DarkSurfaceVariant,
-                                                onClick = { viewModel.loadSearch(query) }
+                                            Box(
+                                                modifier = Modifier
+                                                    .then(
+                                                        if (glassEnabled) {
+                                                            Modifier
+                                                                .liquidPressFeedback(recentInteraction)
+                                                                .liquidGlassChip()
+                                                        } else {
+                                                            Modifier
+                                                                .clip(RoundedCornerShape(16.dp))
+                                                                .background(DarkSurfaceVariant)
+                                                        }
+                                                    )
+                                                    .clickable(
+                                                        interactionSource = recentInteraction,
+                                                        indication = null,
+                                                        onClick = { viewModel.loadSearch(query) }
+                                                    )
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    // Removed Icon here
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text(
                                                         text = displayQuery,
@@ -1544,6 +1625,7 @@ fun HomeScreen(
                             scrollToTopTrigger = profileScrollToTopTrigger,
                             onRegisterScrollSource = { source -> registerScrollSource(3, source) },
                             barsVisible = barsVisible,
+                            topClearance = topBarClearance,
                             onMyFavoritesActiveChanged = { profileFavoritesActive = it },
                             viewModel = watchlistViewModel
                         )
@@ -1553,12 +1635,19 @@ fun HomeScreen(
             }
             } // close Box(nestedScroll)
 
+            // Floating Liquid Glass Top Bar (edge-to-edge overlay refracting scrolling artwork)
+            if (glassEnabled) {
+                Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                    topBarContent(pageBackdrop)
+                }
+            }
+
             // Pull indicator overlay — drawn on top of everything
             if (pullProgress > 0f || isRefreshing) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
+                        .padding(top = 12.dp + topBarClearance)
                         .size(56.dp)
                         .then(
                             if (glassEnabled) {
@@ -1594,8 +1683,9 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .then(if (glassEnabled) Modifier.navigationBarsPadding() else Modifier)
                     .offset(y = bottomBarOffset)
-                    .padding(horizontal = 24.dp, vertical = 24.dp)
+                    .padding(horizontal = 24.dp, vertical = 20.dp)
                     .fillMaxWidth()
                     .height(64.dp)
             ) {
@@ -1705,6 +1795,9 @@ fun NsfwTogglePill(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
     val backgroundColor by animateColorAsState(
         targetValue = if (nsfwEnabled) Color(0xFFFF007F).copy(alpha = 0.15f) else Rating_General.copy(alpha = 0.15f),
         label = "bg_color"
@@ -1716,17 +1809,30 @@ fun NsfwTogglePill(
     val text = if (nsfwEnabled) "NSFW" else "SFW"
     val icon = if (nsfwEnabled) Icons.Default.LocalFireDepartment else Icons.Default.Shield
 
-    Surface(
-        color = backgroundColor,
-        shape = RoundedCornerShape(16.dp),
+    Box(
         modifier = modifier
             .height(32.dp)
-            .clickable(onClick = onToggle)
-            .border(
-                1.dp,
-                contentColor.copy(alpha = 0.3f),
-                RoundedCornerShape(16.dp)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource, pressedScale = 0.94f)
+                        .liquidGlassChip(selected = true, accentColor = contentColor, shape = CircleShape)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(backgroundColor)
+                        .border(1.dp, contentColor.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                }
             )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (glassEnabled) performGlassClick(view)
+                    onToggle()
+                }
+            ),
+        contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

@@ -38,14 +38,15 @@ import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.DownloadFilenameTemplateDialog
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.components.UserAvatar
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
 import com.furflix.app.ui.glass.LiquidGlassScreenHost
 import com.furflix.app.ui.glass.LiquidGlassToggle
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 
 @Composable
@@ -142,7 +143,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
-                .hazeSource(state = hazeState)
+                .conditionalHazeSource(hazeState, glassEnabled)
         ) {
             Column(
                 modifier = Modifier
@@ -404,12 +405,7 @@ fun SettingsScreen(
 
     if (showDownloadOpenTargetDialog) {
         Dialog(onDismissRequest = { showDownloadOpenTargetDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            SettingsDialogSurface {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.OpenInNew, color = MaterialTheme.colorScheme.primary)
@@ -495,12 +491,7 @@ fun SettingsScreen(
 
     if (showLogLevelDialog) {
         Dialog(onDismissRequest = { showLogLevelDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            SettingsDialogSurface {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.BugReport, color = MaterialTheme.colorScheme.primary)
@@ -578,12 +569,7 @@ fun SettingsScreen(
 
     if (showLanguageDialog) {
         Dialog(onDismissRequest = { showLanguageDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            SettingsDialogSurface {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.Language, color = MaterialTheme.colorScheme.primary)
@@ -671,12 +657,7 @@ fun SettingsScreen(
 
     if (showDownloadMethodDialog) {
         Dialog(onDismissRequest = { showDownloadMethodDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            SettingsDialogSurface {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.FileCopy, color = MaterialTheme.colorScheme.primary)
@@ -781,12 +762,7 @@ fun SettingsScreen(
         }
 
         Dialog(onDismissRequest = { showDownloadFolderDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            SettingsDialogSurface {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DialogIconTile(icon = Icons.Default.FolderSpecial, color = MaterialTheme.colorScheme.primary)
@@ -1237,4 +1213,26 @@ fun logLevelLabel(name: String): String = when (name) {
     "ERROR" -> stringResource(R.string.log_level_error)
     "OFF" -> stringResource(R.string.log_level_off)
     else -> stringResource(R.string.log_level_info)
+}
+
+@Composable
+internal fun SettingsDialogSurface(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    if (glassEnabled) {
+        LiquidGlassDialogSurface(modifier = modifier.fillMaxWidth()) {
+            content()
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            content()
+        }
+    }
 }

@@ -1,6 +1,9 @@
 package com.furflix.app.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
@@ -61,6 +64,8 @@ import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.rememberTranslationEntry
 import com.furflix.app.translate.ui.rememberTranslationPrefs
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.theme.*
 
 /**
@@ -112,12 +117,26 @@ fun SubmissionCard(
         }
         wasSelected = isSelected
     }
-    // 按压态反馈：轻微缩小（水波纹由 Card 自带 indication 提供）
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val cornerDp = if (glassEnabled) {
+        glassStyle.scaledCorner(if (compact) 12.dp else 18.dp)
+    } else {
+        if (compact) 8.dp else 12.dp
+    }
+    val outerShape = RoundedCornerShape(cornerDp)
+    val rimAlpha = if (glassEnabled) (0.18f * glassStyle.highlight.coerceIn(0f, 2f)).coerceIn(0f, 0.42f) else 0f
+
+    // 按压态反馈：轻微缩小（Liquid Glass 下用弹性弹簧反馈）
     val cardInteractionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val cardPressed by cardInteractionSource.collectIsPressedAsState()
     val cardScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (cardPressed) 0.97f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(120),
+        targetValue = if (cardPressed) 0.968f else 1f,
+        animationSpec = if (glassEnabled) {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+        } else {
+            androidx.compose.animation.core.tween(120)
+        },
         label = "cardPressScale"
     )
     Card(
@@ -134,17 +153,31 @@ fun SubmissionCard(
                 onClick = onClick,
                 onLongClick = hapticLongClick
             ),
-        shape = RoundedCornerShape(if (compact) 8.dp else 12.dp),
+        shape = outerShape,
         colors = CardDefaults.cardColors(
-            containerColor = CardDark
+            containerColor = if (glassEnabled) Color(0xFF141822).copy(alpha = 0.68f) else CardDark
         ),
+        border = when {
+            isSelected -> BorderStroke(1.5.dp, FA_Accent)
+            glassEnabled && rimAlpha > 0.01f -> BorderStroke(
+                width = 0.65.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = rimAlpha),
+                        Color.White.copy(alpha = rimAlpha * 0.25f),
+                        Color.White.copy(alpha = rimAlpha * 0.55f)
+                    )
+                )
+            )
+            else -> null
+        },
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column {
             val cardShape = if (!showTitle || compact)
-                RoundedCornerShape(if (compact) 8.dp else 12.dp)
+                outerShape
             else
-                RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
             var imageLoaded by remember { mutableStateOf(false) }
 
             // Masonry passes the parsed thumbnail ratio so the card pre-sizes to
@@ -368,22 +401,24 @@ fun SubmissionCard(
 
                 // Rating badge
                 if (submission.rating.isNotEmpty()) {
+                    val ratingColor = when {
+                        submission.rating.contains("General", true) -> Rating_General
+                        submission.rating.contains("Mature", true)  -> Rating_Mature
+                        submission.rating.contains("Adult", true)   -> Rating_Adult
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                     Surface(
                         modifier = Modifier
-                            .padding(if (compact) 4.dp else 8.dp)
+                            .padding(if (compact) 5.dp else 8.dp)
                             .align(Alignment.TopStart),
-                        shape = RoundedCornerShape(if (compact) 4.dp else 6.dp),
-                        color = when {
-                            submission.rating.contains("General", true) -> Rating_General
-                            submission.rating.contains("Mature", true)  -> Rating_Mature
-                            submission.rating.contains("Adult", true)   -> Rating_Adult
-                            else -> MaterialTheme.colorScheme.primary
-                        }
+                        shape = if (glassEnabled) CircleShape else RoundedCornerShape(if (compact) 4.dp else 6.dp),
+                        color = if (glassEnabled) ratingColor.copy(alpha = 0.82f) else ratingColor,
+                        border = if (glassEnabled) BorderStroke(0.6.dp, Color.White.copy(alpha = 0.35f)) else null
                     ) {
                         Text(
                             text = submission.rating.take(1),
-                            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 2.dp),
-                            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = if (compact) 5.dp else 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
                             color = Color.White
                         )
                     }

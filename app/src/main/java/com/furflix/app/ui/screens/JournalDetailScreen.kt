@@ -60,7 +60,14 @@ import com.furflix.app.translate.ui.translationErrorText
 import com.furflix.app.ui.components.CommentsSection
 import com.furflix.app.ui.components.ErrorState
 import com.furflix.app.ui.components.HtmlTextView
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.DarkBackground
@@ -69,7 +76,6 @@ import com.furflix.app.ui.theme.MutedText
 import com.furflix.app.ui.theme.SubtleGray
 import com.furflix.app.viewmodel.JournalDetailViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -85,13 +91,8 @@ fun JournalDetailScreen(
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
     val hazeState = remember { HazeState() }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DarkBackground)
-            .hazeSource(state = hazeState)
-    ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val topBarContent: @Composable (com.furflix.app.ui.glass.backdrop.Backdrop?) -> Unit = { barBackdrop ->
         HazeTopAppBar(
             title = {
                 Text(
@@ -102,6 +103,7 @@ fun JournalDetailScreen(
                 )
             },
             hazeState = hazeState,
+            backdrop = barBackdrop,
             navigationIcon = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.IconButton(onClick = onBack) {
@@ -121,6 +123,22 @@ fun JournalDetailScreen(
                 }
             }
         )
+    }
+
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) topBarContent(pageBackdrop)
+        }
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (glassEnabled) Modifier else Modifier.background(DarkBackground))
+            .conditionalHazeSource(hazeState, glassEnabled)
+    ) {
+        if (!glassEnabled) {
+            topBarContent(null)
+        }
 
         when {
             isLoading && detail == null -> {
@@ -133,7 +151,7 @@ fun JournalDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Spacer(modifier = Modifier.height(40.dp))
+                    Spacer(modifier = Modifier.height(if (glassEnabled) 120.dp else 40.dp))
                     ErrorState(message = errorMessage ?: "")
                     TextButton(onClick = { viewModel.load() }) {
                         Text(stringResource(R.string.downloads_retry))
@@ -146,6 +164,7 @@ fun JournalDetailScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -153,7 +172,9 @@ private fun JournalDetailContent(
     journal: Journal,
     onAuthorClick: (String) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val scrollState = rememberScrollState()
+    val topInset = if (glassEnabled) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp else 12.dp
     androidx.compose.runtime.CompositionLocalProvider(
         com.furflix.app.translate.ui.LocalTranslationScrolling provides scrollState.isScrollInProgress
     ) {
@@ -161,7 +182,7 @@ private fun JournalDetailContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(start = 16.dp, end = 16.dp, top = topInset, bottom = 12.dp)
     ) {
         // ── 标题（双语翻译：原文恒显，译文按类别显示方式跟进）──
         val prefs = rememberTranslationPrefs()
@@ -303,9 +324,16 @@ private fun JournalDetailContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CardBackground)
-                    .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassCard(baseCorner = 20.dp)
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(CardBackground)
+                                .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                        }
+                    )
                     .padding(16.dp)
                     .animateContentSize()
             ) {
@@ -379,9 +407,16 @@ private fun JournalDetailContent(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CardBackground)
-                    .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassCard(baseCorner = 20.dp)
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(CardBackground)
+                                .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                        }
+                    )
                     .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {

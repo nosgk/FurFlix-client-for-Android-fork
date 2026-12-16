@@ -54,6 +54,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.furflix.app.R
 import com.furflix.app.data.download.DownloadFilenameTemplate
 import com.furflix.app.data.download.FilenameToken
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import androidx.compose.ui.graphics.Color
 
 private data class TemplateTokenUi(
     val insertText: String,
@@ -117,19 +120,12 @@ fun DownloadFilenameTemplateDialog(
         )
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .heightIn(max = 680.dp)
-        ) {
+        val dialogContent: @Composable () -> Unit = {
             Column(modifier = Modifier.padding(20.dp)) {
                 // 标题区
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -375,6 +371,28 @@ fun DownloadFilenameTemplateDialog(
                         Text(stringResource(R.string.action_save))
                     }
                 }
+            }
+        }
+        if (glassEnabled) {
+            LiquidGlassDialogSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .heightIn(max = 680.dp)
+            ) {
+                dialogContent()
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .heightIn(max = 680.dp)
+            ) {
+                dialogContent()
             }
         }
     }

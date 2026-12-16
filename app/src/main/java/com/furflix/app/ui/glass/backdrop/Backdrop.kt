@@ -125,23 +125,36 @@ internal val DefaultOnDraw: ContentDrawScope.() -> Unit = { drawContent() }
 @Composable
 fun rememberLayerBackdrop(
     graphicsLayer: GraphicsLayer = rememberGraphicsLayer(),
-    onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw
+    onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw,
+    staticKey: Any? = null
 ): LayerBackdrop {
     return remember(graphicsLayer, onDraw) {
         graphicsLayer.compositingStrategy = CompositingStrategy.Offscreen
-        LayerBackdrop(graphicsLayer, onDraw)
+        LayerBackdrop(graphicsLayer, onDraw, isStatic = staticKey != null, staticKey = staticKey)
+    }.also { backdrop ->
+        if (staticKey != null && backdrop.staticKey != staticKey) {
+            backdrop.staticKey = staticKey
+            backdrop.staticDirty = true
+        }
     }
 }
 
 @Stable
 class LayerBackdrop internal constructor(
     val graphicsLayer: GraphicsLayer,
-    internal val onDraw: ContentDrawScope.() -> Unit
+    internal val onDraw: ContentDrawScope.() -> Unit,
+    internal val isStatic: Boolean = false,
+    internal var staticKey: Any? = null
 ) : Backdrop {
 
     override val isCoordinatesDependent: Boolean = true
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
+
+    /** Dirty tracking for static backdrops (e.g. ambient mesh) so scroll frames skip re-recording. */
+    internal var staticDirty: Boolean = true
+    internal var lastRecordedWidth: Float = -1f
+    internal var lastRecordedHeight: Float = -1f
 
     /**
      * Re-entrancy guard: guarantees a glass surface accidentally placed inside a layer
@@ -231,21 +244,34 @@ private class LayerBackdropNode(
             drawContent()
             return
         }
+        val sizeChanged = backdrop.lastRecordedWidth != size.width || backdrop.lastRecordedHeight != size.height
+        val needsRecord = !backdrop.isStatic || backdrop.staticDirty || sizeChanged || layer.size.width <= 0
+
         if (backdrop.onDraw === DefaultOnDraw) {
-            backdrop.isRecording = true
-            try {
-                recordLayer(this@LayerBackdropNode, layer) { this@draw.drawContent() }
-            } finally {
-                backdrop.isRecording = false
+            if (needsRecord) {
+                backdrop.isRecording = true
+                try {
+                    recordLayer(this@LayerBackdropNode, layer) { this@draw.drawContent() }
+                    backdrop.lastRecordedWidth = size.width
+                    backdrop.lastRecordedHeight = size.height
+                    backdrop.staticDirty = false
+                } finally {
+                    backdrop.isRecording = false
+                }
             }
             drawLayer(layer)
         } else {
             drawContent()
-            backdrop.isRecording = true
-            try {
-                recordLayer(this@LayerBackdropNode, layer) { backdrop.onDraw(this@draw) }
-            } finally {
-                backdrop.isRecording = false
+            if (needsRecord) {
+                backdrop.isRecording = true
+                try {
+                    recordLayer(this@LayerBackdropNode, layer) { backdrop.onDraw(this@draw) }
+                    backdrop.lastRecordedWidth = size.width
+                    backdrop.lastRecordedHeight = size.height
+                    backdrop.staticDirty = false
+                } finally {
+                    backdrop.isRecording = false
+                }
             }
         }
     }

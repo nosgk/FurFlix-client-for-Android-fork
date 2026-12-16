@@ -44,6 +44,13 @@ import com.furflix.app.R
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.remote.FurAffinityScraper
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.window.Dialog
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidPressFeedback
 import com.furflix.app.ui.theme.*
 
 /** 长按给触觉确认，与画廊卡片长按多选一致。 */
@@ -69,14 +76,27 @@ fun WatchlistItem(
         FurAffinityScraper.resolveAvatarUrl(user.avatarUrl, user.username)
     }
     val haptic = LocalHapticFeedback.current
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val interactionSource = remember { MutableInteractionSource() }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DarkSurface)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource)
+                        .liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DarkSurface)
+                }
+            )
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick,
                 onLongClick = longPressWithHaptic(haptic, onLongClick)
             )
@@ -139,13 +159,28 @@ fun WatchlistGridItem(
     val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = 2, isList = false)
     val quality = LocalThumbnailQuality.current
     val haptic = LocalHapticFeedback.current
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(18.dp) else 16.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DarkSurface)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource)
+                        .liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(cardShape)
+                        .background(DarkSurface)
+                }
+            )
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick,
                 onLongClick = longPressWithHaptic(haptic, onLongClick)
             )
@@ -240,7 +275,49 @@ fun UserNoteDialog(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     var text by remember { mutableStateOf(currentNote) }
+    if (glassEnabled) {
+        Dialog(onDismissRequest = onDismiss) {
+            LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = stringResource(R.string.user_note_title, user.displayName),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        placeholder = { Text(stringResource(R.string.user_note_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (currentNote.isNotEmpty()) {
+                            TextButton(onClick = { onSave("") }) {
+                                Text(stringResource(R.string.user_note_clear), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.action_cancel), color = Color.White.copy(alpha = 0.72f))
+                        }
+                        TextButton(onClick = { onSave(text) }) {
+                            Text(stringResource(R.string.action_save), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSurface,

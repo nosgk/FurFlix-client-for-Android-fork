@@ -56,13 +56,13 @@ import com.furflix.app.ui.components.GalleryScrollMemory
 import com.furflix.app.ui.components.TimelineNode
 import com.furflix.app.ui.components.lazyGridHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
-import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
-import com.furflix.app.ui.glass.backdrop.layerBackdrop
-import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.*
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 
 data class DownloadMeta(
@@ -171,25 +171,14 @@ fun DownloadsScreen(
     }
 
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
-    val ambientBackdrop = rememberLayerBackdrop()
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (glassEnabled) {
-            LiquidGlassAmbientBackground(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(ambientBackdrop)
-            )
-        }
-    Scaffold(
-        topBar = {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = barsVisible,
-                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)) +
-                    androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(200)) { -it },
-                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +
-                    androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { -it }
-            ) {
+    val topBarContent: @Composable (com.furflix.app.ui.glass.backdrop.Backdrop?) -> Unit = { barBackdrop ->
+        androidx.compose.animation.AnimatedVisibility(
+            visible = barsVisible,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)) +
+                androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(200)) { -it },
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +
+                androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { -it }
+        ) {
             HazeTopAppBar(
                 title = {
                     Text(
@@ -200,7 +189,7 @@ fun DownloadsScreen(
                     )
                 },
                 hazeState = hazeState,
-                backdrop = if (glassEnabled) ambientBackdrop else null,
+                backdrop = barBackdrop,
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface)
@@ -228,6 +217,20 @@ fun DownloadsScreen(
                     }
                 }
             )
+        }
+    }
+
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                topBarContent(pageBackdrop)
+            }
+        }
+    ) {
+    Scaffold(
+        topBar = {
+            if (!glassEnabled) {
+                topBarContent(null)
             }
         },
         containerColor = if (glassEnabled) Color.Transparent else DarkBackground
@@ -235,8 +238,17 @@ fun DownloadsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .hazeSource(state = hazeState)
+                .then(
+                    if (glassEnabled) {
+                        Modifier.padding(
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 66.dp,
+                            bottom = paddingValues.calculateBottomPadding()
+                        )
+                    } else {
+                        Modifier.padding(paddingValues)
+                    }
+                )
+                .conditionalHazeSource(hazeState, glassEnabled)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // 实时任务面板：排队/下载中/失败的任务置顶展示
@@ -455,10 +467,16 @@ private fun DownloadCard(
 
     val displayAuthor = if (meta != null && meta.author != "Unknown" && meta.author.isNotBlank()) "@${meta.author}" else null
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val corner = if (glassEnabled) glassStyle.scaledCorner(18.dp) else 14.dp
+
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 18.dp) else Modifier),
+        shape = RoundedCornerShape(corner),
+        colors = CardDefaults.cardColors(containerColor = if (glassEnabled) Color.Transparent else DarkSurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column {
@@ -470,7 +488,7 @@ private fun DownloadCard(
                         if (useOriginalRatio) Modifier.aspectRatio(item.ratio.coerceIn(0.45f, 2.2f))
                         else Modifier.aspectRatio(1f)
                     )
-                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                    .clip(RoundedCornerShape(topStart = corner, topEnd = corner))
                     .clickable { onOpen(item) }
             ) {
                 val previewUri = if (item.isImage) item.uri else item.sidecarThumbUri
@@ -642,10 +660,13 @@ private fun DownloadTaskRow(task: DownloadTask, onRetry: () -> Unit) {
     val context = LocalContext.current
     val failed = task.status == DownloadStatus.FAILED
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 16.dp) else Modifier),
+        shape = RoundedCornerShape(if (glassEnabled) 16.dp else 12.dp),
+        colors = CardDefaults.cardColors(containerColor = if (glassEnabled) Color.Transparent else DarkSurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(

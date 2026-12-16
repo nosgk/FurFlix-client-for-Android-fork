@@ -66,11 +66,11 @@ import com.furflix.app.ui.glass.LiquidGlassSlider
 import com.furflix.app.ui.glass.LiquidGlassToggle
 import com.furflix.app.ui.glass.LocalGlassAccent
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.theme.AppIcon
 import com.furflix.app.ui.theme.ThemePreference
 import com.furflix.app.utils.IconManager
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -197,7 +197,7 @@ fun AppearanceSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
-                .hazeSource(state = hazeState)
+                .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 16.dp,

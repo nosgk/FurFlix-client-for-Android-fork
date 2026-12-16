@@ -75,9 +75,18 @@ import com.furflix.app.translate.data.TranslationSettings
 import com.furflix.app.translate.data.TranslationUiPrefs
 import com.furflix.app.translate.data.StoryGranularity
 import com.furflix.app.translate.data.TRANSLATION_LANGUAGES
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.graphics.Color
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LiquidGlassToggle
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -106,28 +115,56 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
     var modeDialogCategory by remember { mutableStateOf<TranslationCategory?>(null) }
 
     val hazeState = remember { HazeState() }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.translation_title)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    androidx.compose.material3.IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.translation_title)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        androidx.compose.material3.IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.translation_title)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        androidx.compose.material3.IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .hazeSource(state = hazeState)
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding))
+                .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (glassEnabled) {
+                        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp
+                    } else {
+                        8.dp
+                    },
+                    bottom = if (glassEnabled) padding.calculateBottomPadding() + 8.dp else 8.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SectionTitle(stringResource(R.string.settings_general))
@@ -372,6 +409,7 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(16.dp))
         }
     }
+    }
 
     if (showDocTranslation) {
         DocumentTranslationSettingsDialog(onDismiss = { showDocTranslation = false })
@@ -500,6 +538,16 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    if (glassEnabled) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassCard(baseCorner = 22.dp),
+            content = content
+        )
+        return
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -512,10 +560,12 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun CardDivider() {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     androidx.compose.material3.HorizontalDivider(
         modifier = Modifier.padding(start = 54.dp),
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        color = if (glassEnabled) Color.White.copy(alpha = 0.10f)
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
     )
 }
 
@@ -526,6 +576,7 @@ private fun SwitchRow(
     checked: Boolean,
     onChecked: (Boolean) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -546,7 +597,15 @@ private fun SwitchRow(
             )
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChecked)
+        if (glassEnabled) {
+            LiquidGlassToggle(
+                checked = checked,
+                onCheckedChange = onChecked,
+                accentColor = MaterialTheme.colorScheme.primary
+            )
+        } else {
+            Switch(checked = checked, onCheckedChange = onChecked)
+        }
     }
 }
 
@@ -648,13 +707,9 @@ private fun <T> SelectionDialog(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        val dialogBody: @Composable () -> Unit = {
             Column(modifier = Modifier.padding(24.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.foundation.layout.Box(
@@ -712,6 +767,20 @@ private fun <T> SelectionDialog(
                         }
                     }
                 }
+            }
+        }
+        if (glassEnabled) {
+            LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                dialogBody()
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                dialogBody()
             }
         }
     }

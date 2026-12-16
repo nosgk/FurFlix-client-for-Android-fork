@@ -6,6 +6,7 @@ import com.furflix.app.R
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -82,6 +84,9 @@ import com.furflix.app.ui.components.lazyListHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
 import com.furflix.app.ui.components.rememberEstimatedCardWidthPx
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.liquidFrostedSurface
 import com.furflix.app.ui.theme.*
 import com.furflix.app.data.local.UserBannerStore
 import com.furflix.app.data.model.GalleryPaginationLogic
@@ -116,6 +121,7 @@ fun ProfileScreen(
     onRegisterScrollSource: (((() -> Pair<Int, Int>?)?)) -> Unit = {},
     /** 顶底栏是否可见（由外层随滚动显隐状态驱动）；本页自有的页签行跟随它一起收起 */
     barsVisible: Boolean = true,
+    topClearance: Dp = 0.dp,
     onMyFavoritesActiveChanged: (Boolean) -> Unit = {},
     viewModel: WatchlistViewModel = viewModel()
 ) {
@@ -236,20 +242,48 @@ fun ProfileScreen(
         }
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val animatedTopClearance by animateDpAsState(
+        targetValue = if (topClearance <= 0.dp) {
+            0.dp
+        } else if (barsVisible || favSelectionActive || histSelectionActive) {
+            topClearance
+        } else {
+            statusBarTop
+        },
+        animationSpec = tween(200),
+        label = "profileTopClearance"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
+            .then(if (glassEnabled) Modifier else Modifier.background(DarkBackground))
     ) {
+        if (animatedTopClearance > 0.dp) {
+            Spacer(modifier = Modifier.height(animatedTopClearance))
+        }
         // 多选操作条：收藏栏=批量取消收藏，历史栏=批量删除历史（与首页多选同一套交互）
         if (favSelectionActive || histSelectionActive) {
             val selectAllSource = if (favSelectionActive) SELECTION_SOURCE_FAVORITES else SELECTION_SOURCE_HISTORY
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidFrostedSurface(
+                                shape = RoundedCornerShape(glassStyle.scaledCorner(16.dp)),
+                                accentTint = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        }
+                    )
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),

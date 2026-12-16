@@ -27,12 +27,17 @@ import androidx.compose.ui.unit.dp
 import com.furflix.app.R
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.furflix.app.data.model.Submission
+import androidx.compose.ui.graphics.Color
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.components.SubmissionCard
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
 import com.furflix.app.ui.theme.SubtleGray
 import com.furflix.app.viewmodel.FiltersViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,26 +76,56 @@ fun FiltersScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.settings_filters_content)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_filters_content)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.settings_filters_content)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .hazeSource(state = hazeState)
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding))
+                .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (glassEnabled) {
+                        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 74.dp
+                    } else {
+                        16.dp
+                    },
+                    bottom = if (glassEnabled) padding.calculateBottomPadding() + 16.dp else 16.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
 
@@ -218,10 +253,29 @@ fun FiltersScreen(
             }
         }
     }
+    }
 }
 
 @Composable
 private fun FilterChip(label: String, onRemove: () -> Unit) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    if (glassEnabled) {
+        Box(
+            modifier = Modifier
+                .liquidGlassChip(selected = true)
+                .clickable(onClick = onRemove)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = label, style = MaterialTheme.typography.labelLarge, color = Color.White)
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_remove), tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(14.dp))
+            }
+        }
+        return
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),

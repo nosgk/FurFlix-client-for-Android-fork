@@ -21,6 +21,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -62,8 +63,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
@@ -73,6 +77,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,7 +140,8 @@ fun LiquidGlassTopBar(
                     refractionHeight = 14.dp,
                     refractionAmount = 22.dp,
                     depthEffect = false,
-                    shadow = true
+                    shadow = true,
+                    allowDispersion = false
                 )
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -203,6 +209,7 @@ fun LiquidGlassBottomBar(
     ) {
         val density = LocalDensity.current
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val view = LocalView.current
         val animationScope = rememberCoroutineScope()
         val currentOnTabSelected by rememberUpdatedState(onTabSelected)
 
@@ -224,6 +231,7 @@ fun LiquidGlassBottomBar(
         }
 
         val dragPos = remember { floatArrayOf(0f) }
+        val lastHoveredTab = remember { intArrayOf(safeSelected) }
         val dampedDrag = remember(animationScope, tabsCount, tabWidthPx) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -233,7 +241,10 @@ fun LiquidGlassBottomBar(
                 initialScale = 1f,
                 pressedScale = 1.24f,
                 deformEnabled = { style.interactiveDeform },
-                onDragStarted = { dragPos[0] = targetValue * tabWidthPx },
+                onDragStarted = {
+                    dragPos[0] = targetValue * tabWidthPx
+                    lastHoveredTab[0] = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                },
                 onDragStopped = {
                     val targetIdx = (dragPos[0] / tabWidthPx).fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                     animateToValue(targetIdx.toFloat())
@@ -247,6 +258,11 @@ fun LiquidGlassBottomBar(
                     val nextStart = (dragPos[0] + dragAmount.x * if (isLtr) 1f else -1f)
                         .fastCoerceIn(0f, maxStart)
                     dragPos[0] = nextStart
+                    val hovered = (nextStart / tabWidthPx).fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    if (hovered != lastHoveredTab[0]) {
+                        lastHoveredTab[0] = hovered
+                        performGlassSegmentTick(view)
+                    }
                     updateValue(nextStart / tabWidthPx)
                     if (style.interactiveDeform) {
                         animationScope.launch {
@@ -258,9 +274,14 @@ fun LiquidGlassBottomBar(
         }
 
         LaunchedEffect(safeSelected) {
+            lastHoveredTab[0] = safeSelected
             if (abs(dampedDrag.targetValue - safeSelected.toFloat()) > 0.01f) {
                 dampedDrag.animateToValue(safeSelected.toFloat())
             }
+        }
+
+        val isPillActive by remember(dampedDrag) {
+            derivedStateOf { dampedDrag.pressProgress > 0.01f }
         }
 
         val interactiveHighlight = remember(animationScope, tabWidthPx) {
@@ -321,62 +342,43 @@ fun LiquidGlassBottomBar(
                 accentColor = activeColor,
                 iconScale = { 1f },
                 onTabTap = { idx ->
+                    if (idx != selectedIndex) {
+                        performGlassSegmentTick(view)
+                    } else {
+                        performGlassClick(view)
+                    }
                     dampedDrag.animateToValue(idx.toFloat())
                     currentOnTabSelected(idx)
                 }
             )
         }
 
-        // Layer 2: Hidden accented copy recorded into tabsBackdrop for lens refraction inside the pill
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .alpha(0f)
-                .layerBackdrop(tabsBackdrop)
-                .graphicsLayer { translationX = panelOffset }
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { CircleShape },
-                    effects = {
-                        val progress = dampedDrag.pressProgress
-                        vibrancy(style.saturationFactor())
-                        blur(8.dp.toPx() * style.blur)
-                        lens(
-                            refractionHeight = 20.dp.toPx() * progress * style.refraction,
-                            refractionAmount = 24.dp.toPx() * progress * style.refraction,
-                            chromaticAberration = style.chromaticAberration
-                        )
-                    },
-                    highlight = {
-                        glassHighlight(style)?.let { h ->
-                            h.copy(alpha = h.alpha * dampedDrag.pressProgress)
-                        }
-                    },
-                    shadow = null,
-                    onDrawSurface = {
-                        drawDarkGlassSurface(
-                            style = style,
-                            themeAccent = themeAccent,
-                            dim = 0.36f,
-                            lift = 0.10f
-                        )
-                    }
+        // Layer 2: Hidden accented copy recorded into tabsBackdrop ONLY while dragging/gliding
+        // so idle scroll pays zero extra LayerBackdrop or RenderEffect cost.
+        if (hasSelection && isPillActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .alpha(0f)
+                    .layerBackdrop(tabsBackdrop)
+                    .graphicsLayer { translationX = panelOffset }
+                    .padding(horizontal = 4.dp)
+                    .graphicsLayer(colorFilter = ColorFilter.tint(activeColor)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiquidBottomTabsContent(
+                    tabs = tabs,
+                    selectedIndex = selectedIndex,
+                    accentColor = activeColor,
+                    iconScale = { lerp(1f, 1.16f, dampedDrag.pressProgress) },
+                    onTabTap = null
                 )
-                .padding(horizontal = 4.dp)
-                .graphicsLayer(colorFilter = ColorFilter.tint(activeColor)),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LiquidBottomTabsContent(
-                tabs = tabs,
-                selectedIndex = selectedIndex,
-                accentColor = activeColor,
-                iconScale = { lerp(1f, 1.15f, dampedDrag.pressProgress) },
-                onTabTap = null
-            )
+            }
         }
 
-        // Layer 3: Draggable / gliding Liquid Lens Pill magnifying the active tab
+        // Layer 3: Draggable / gliding Liquid Lens Pill magnifying the active tab.
+        // Gesture host stays stable across idle/active transitions so pointer tracking never resets.
         if (hasSelection) {
             val pillBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
             Box(
@@ -388,53 +390,94 @@ fun LiquidGlassBottomBar(
                     }
                     .then(interactiveHighlight.gestureModifier)
                     .then(dampedDrag.modifier)
-                    .drawBackdrop(
-                        backdrop = pillBackdrop,
-                        shape = { CircleShape },
-                        effects = {
-                            val progress = dampedDrag.pressProgress
-                            lens(
-                                refractionHeight = 10.dp.toPx() * progress * style.refraction,
-                                refractionAmount = 14.dp.toPx() * progress * style.refraction,
-                                chromaticAberration = style.chromaticAberration
-                            )
-                        },
-                        highlight = {
-                            val factor = style.highlight.coerceIn(0f, 2f)
-                            if (factor <= 0.01f) null
-                            else Highlight.Ambient.copy(
-                                width = 0.75.dp,
-                                alpha = ((0.18f + 0.55f * dampedDrag.pressProgress) * factor).coerceIn(0f, 1f)
-                            )
-                        },
-                        shadow = {
-                            val progress = dampedDrag.pressProgress
-                            if (progress > 0.01f) Shadow(radius = 12.dp, alpha = progress * 0.45f) else null
-                        },
-                        innerShadow = {
-                            val progress = dampedDrag.pressProgress
-                            if (progress > 0.01f) InnerShadow(radius = 8.dp * progress, alpha = progress) else null
-                        },
-                        layerBlock = {
-                            scaleX = dampedDrag.scaleX
-                            scaleY = dampedDrag.scaleY
-                            val velocity = dampedDrag.velocity / 10f
-                            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
-                        },
-                        onDrawSurface = {
-                            val progress = dampedDrag.pressProgress
-                            drawRect(Color.White.copy(alpha = (0.13f * (1f - progress)).coerceIn(0f, 0.25f)))
-                            drawRect(activeColor.copy(alpha = (0.14f * (1f - progress * 0.5f)).coerceIn(0f, 0.25f)))
-                        }
-                    )
                     .height(56.dp)
                     .layout { measurable, constraints ->
                         val w = tabWidthPx.fastRoundToInt().coerceAtLeast(1)
                         val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
                         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                     }
-            )
+            ) {
+                if (isPillActive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBackdrop(
+                                backdrop = pillBackdrop,
+                                shape = { CircleShape },
+                                effects = {
+                                    val progress = dampedDrag.pressProgress
+                                    lens(
+                                        refractionHeight = 10.dp.toPx() * progress * style.refraction,
+                                        refractionAmount = 14.dp.toPx() * progress * style.refraction,
+                                        chromaticAberration = style.chromaticAberration
+                                    )
+                                },
+                                highlight = {
+                                    val factor = style.highlight.coerceIn(0f, 2f)
+                                    if (factor <= 0.01f) null
+                                    else Highlight.Ambient.copy(
+                                        width = 0.75.dp,
+                                        alpha = ((0.18f + 0.55f * dampedDrag.pressProgress) * factor).coerceIn(0f, 1f)
+                                    )
+                                },
+                                shadow = {
+                                    val progress = dampedDrag.pressProgress
+                                    if (progress > 0.01f) Shadow(radius = 12.dp, alpha = progress * 0.45f) else null
+                                },
+                                innerShadow = {
+                                    val progress = dampedDrag.pressProgress
+                                    if (progress > 0.01f) InnerShadow(radius = 8.dp * progress, alpha = progress) else null
+                                },
+                                layerBlock = {
+                                    scaleX = dampedDrag.scaleX
+                                    scaleY = dampedDrag.scaleY
+                                    val velocity = dampedDrag.velocity / 10f
+                                    scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                                    scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                                },
+                                onDrawSurface = {
+                                    val progress = dampedDrag.pressProgress
+                                    drawRect(Color.White.copy(alpha = (0.13f * (1f - progress)).coerceIn(0f, 0.25f)))
+                                    drawRect(activeColor.copy(alpha = (0.15f * (1f - progress * 0.5f)).coerceIn(0f, 0.28f)))
+                                }
+                            )
+                    )
+                } else {
+                    val hi = style.highlight.coerceIn(0f, 2f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .drawBehind {
+                                drawRect(activeColor.copy(alpha = 0.16f))
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.White.copy(alpha = (0.18f * (0.5f + 0.5f * hi)).coerceIn(0f, 0.30f)),
+                                        0.55f to Color.White.copy(alpha = 0.07f),
+                                        1f to Color.Black.copy(alpha = 0.05f)
+                                    )
+                                )
+                            }
+                            .then(
+                                if (hi > 0.01f) {
+                                    Modifier.border(
+                                        width = 0.75.dp,
+                                        brush = Brush.linearGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = (0.28f * hi).coerceIn(0f, 0.58f)),
+                                                Color.White.copy(alpha = (0.08f * hi).coerceIn(0f, 0.20f)),
+                                                activeColor.copy(alpha = (0.22f * hi).coerceIn(0f, 0.45f))
+                                            )
+                                        ),
+                                        shape = CircleShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    )
+                }
+            }
         }
     }
 }
@@ -593,6 +636,7 @@ private fun LiquidActionToolbarButton(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
     var tapTick by remember { mutableIntStateOf(0) }
     val scale by animateFloatAsState(
         targetValue = 1f,
@@ -621,6 +665,7 @@ private fun LiquidActionToolbarButton(
     var burstTrigger by remember { mutableStateOf(false) }
     LaunchedEffect(item.isActive) {
         if (item.isActive && !wasActive) {
+            performGlassConfirm(view)
             burstTrigger = true
             delay(1200)
             burstTrigger = false
@@ -651,6 +696,7 @@ private fun LiquidActionToolbarButton(
     Column(
         modifier = modifier.pointerInput(Unit) {
             detectTapGestures {
+                performGlassClick(view)
                 tapTick++
                 currentOnClick()
                 scope.launch {

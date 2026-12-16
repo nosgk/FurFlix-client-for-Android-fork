@@ -70,6 +70,10 @@ import com.furflix.app.data.FA_CATEGORY_GROUPS
 import com.furflix.app.data.FA_GENDER_OPTIONS
 import com.furflix.app.data.FA_SPECIES
 import com.furflix.app.data.model.SearchFilters
+import androidx.compose.ui.window.Dialog
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.DarkSurfaceVariant
@@ -119,14 +123,16 @@ fun InlineSearchFilters(
         )
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .padding(bottom = 8.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = CardBackground,
-        border = BorderStroke(1.dp, BorderDark)
+            .padding(bottom = 8.dp)
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 22.dp) else Modifier),
+        shape = RoundedCornerShape(if (glassEnabled) 22.dp else 16.dp),
+        color = if (glassEnabled) Color.Transparent else CardBackground,
+        border = if (glassEnabled) null else BorderStroke(1.dp, BorderDark)
     ) {
         Column(
             modifier = Modifier
@@ -766,7 +772,43 @@ fun SavePresetDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     var name by remember { mutableStateOf(initialName) }
+    if (glassEnabled) {
+        Dialog(onDismissRequest = onDismiss) {
+            LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = stringResource(R.string.search_save_preset),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.search_preset_name)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.action_cancel), color = Color.White.copy(alpha = 0.72f))
+                        }
+                        TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) {
+                            Text(stringResource(R.string.action_save), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.search_save_preset)) },

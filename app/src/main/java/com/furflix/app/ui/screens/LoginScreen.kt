@@ -43,10 +43,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,27 +58,56 @@ fun LoginScreen(
     viewModel: MainViewModel = viewModel()
 ) {
     val hazeState = remember { HazeState() }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
 
-    Scaffold(
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.login_title)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.login_title)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else DarkBackground,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.login_title)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         LoginContent(
             modifier = Modifier
-                .padding(padding)
-                .hazeSource(state = hazeState),
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding))
+                .conditionalHazeSource(hazeState, glassEnabled),
+            contentPadding = if (glassEnabled) {
+                PaddingValues(
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp,
+                    bottom = padding.calculateBottomPadding()
+                )
+            } else {
+                PaddingValues(0.dp)
+            },
             onLoginSuccess = onLoginSuccess,
             viewModel = viewModel
         )
+    }
     }
 }
 
@@ -140,10 +171,14 @@ fun LoginContent(
             )
 
             // Native login UI overlay
+            val glassLogin = LocalLiquidGlassConfig.current.enabled
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(DarkBackground, Color(0xFF0A0A0C))))
+                    .then(
+                        if (glassLogin) Modifier
+                        else Modifier.background(Brush.verticalGradient(listOf(DarkBackground, Color(0xFF0A0A0C))))
+                    )
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 32.dp)
                     .padding(

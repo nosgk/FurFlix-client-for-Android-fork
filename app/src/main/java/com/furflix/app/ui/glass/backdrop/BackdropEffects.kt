@@ -126,7 +126,8 @@ fun BackdropEffectScope.colorControls(
 private val DefaultVibrantColorFilter = colorControlsColorFilter(saturation = 1.5f)
 
 fun BackdropEffectScope.vibrancy(saturation: Float = 1.5f) {
-    if (saturation == 1.5f) {
+    if (kotlin.math.abs(saturation - 1.0f) < 0.01f) return
+    if (kotlin.math.abs(saturation - 1.5f) < 0.01f) {
         colorFilter(DefaultVibrantColorFilter)
     } else {
         colorControls(saturation = saturation)

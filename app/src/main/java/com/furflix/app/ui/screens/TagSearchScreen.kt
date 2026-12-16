@@ -64,6 +64,8 @@ import com.furflix.app.ui.components.buildTimelineNodes
 import com.furflix.app.ui.components.lazyGridHandle
 import com.furflix.app.ui.components.lazyListHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.viewmodel.MainViewModel
 import com.furflix.app.viewmodel.TagSearchViewModel
 import kotlinx.coroutines.launch
@@ -134,8 +136,51 @@ fun TagSearchScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold { paddingValues ->
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    LiquidGlassScreenHost(
+        showTopEdgeScrim = false,
+        overlay = { pageBackdrop ->
+            if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
+                GalleryPaginationOverlay(
+                    state = paginationState,
+                    preloadCount = preloadPageCount,
+                    collapsed = pagerCollapsed,
+                    offsetDp = pagerOffsetDp,
+                    onOffsetChange = { xDp, yDp ->
+                        coroutineScope.launch { repository.saveGalleryPagerOffset(xDp, yDp) }
+                    },
+                    onToggleCollapse = {
+                        coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
+                    },
+                    onPrevPage = { viewModel.prevPage() },
+                    onNextPage = { viewModel.nextPage() },
+                    onJumpToPage = { page -> viewModel.jumpToPage(page) },
+                    onPreloadCountChange = { count ->
+                        coroutineScope.launch { repository.savePreloadPageCount(count) }
+                    },
+                    onPreloadClick = {
+                        if (paginationState.isPreloading) {
+                            viewModel.cancelPreload()
+                        } else {
+                            viewModel.preloadNextPages(preloadPageCount)
+                        }
+                    },
+                    onPreloadCurrentPage = { viewModel.preloadCurrentPage() },
+                    onRetryError = { viewModel.retryFailure() },
+                    onDismissError = { viewModel.clearPreloadError() },
+                    backdrop = if (glassEnabled) pageBackdrop else null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .zIndex(10f)
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background
+    ) { paddingValues ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -564,41 +609,6 @@ fun TagSearchScreen(
             }
         }
     }
-    }
-    if (paginationState.contextKey.isNotEmpty() && !(isLoading && submissions.isEmpty())) {
-        GalleryPaginationOverlay(
-            state = paginationState,
-            preloadCount = preloadPageCount,
-            collapsed = pagerCollapsed,
-            offsetDp = pagerOffsetDp,
-            onOffsetChange = { xDp, yDp ->
-                coroutineScope.launch { repository.saveGalleryPagerOffset(xDp, yDp) }
-            },
-            onToggleCollapse = {
-                coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
-            },
-            onPrevPage = { viewModel.prevPage() },
-            onNextPage = { viewModel.nextPage() },
-            onJumpToPage = { page -> viewModel.jumpToPage(page) },
-            onPreloadCountChange = { count ->
-                coroutineScope.launch { repository.savePreloadPageCount(count) }
-            },
-            onPreloadClick = {
-                if (paginationState.isPreloading) {
-                    viewModel.cancelPreload()
-                } else {
-                    viewModel.preloadNextPages(preloadPageCount)
-                }
-            },
-            onPreloadCurrentPage = { viewModel.preloadCurrentPage() },
-            onRetryError = { viewModel.retryFailure() },
-            onDismissError = { viewModel.clearPreloadError() },
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .zIndex(10f)
-        )
     }
 }
 }

@@ -65,8 +65,8 @@ internal fun LiquidGlassLivePreviewStage(
     modifier: Modifier = Modifier
 ) {
     val style = LocalLiquidGlassStyle.current
-    val previewBackdrop = rememberLayerBackdrop()
     var sceneIndex by remember { mutableIntStateOf(0) }
+    val previewBackdrop = rememberLayerBackdrop(staticKey = sceneIndex)
     var sampleTab by remember { mutableIntStateOf(0) }
     var sampleFav by remember { mutableStateOf(true) }
     var sampleSwitch by remember { mutableStateOf(true) }

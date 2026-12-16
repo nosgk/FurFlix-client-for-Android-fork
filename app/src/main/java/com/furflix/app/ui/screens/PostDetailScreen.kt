@@ -112,13 +112,23 @@ import com.furflix.app.player.isAudioWork
 import com.furflix.app.player.toAudioTrack
 import com.furflix.app.ui.components.DocumentHeroContent
 import com.furflix.app.ui.components.DocumentViewerScreen
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.platform.LocalView
+import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LiquidGlassIconButton
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.backdrop.layerBackdrop
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
 import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -320,12 +330,16 @@ fun PostDetailScreen(
                     detectTapGestures { bottomBarVisible = !bottomBarVisible }
                 }
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .hazeSource(state = hazeState)
+                    .conditionalHazeSource(hazeState, glassEnabled)
                     .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
             ) {
+                if (glassEnabled) {
+                    LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
 
                 if (isLoading && submission == null) {
                     // 首屏骨架（按当前单/双栏实际版式同构占位），加载完成不跳变
@@ -726,43 +740,63 @@ fun PostDetailScreen(
                     }
                 }
             }
+            }
 
             // Back arrow & optional My Page ("小房子") shortcut top-left
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(top = 48.dp, start = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.5f))
-                        .clickable { onBack() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                if (glassEnabled) {
+                    LiquidGlassIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.action_back),
-                        tint = Color.White
+                        onClick = onBack,
+                        backdrop = pageBackdrop,
+                        size = 42.dp
                     )
-                }
-                if (onNavigateToMyPage != null) {
+                    if (onNavigateToMyPage != null) {
+                        LiquidGlassIconButton(
+                            icon = Icons.Default.Home,
+                            contentDescription = stringResource(R.string.action_go_my_page),
+                            onClick = onNavigateToMyPage,
+                            backdrop = pageBackdrop,
+                            size = 42.dp
+                        )
+                    }
+                } else {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.5f))
-                            .clickable { onNavigateToMyPage() },
+                            .clickable { onBack() },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Home,
-                            contentDescription = stringResource(R.string.action_go_my_page),
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
                             tint = Color.White
                         )
+                    }
+                    if (onNavigateToMyPage != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.5f))
+                                .clickable { onNavigateToMyPage() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Home,
+                                contentDescription = stringResource(R.string.action_go_my_page),
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -1006,7 +1040,8 @@ private fun TwoPaneHeroImage(
         )
         return
     }
-    Box(modifier = modifier.background(DarkBackground)) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    Box(modifier = modifier.background(if (glassEnabled) Color(0xFF05070C) else DarkBackground)) {
         if (sub.fullImageUrl.isNotEmpty()) {
             ProgressiveImageContent(
                 fullUrl = sub.fullImageUrl,
@@ -1024,17 +1059,19 @@ private fun TwoPaneHeroImage(
 
             // Rating badge overlaid on image
             if (sub.rating.isNotEmpty()) {
+                val badgeColor = when {
+                    sub.rating.contains("General", true) -> Rating_General
+                    sub.rating.contains("Mature", true) -> Rating_Mature
+                    sub.rating.contains("Adult", true) -> Rating_Adult
+                    else -> MaterialTheme.colorScheme.primary
+                }
                 Surface(
                     modifier = Modifier
                         .padding(14.dp)
                         .align(Alignment.TopStart),
-                    shape = RoundedCornerShape(8.dp),
-                    color = when {
-                        sub.rating.contains("General", true) -> Rating_General.copy(alpha = 0.9f)
-                        sub.rating.contains("Mature", true) -> Rating_Mature.copy(alpha = 0.9f)
-                        sub.rating.contains("Adult", true) -> Rating_Adult.copy(alpha = 0.9f)
-                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-                    }
+                    shape = if (glassEnabled) CircleShape else RoundedCornerShape(8.dp),
+                    color = badgeColor.copy(alpha = if (glassEnabled) 0.82f else 0.9f),
+                    border = if (glassEnabled) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.35f)) else null
                 ) {
                     Text(
                         text = sub.rating,
@@ -1051,8 +1088,15 @@ private fun TwoPaneHeroImage(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(14.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassChip(shape = CircleShape)
+                        } else {
+                            Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                        }
+                    )
                     .clickable(onClick = onImageClick)
                     .padding(8.dp)
             ) {
@@ -1199,6 +1243,8 @@ private fun HeroImage(
             )
 
             // Gradient fade into background at the bottom
+            val heroGlass = LocalLiquidGlassConfig.current.enabled
+            val fadeEnd = if (heroGlass) Color(0xFF05070C) else DarkBackground
             if (fullImageLoaded) {
                 Box(
                     modifier = Modifier
@@ -1209,8 +1255,8 @@ private fun HeroImage(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    DarkBackground.copy(alpha = 0.4f),
-                                    DarkBackground
+                                    fadeEnd.copy(alpha = 0.4f),
+                                    fadeEnd
                                 )
                             )
                         )
@@ -1219,17 +1265,19 @@ private fun HeroImage(
 
             // Rating badge overlaid on image
             if (sub.rating.isNotEmpty()) {
+                val badgeColor = when {
+                    sub.rating.contains("General", true) -> Rating_General
+                    sub.rating.contains("Mature", true) -> Rating_Mature
+                    sub.rating.contains("Adult", true) -> Rating_Adult
+                    else -> MaterialTheme.colorScheme.primary
+                }
                 Surface(
                     modifier = Modifier
                         .padding(14.dp)
                         .align(Alignment.TopStart),
-                    shape = RoundedCornerShape(8.dp),
-                    color = when {
-                        sub.rating.contains("General", true) -> Rating_General.copy(alpha = 0.9f)
-                        sub.rating.contains("Mature", true) -> Rating_Mature.copy(alpha = 0.9f)
-                        sub.rating.contains("Adult", true) -> Rating_Adult.copy(alpha = 0.9f)
-                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-                    }
+                    shape = if (heroGlass) CircleShape else RoundedCornerShape(8.dp),
+                    color = badgeColor.copy(alpha = if (heroGlass) 0.82f else 0.9f),
+                    border = if (heroGlass) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.35f)) else null
                 ) {
                     Text(
                         text = sub.rating,
@@ -1246,8 +1294,15 @@ private fun HeroImage(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(14.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .then(
+                        if (heroGlass) {
+                            Modifier.liquidGlassChip(shape = CircleShape)
+                        } else {
+                            Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                        }
+                    )
                     .clickable(onClick = onImageClick)
                     .padding(8.dp)
             ) {
@@ -1340,14 +1395,28 @@ private fun AuthorCard(
     sub: Submission,
     onAuthorClick: (String) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(AuthorCardBackground)
-            .border(1.dp, AuthorCardBorder, RoundedCornerShape(18.dp))
-            .clickable { onAuthorClick(sub.authorUsername.ifEmpty { sub.author }) }
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource)
+                        .liquidGlassCard(baseCorner = 20.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AuthorCardBackground)
+                        .border(1.dp, AuthorCardBorder, RoundedCornerShape(18.dp))
+                }
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current
+            ) { onAuthorClick(sub.authorUsername.ifEmpty { sub.author }) }
             .padding(14.dp)
     ) {
         // Avatar with gradient ring
@@ -1554,16 +1623,30 @@ private fun FoldersSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val glassEnabled = LocalLiquidGlassConfig.current.enabled
             folders.forEach { folder ->
                 val label = if (folder.group.isEmpty()) folder.name
                 else "${folder.group} - ${folder.name}"
+                val folderInteraction = remember { MutableInteractionSource() }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(ChipBackground)
-                        .border(1.dp, ChipBorder, RoundedCornerShape(14.dp))
-                        .clickable { onOpenFolder(folder) }
+                        .then(
+                            if (glassEnabled) {
+                                Modifier
+                                    .liquidPressFeedback(folderInteraction, pressedScale = 0.96f)
+                                    .liquidGlassChip()
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(ChipBackground)
+                                    .border(1.dp, ChipBorder, RoundedCornerShape(14.dp))
+                            }
+                        )
+                        .clickable(
+                            interactionSource = folderInteraction,
+                            indication = null
+                        ) { onOpenFolder(folder) }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(
@@ -1605,12 +1688,21 @@ private fun StatsRow(
     onToggleFavorite: () -> Unit,
     onCommentsClick: () -> Unit = {}
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(CardBackground)
-            .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBackground)
+                        .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                }
+            )
             .padding(vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
@@ -1625,14 +1717,20 @@ private fun StatsRow(
             icon = if (sub.isFavorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
             value = formatCount(sub.favorites),
             color = if (sub.isFavorited) Pink else SubtleGray,
-            onClick = onToggleFavorite
+            onClick = {
+                if (glassEnabled) performGlassClick(view)
+                onToggleFavorite()
+            }
         )
         StatDivider()
         StatBarItem(
             icon = Icons.Default.ChatBubbleOutline,
             value = formatCount(sub.comments),
             color = Gold,
-            onClick = onCommentsClick
+            onClick = {
+                if (glassEnabled) performGlassClick(view)
+                onCommentsClick()
+            }
         )
     }
 }
@@ -1783,13 +1881,26 @@ private fun TagsSection(
             val copiedToast = stringResource(R.string.toast_tag_copied)
             val savedToast = stringResource(R.string.toast_preset_saved)
             var menuOpen by remember { mutableStateOf(false) }
+            val tagGlass = LocalLiquidGlassConfig.current.enabled
+            val tagInteraction = remember { MutableInteractionSource() }
             Box {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ChipBackground)
-                        .border(1.dp, ChipBorder, RoundedCornerShape(10.dp))
+                        .then(
+                            if (tagGlass) {
+                                Modifier
+                                    .liquidPressFeedback(tagInteraction, pressedScale = 0.95f)
+                                    .liquidGlassChip(shape = RoundedCornerShape(14.dp))
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ChipBackground)
+                                    .border(1.dp, ChipBorder, RoundedCornerShape(10.dp))
+                            }
+                        )
                         .combinedClickable(
+                            interactionSource = tagInteraction,
+                            indication = null,
                             onClick = { onTagClick(tag) },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2132,13 +2243,21 @@ private fun DescriptionContent(
     onAuthorClick: (String) -> Unit,
     onNavigateToPost: (String) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     if (sub.description.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBackground)
-                .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                .then(
+                    if (glassEnabled) {
+                        Modifier.liquidGlassCard(baseCorner = 18.dp)
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CardBackground)
+                            .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                    }
+                )
                 .padding(20.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -2169,9 +2288,16 @@ private fun DescriptionContent(
         modifier = Modifier
             .fillMaxWidth()
             .trackViewportVisibility(descVisible)
-            .clip(RoundedCornerShape(16.dp))
-            .background(CardBackground)
-            .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBackground)
+                        .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                }
+            )
             .padding(16.dp)
             .animateContentSize()
     ) {
@@ -2251,12 +2377,20 @@ private fun MetaInfoContent(sub: Submission) {
 @Composable
 private fun MetaInfoCard(label: String, value: String) {
     if (value.isEmpty()) return
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(CardBackground)
-            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 15.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBackground)
+                        .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
+                }
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -2282,13 +2416,21 @@ private fun CommentsContent(
     comments: List<Comment>,
     onAuthorClick: (String) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     if (comments.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBackground)
-                .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                .then(
+                    if (glassEnabled) {
+                        Modifier.liquidGlassCard(baseCorner = 18.dp)
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CardBackground)
+                            .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                    }
+                )
                 .padding(32.dp),
             contentAlignment = Alignment.Center
         ) {

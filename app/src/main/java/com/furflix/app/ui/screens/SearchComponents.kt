@@ -83,6 +83,17 @@ import com.furflix.app.data.model.addTagToken
 import com.furflix.app.data.model.toggleTagExclusion
 import com.furflix.app.data.remote.FaLink
 import com.furflix.app.data.remote.parseSearchDirectTarget
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.liquidFrostedSurface
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.DarkSurface
@@ -189,16 +200,32 @@ fun SearchBar(
         }
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+
     Column(modifier = Modifier.fillMaxWidth()) {
+        val barCorner = if (glassEnabled) glassStyle.scaledCorner(22.dp) else 16.dp
+        val barShape = RoundedCornerShape(barCorner)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-            color = CardBackground,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-            shadowElevation = 6.dp,
-            tonalElevation = 4.dp
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)
+                .then(
+                    if (glassEnabled) {
+                        Modifier.liquidFrostedSurface(
+                            shape = barShape,
+                            baseAlpha = 0.60f,
+                            sheenAlpha = 0.10f
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
+            shape = barShape,
+            color = if (glassEnabled) Color.Transparent else CardBackground,
+            border = if (glassEnabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            shadowElevation = if (glassEnabled) 0.dp else 6.dp,
+            tonalElevation = if (glassEnabled) 0.dp else 4.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth().animateContentSize()) {
                 Row(
@@ -433,15 +460,26 @@ fun SearchBar(
                     curText().trim()
                 )
             }
+            val directShape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(16.dp) else 12.dp)
             Surface(
                 onClick = { submitCurrentQuery() },
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                shape = directShape,
+                color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = if (glassEnabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 6.dp)
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidFrostedSurface(
+                                shape = directShape,
+                                accentTint = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Row(
                     modifier = Modifier
@@ -580,43 +618,85 @@ private fun InlineDropdown(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
 
     Box(modifier = modifier) {
-        Surface(
-            onClick = { expanded = true },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-            color = DarkSurfaceVariant,
-            border = BorderStroke(
-                1.dp,
-                if (isDefault) BorderDark else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+        if (glassEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidPressFeedback(interactionSource, pressedScale = 0.96f)
+                    .liquidGlassChip(selected = !isDefault, shape = CircleShape)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = {
+                            performGlassClick(view)
+                            expanded = true
+                        }
+                    )
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Icon(
-                    Icons.Default.ArrowDropDown,
-                    contentDescription = null,
-                    tint = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDefault) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = if (isDefault) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        } else {
+            Surface(
+                onClick = { expanded = true },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                color = DarkSurfaceVariant,
+                border = BorderStroke(
+                    1.dp,
+                    if (isDefault) BorderDark else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = DarkSurfaceVariant,
-            border = BorderStroke(1.dp, BorderDark)
+            containerColor = if (glassEnabled) Color(0xEE141924) else DarkSurfaceVariant,
+            border = BorderStroke(1.dp, if (glassEnabled) Color.White.copy(alpha = 0.16f) else BorderDark)
         ) {
             options.forEach { (value, name) ->
                 DropdownMenuItem(
@@ -644,43 +724,85 @@ private fun InlineTextDropdown(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
 
     Box(modifier = modifier) {
-        Surface(
-            onClick = { expanded = true },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-            color = DarkSurfaceVariant,
-            border = BorderStroke(
-                1.dp,
-                if (isDefault) BorderDark else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+        if (glassEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidPressFeedback(interactionSource, pressedScale = 0.96f)
+                    .liquidGlassChip(selected = !isDefault, shape = CircleShape)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = {
+                            performGlassClick(view)
+                            expanded = true
+                        }
+                    )
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Icon(
-                    Icons.Default.ArrowDropDown,
-                    contentDescription = null,
-                    tint = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDefault) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = if (isDefault) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        } else {
+            Surface(
+                onClick = { expanded = true },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                color = DarkSurfaceVariant,
+                border = BorderStroke(
+                    1.dp,
+                    if (isDefault) BorderDark else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = if (isDefault) MutedText else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = DarkSurfaceVariant,
-            border = BorderStroke(1.dp, BorderDark)
+            containerColor = if (glassEnabled) Color(0xEE141924) else DarkSurfaceVariant,
+            border = BorderStroke(1.dp, if (glassEnabled) Color.White.copy(alpha = 0.16f) else BorderDark)
         ) {
             options.forEach { (value, name) ->
                 DropdownMenuItem(
@@ -804,6 +926,7 @@ fun QueryStatsBar(
     onTermClick: (String) -> Unit = {}
 ) {
     if (!visible || stats == null) return
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -813,10 +936,18 @@ fun QueryStatsBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         stats.perTerm.forEach { (term, count) ->
-            Surface(
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                color = DarkSurfaceVariant,
-                onClick = { onTermClick(term) }
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassChip()
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(DarkSurfaceVariant)
+                        }
+                    )
+                    .clickable { onTermClick(term) }
             ) {
                 Text(
                     text = stringResource(R.string.search_stats_found_in, term, formatSearchCount(count)),
@@ -827,9 +958,14 @@ fun QueryStatsBar(
             }
         }
         if (stats.hasTotal) {
-            Surface(
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+            Box(
+                modifier = if (glassEnabled) {
+                    Modifier.liquidGlassChip(selected = true)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                }
             ) {
                 Text(
                     text = buildString {

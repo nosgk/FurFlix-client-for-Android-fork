@@ -57,6 +57,9 @@ import com.furflix.app.data.model.CommentNode
 import com.furflix.app.data.model.buildTree
 import com.furflix.app.data.model.recursiveCount
 import com.furflix.app.data.model.recursivePath
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.CommentBodyColor
@@ -134,12 +137,24 @@ fun CommentsSection(
         }
 
         val focus = focusStack.lastOrNull()
+        val glassEnabled = LocalLiquidGlassConfig.current.enabled
         if (focus == null) {
             val rows = remember(tree, cutoff) { flattenRows(tree, cutoff) }
             Column(
                 // K-003:首条评论原本顶部零间距,头像紧贴父容器上沿,被上方
                 // Tab 导航栏裁掉一截。给列表顶部留出呼吸位。
-                modifier = Modifier.padding(top = 8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (glassEnabled) {
+                            Modifier
+                                .padding(top = 4.dp)
+                                .liquidGlassCard(baseCorner = 20.dp)
+                                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                        } else {
+                            Modifier.padding(top = 8.dp)
+                        }
+                    )
             ) {
                 rows.forEachIndexed { index, row ->
                     // 顶层楼与顶层楼之间给一档呼吸空隙,回复之间保持紧凑
@@ -230,13 +245,33 @@ private fun FocusedThread(
     val focused = path.last()
     val hiddenParents = path.size - 2
 
-    Column {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidGlassCard(baseCorner = 20.dp)
+                        .padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                } else {
+                    Modifier
+                }
+            )
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardBackground)
+                .then(
+                    if (glassEnabled) {
+                        Modifier.liquidGlassChip(selected = true)
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBackground)
+                    }
+                )
                 .clickable(onClick = onBack)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {

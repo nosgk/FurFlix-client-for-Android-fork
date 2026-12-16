@@ -25,11 +25,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.SubtleGray
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 
 /**
  * 「关于」页：本 fork（nosgk/FurFlix-client-for-Android-fork）的项目信息页。
@@ -44,26 +50,55 @@ fun AboutDeveloperScreen(
 ) {
     val hazeState = remember { HazeState() }
     val context = LocalContext.current
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
 
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.about_developer_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop
+                )
+            }
+        }
+    ) {
     Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.about_developer_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-                hazeState = hazeState
-            )
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.about_developer_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    },
+                    hazeState = hazeState
+                )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = hazeState)
+                .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
-                .padding(padding)
+                .then(
+                    if (glassEnabled) {
+                        Modifier.padding(
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
+                            bottom = padding.calculateBottomPadding()
+                        )
+                    } else {
+                        Modifier.padding(padding)
+                    }
+                )
                 .padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -152,6 +187,7 @@ fun AboutDeveloperScreen(
             Spacer(modifier = Modifier.height(48.dp))
         }
     }
+    }
 }
 
 @Composable
@@ -162,10 +198,13 @@ private fun InfoCard(
     buttonText: String,
     onClick: () -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = DarkSurfaceVariant
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (glassEnabled) 20.dp else 16.dp),
+        color = if (glassEnabled) Color.Transparent else DarkSurfaceVariant
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -175,7 +214,7 @@ private fun InfoCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface),
+                    .background(if (glassEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -187,16 +226,24 @@ private fun InfoCard(
             }
             Spacer(modifier = Modifier.width(16.dp))
 
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                onClick = onClick
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassChip(selected = true)
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                        }
+                    )
+                    .clickable(onClick = onClick)
             ) {
                 Text(
                     text = buttonText,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (glassEnabled) Color.White else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }

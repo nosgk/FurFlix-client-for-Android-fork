@@ -133,7 +133,9 @@ fun LiquidGlassSettingsScreen(
         }
     }
 
-    val ambientBackdrop = rememberLayerBackdrop()
+    val ambientBackdrop = rememberLayerBackdrop(
+        staticKey = Triple(draftConfig.ambientBackdrop, draftConfig.tint, themeAccent)
+    )
     val resolvedAccent = draftConfig.tint.toComposeColor(themeAccent)
         .takeIf { it.isSpecified } ?: LocalGlassAccent.current
     val renderTier = remember { currentLiquidGlassRenderTier() }

@@ -3,7 +3,10 @@
  */
 package com.furflix.app.ui.glass
 
+import android.os.Build
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
@@ -247,6 +250,7 @@ class InteractiveHighlight(
     } else {
         null
     }
+    private val cachedShaderBrush = shader?.let { ShaderBrush(it.asComposeShader()) }
 
     val modifier: Modifier = Modifier.drawWithContent {
         val progress = pressProgress
@@ -256,7 +260,8 @@ class InteractiveHighlight(
                 touchPos.x.fastCoerceIn(0f, size.width),
                 touchPos.y.fastCoerceIn(0f, size.height)
             )
-            if (isRuntimeShaderSupported() && shader != null) {
+            val brush = cachedShaderBrush
+            if (isRuntimeShaderSupported() && shader != null && brush != null) {
                 drawRect(Color.White.copy(alpha = 0.08f * progress), blendMode = BlendMode.Plus)
                 shader.apply {
                     setFloatUniform("size", size.width, size.height)
@@ -264,7 +269,7 @@ class InteractiveHighlight(
                     setFloatUniform("radius", size.minDimension * 1.5f)
                     setFloatUniform("position", clampedPos.x, clampedPos.y)
                 }
-                drawRect(ShaderBrush(shader.asComposeShader()), blendMode = BlendMode.Plus)
+                drawRect(brush, blendMode = BlendMode.Plus)
             } else {
                 val radius = (size.minDimension * 1.3f).coerceAtLeast(1f)
                 drawRect(
@@ -308,4 +313,42 @@ class InteractiveHighlight(
             animationScope.launch { positionAnimation.snapTo(change.position) }
         }
     }
+}
+
+/**
+ * Tactile micro-haptics tuned to iOS 26 Taptic Engine detents, degrading gracefully on API 26–33.
+ */
+fun performGlassClick(view: View) {
+    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+}
+
+fun performGlassTick(view: View) {
+    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+}
+
+fun performGlassSegmentTick(view: View) {
+    val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        HapticFeedbackConstants.SEGMENT_TICK
+    } else {
+        HapticFeedbackConstants.CLOCK_TICK
+    }
+    view.performHapticFeedback(constant)
+}
+
+fun performGlassToggle(view: View, checked: Boolean) {
+    val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (checked) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF
+    } else {
+        HapticFeedbackConstants.CONTEXT_CLICK
+    }
+    view.performHapticFeedback(constant)
+}
+
+fun performGlassConfirm(view: View) {
+    val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        HapticFeedbackConstants.CONFIRM
+    } else {
+        HapticFeedbackConstants.CONTEXT_CLICK
+    }
+    view.performHapticFeedback(constant)
 }

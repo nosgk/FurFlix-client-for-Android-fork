@@ -5,10 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -48,10 +52,16 @@ import com.furflix.app.player.Playlist
 import com.furflix.app.player.PlaylistSource
 import com.furflix.app.player.StoredPlaylist
 import com.furflix.app.player.toPlaylistItem
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Dialog
 import com.furflix.app.ui.components.HazeTopAppBar
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LiquidGlassScreenHost
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.SubtleGray
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 
 /**
@@ -74,30 +84,64 @@ fun PlaylistsScreen(onBack: () -> Unit) {
     var renaming by remember { mutableStateOf<StoredPlaylist?>(null) }
 
     val hazeState = remember { HazeState() }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            HazeTopAppBar(
-                title = { Text(stringResource(R.string.playlist_title)) },
-                hazeState = hazeState,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
+    LiquidGlassScreenHost(
+        overlay = { pageBackdrop ->
+            if (glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.playlist_title)) },
+                    hazeState = hazeState,
+                    backdrop = pageBackdrop,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
+        }
+    ) {
+    Scaffold(
+        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
+        topBar = {
+            if (!glassEnabled) {
+                HazeTopAppBar(
+                    title = { Text(stringResource(R.string.playlist_title)) },
+                    hazeState = hazeState,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .hazeSource(state = hazeState)
+                .then(if (glassEnabled) Modifier else Modifier.padding(padding))
+                .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
+                .then(
+                    if (glassEnabled) {
+                        Modifier.padding(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 70.dp,
+                            bottom = padding.calculateBottomPadding() + 16.dp
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             TextButton(
                 onClick = { draftName = ""; creating = true },
@@ -108,13 +152,23 @@ fun PlaylistsScreen(onBack: () -> Unit) {
                 Text(stringResource(R.string.playlist_create))
             }
 
+            Column(
+                modifier = if (glassEnabled && playlists.isNotEmpty()) {
+                    Modifier
+                        .fillMaxWidth()
+                        .liquidGlassCard(baseCorner = 22.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            ) {
             playlists.forEachIndexed { index, list ->
                 val name = if (list.isBuiltIn) builtInLabel else list.name
                 if (index > 0) {
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 16.dp),
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        color = if (glassEnabled) Color.White.copy(alpha = 0.10f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
                 }
                 PlaylistRow(
@@ -136,7 +190,9 @@ fun PlaylistsScreen(onBack: () -> Unit) {
                     onDelete = { scope.launch { store.delete(list.id) } }
                 )
             }
+            }
         }
+    }
     }
 
     if (creating) {
@@ -225,7 +281,43 @@ private fun NameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     var value by remember(initial) { mutableStateOf(initial) }
+    if (glassEnabled) {
+        Dialog(onDismissRequest = onDismiss) {
+            LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        label = { Text(stringResource(R.string.playlist_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.playlist_action_cancel), color = Color.White.copy(alpha = 0.72f))
+                        }
+                        TextButton(enabled = value.isNotBlank(), onClick = { onConfirm(value.trim()) }) {
+                            Text(stringResource(R.string.playlist_action_save), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },

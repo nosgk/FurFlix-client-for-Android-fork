@@ -1,6 +1,9 @@
 package com.furflix.app.ui.components
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +15,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.liquidFrostedSurface
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
@@ -161,56 +175,147 @@ fun SubmissionFilterBar(
     var typeMenuOpen by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val view = LocalView.current
 
     Column(modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = { onStateChange(state.copy(query = it)) },
-            placeholder = {
-                Text(
-                    placeholderText ?: stringResource(R.string.list_filter_search_hint),
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+        if (glassEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidFrostedSurface(
+                        shape = CircleShape,
+                        baseAlpha = 0.56f,
+                        sheenAlpha = 0.09f
+                    )
+            ) {
+                TextField(
+                    value = state.query,
+                    onValueChange = { onStateChange(state.copy(query = it)) },
+                    placeholder = {
+                        Text(
+                            placeholderText ?: stringResource(R.string.list_filter_search_hint),
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (state.query.isNotEmpty()) {
+                            IconButton(onClick = { onStateChange(state.copy(query = "")) }) {
+                                Icon(Icons.Default.Clear, contentDescription = null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            keyboardController?.hide()
+                            onSearchSubmit?.invoke()
+                        }
+                    ),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = Color.White),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        cursorColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 )
-            },
-            leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-            },
-            trailingIcon = {
-                if (state.query.isNotEmpty()) {
-                    IconButton(onClick = { onStateChange(state.copy(query = "")) }) {
-                        Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+        } else {
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = { onStateChange(state.copy(query = it)) },
+                placeholder = {
+                    Text(
+                        placeholderText ?: stringResource(R.string.list_filter_search_hint),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                trailingIcon = {
+                    if (state.query.isNotEmpty()) {
+                        IconButton(onClick = { onStateChange(state.copy(query = "")) }) {
+                            Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                     }
-                }
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = {
-                    keyboardController?.hide()
-                    onSearchSubmit?.invoke()
-                }
-            ),
-            textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(4.dp))
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboardController?.hide()
+                        onSearchSubmit?.invoke()
+                    }
+                ),
+                textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Spacer(Modifier.height(if (glassEnabled) 8.dp else 4.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (glassEnabled) 8.dp else 2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Box {
-                TextButton(
-                    onClick = { typeMenuOpen = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(stringResource(typeLabelRes(state.type)), fontSize = 12.sp)
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                if (glassEnabled) {
+                    val typeInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .liquidPressFeedback(typeInteraction, pressedScale = 0.95f)
+                            .liquidGlassChip(selected = state.type != SubmissionTypeGroup.ALL)
+                            .clickable(
+                                interactionSource = typeInteraction,
+                                indication = null,
+                                onClick = {
+                                    performGlassClick(view)
+                                    typeMenuOpen = true
+                                }
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(stringResource(typeLabelRes(state.type)), fontSize = 12.sp, color = Color.White)
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else {
+                    TextButton(
+                        onClick = { typeMenuOpen = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(stringResource(typeLabelRes(state.type)), fontSize = 12.sp)
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
                 }
-                DropdownMenu(expanded = typeMenuOpen, onDismissRequest = { typeMenuOpen = false }) {
+                DropdownMenu(
+                    expanded = typeMenuOpen,
+                    onDismissRequest = { typeMenuOpen = false },
+                    containerColor = if (glassEnabled) Color(0xEE141924) else MaterialTheme.colorScheme.surface,
+                    border = if (glassEnabled) BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)) else null
+                ) {
                     SubmissionTypeGroup.entries.forEach { group ->
                         DropdownMenuItem(
                             text = { Text(stringResource(typeLabelRes(group))) },
@@ -223,14 +328,44 @@ fun SubmissionFilterBar(
                 }
             }
             Box {
-                TextButton(
-                    onClick = { sortMenuOpen = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(stringResource(sortLabelRes(state.sort)), fontSize = 12.sp)
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                if (glassEnabled) {
+                    val sortInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .liquidPressFeedback(sortInteraction, pressedScale = 0.95f)
+                            .liquidGlassChip(selected = state.sort != SubmissionSortOrder.TIME_DESC)
+                            .clickable(
+                                interactionSource = sortInteraction,
+                                indication = null,
+                                onClick = {
+                                    performGlassClick(view)
+                                    sortMenuOpen = true
+                                }
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(stringResource(sortLabelRes(state.sort)), fontSize = 12.sp, color = Color.White)
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else {
+                    TextButton(
+                        onClick = { sortMenuOpen = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(stringResource(sortLabelRes(state.sort)), fontSize = 12.sp)
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
                 }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                DropdownMenu(
+                    expanded = sortMenuOpen,
+                    onDismissRequest = { sortMenuOpen = false },
+                    containerColor = if (glassEnabled) Color(0xEE141924) else MaterialTheme.colorScheme.surface,
+                    border = if (glassEnabled) BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)) else null
+                ) {
                     SubmissionSortOrder.entries.forEach { order ->
                         DropdownMenuItem(
                             text = { Text(stringResource(sortLabelRes(order))) },
@@ -251,11 +386,16 @@ fun SubmissionFilterBar(
         }
 
         if (traversalState != null && traversalState.active) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
+            val statusShape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(14.dp) else 10.dp)
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = DarkSurfaceVariant.copy(alpha = 0.72f),
-                modifier = Modifier.fillMaxWidth()
+                shape = statusShape,
+                color = if (glassEnabled) Color.Transparent else DarkSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (glassEnabled) Modifier.liquidFrostedSurface(shape = statusShape, baseAlpha = 0.56f) else Modifier
+                    )
             ) {
                 Row(
                     modifier = Modifier

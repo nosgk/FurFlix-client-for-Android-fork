@@ -1,10 +1,22 @@
 package com.furflix.app.ui.components
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LiquidGlassSlider
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -131,12 +143,23 @@ fun AudioHeroContent(
         peaks = WaveformExtractor.peaks(context, track.url)
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
-            .background(DarkBackground)
-            .padding(horizontal = 24.dp, vertical = 28.dp)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .liquidGlassCard(baseCorner = 26.dp)
+                        .padding(horizontal = 20.dp, vertical = 24.dp)
+                } else {
+                    Modifier
+                        .background(DarkBackground)
+                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                }
+            )
     ) {
         // 音频类作品的站点缩略图原始分辨率普遍偏低（多为 200/300px），详情页按屏宽
         // 比例放大铺满会明显发虚。这里把封面固定为较小尺寸，并按显示像素向 CDN
@@ -275,25 +298,45 @@ fun AudioHeroContent(
                 modifier = Modifier.padding(top = 6.dp)
             )
         }
-        Slider(
-            value = sliderValue.coerceIn(0f, 1f),
-            onValueChange = { draggingValue = it },
-            onValueChangeFinished = {
-                if (isCurrent && durationMs > 0L) {
-                    val target = ((draggingValue ?: 0f) * durationMs).toLong()
-                    PlaybackController.seekTo(target)
-                    seekOverrideMs = target
-                }
-                draggingValue = null
-            },
-            enabled = isCurrent && durationMs > 0L && !state.failed,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = DarkSurfaceVariant
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (glassEnabled) {
+            LiquidGlassSlider(
+                value = sliderValue.coerceIn(0f, 1f),
+                onValueChange = { draggingValue = it },
+                onValueChangeFinished = {
+                    if (isCurrent && durationMs > 0L) {
+                        val target = ((draggingValue ?: 0f) * durationMs).toLong()
+                        PlaybackController.seekTo(target)
+                        seekOverrideMs = target
+                    }
+                    draggingValue = null
+                },
+                enabled = isCurrent && durationMs > 0L && !state.failed,
+                accentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            )
+        } else {
+            Slider(
+                value = sliderValue.coerceIn(0f, 1f),
+                onValueChange = { draggingValue = it },
+                onValueChangeFinished = {
+                    if (isCurrent && durationMs > 0L) {
+                        val target = ((draggingValue ?: 0f) * durationMs).toLong()
+                        PlaybackController.seekTo(target)
+                        seekOverrideMs = target
+                    }
+                    draggingValue = null
+                },
+                enabled = isCurrent && durationMs > 0L && !state.failed,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = DarkSurfaceVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
 
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -338,7 +381,9 @@ fun AudioHeroContent(
                 )
                 DropdownMenu(
                     expanded = speedMenuOpen,
-                    onDismissRequest = { speedMenuOpen = false }
+                    onDismissRequest = { speedMenuOpen = false },
+                    containerColor = if (glassEnabled) Color(0xEE141924) else MaterialTheme.colorScheme.surface,
+                    border = if (glassEnabled) BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)) else null
                 ) {
                     PlaybackController.SPEED_PRESETS.forEach { preset ->
                         DropdownMenuItem(
@@ -485,10 +530,44 @@ private fun PlayerChip(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = LocalView.current
     val tint = when {
         !enabled -> SubtleGray.copy(alpha = 0.4f)
         active -> MaterialTheme.colorScheme.primary
-        else -> SubtleGray
+        else -> if (glassEnabled) Color.White.copy(alpha = 0.85f) else SubtleGray
+    }
+    if (glassEnabled) {
+        val interactionSource = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .liquidPressFeedback(interactionSource, pressedScale = 0.94f)
+                .liquidGlassChip(selected = active, shape = CircleShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = {
+                        performGlassClick(view)
+                        onClick()
+                    }
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(text = label, fontSize = 12.sp, color = tint, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+        return
     }
     TextButton(
         onClick = onClick,
@@ -558,8 +637,79 @@ private fun PlaylistPickerDialog(
     val playlists by store.playlists.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val builtInLabel = stringResource(R.string.playlist_builtin_favorites)
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+
+    if (glassEnabled) {
+        Dialog(onDismissRequest = onDismiss) {
+            LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = stringResource(R.string.playlist_add_to),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (creating) {
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text(stringResource(R.string.playlist_name)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            playlists.forEach { list ->
+                                val name = if (list.isBuiltIn) builtInLabel else list.name
+                                Text(
+                                    text = stringResource(R.string.playlist_track_count, list.items.size)
+                                        .let { "$name  ·  $it" },
+                                    fontSize = 14.sp,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onPick(list.id, name) }
+                                        .padding(horizontal = 8.dp, vertical = 12.dp)
+                                )
+                            }
+                            TextButton(onClick = { creating = true }) {
+                                Text(stringResource(R.string.playlist_create))
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (creating) {
+                            TextButton(onClick = { creating = false }) {
+                                Text(stringResource(R.string.playlist_action_cancel), color = Color.White.copy(alpha = 0.72f))
+                            }
+                            TextButton(
+                                enabled = newName.isNotBlank(),
+                                onClick = {
+                                    val name = newName.trim()
+                                    scope.launch { onPick(store.create(name), name) }
+                                }
+                            ) {
+                                Text(stringResource(R.string.playlist_action_save), fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            TextButton(onClick = onDismiss) {
+                                Text(stringResource(R.string.playlist_action_cancel), color = Color.White.copy(alpha = 0.72f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,

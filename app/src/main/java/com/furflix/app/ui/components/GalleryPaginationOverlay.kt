@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -88,6 +89,9 @@ import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.ui.glass.LocalGlassBackdrop
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.backdrop.Backdrop
 import com.furflix.app.ui.glass.liquidGlassPanel
@@ -768,6 +772,8 @@ fun GalleryPageFooter(
     onNextPage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = androidx.compose.ui.platform.LocalView.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -775,22 +781,57 @@ fun GalleryPageFooter(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedButton(
-            onClick = onPrevPage,
-            enabled = state.hasPrev && !state.isPageLoading,
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(2.dp))
-            Text(
-                text = stringResource(R.string.gallery_pager_prev),
-                style = MaterialTheme.typography.labelMedium
-            )
+        if (glassEnabled) {
+            val prevEnabled = state.hasPrev && !state.isPageLoading
+            val prevInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .liquidPressFeedback(prevInteraction, pressedScale = 0.95f)
+                    .liquidGlassChip()
+                    .clickable(
+                        interactionSource = prevInteraction,
+                        indication = null,
+                        enabled = prevEnabled,
+                        onClick = {
+                            performGlassClick(view)
+                            onPrevPage()
+                        }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = if (prevEnabled) 0.92f else 0.35f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = stringResource(R.string.gallery_pager_prev),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = if (prevEnabled) 0.92f else 0.35f)
+                    )
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = onPrevPage,
+                enabled = state.hasPrev && !state.isPageLoading,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(2.dp))
+                Text(
+                    text = stringResource(R.string.gallery_pager_prev),
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
         }
 
         if (state.isPageLoading) {
@@ -801,36 +842,77 @@ fun GalleryPageFooter(
             )
         } else {
             val badgeText = stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            Box(
+                modifier = if (glassEnabled) {
+                    Modifier.liquidGlassChip()
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                }
             ) {
                 Text(
                     text = badgeText,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    color = if (glassEnabled) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
         }
 
-        FilledTonalButton(
-            onClick = onNextPage,
-            enabled = state.hasNext && !state.isPageLoading,
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.gallery_pager_next),
-                style = MaterialTheme.typography.labelMedium
-            )
-            Spacer(Modifier.width(2.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
+        if (glassEnabled) {
+            val nextEnabled = state.hasNext && !state.isPageLoading
+            val nextInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .liquidPressFeedback(nextInteraction, pressedScale = 0.95f)
+                    .liquidGlassChip(selected = nextEnabled)
+                    .clickable(
+                        interactionSource = nextInteraction,
+                        indication = null,
+                        enabled = nextEnabled,
+                        onClick = {
+                            performGlassClick(view)
+                            onNextPage()
+                        }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.gallery_pager_next),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = if (nextEnabled) 0.96f else 0.35f)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = if (nextEnabled) 0.96f else 0.35f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        } else {
+            FilledTonalButton(
+                onClick = onNextPage,
+                enabled = state.hasNext && !state.isPageLoading,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.gallery_pager_next),
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }

@@ -30,12 +30,14 @@ import com.furflix.app.R
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.translate.data.TranslationCache
 import com.furflix.app.ui.components.HazeTopAppBar
+import androidx.compose.ui.window.Dialog
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
 import com.furflix.app.ui.glass.LiquidGlassScreenHost
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.theme.formatBytes
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,7 +129,7 @@ fun StorageScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
-                .hazeSource(state = hazeState)
+                .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 16.dp,
@@ -236,53 +238,111 @@ fun StorageScreen(
                 bytes to formatBytes(bytes)
             })
         }
-        AlertDialog(
-            onDismissRequest = { showCacheLimitDialog = false },
-            title = { Text(stringResource(R.string.settings_cache_limit)) },
-            text = {
-                Column {
-                    limitChoices.forEach { (bytes, label) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showCacheLimitDialog = false
-                                    if (bytes != cacheLimit) {
-                                        scope.launch {
-                                            repository.saveImageCacheLimit(bytes)
-                                            com.furflix.app.ui.components.ImageLoaderFactory.diskCacheLimitBytes = bytes
-                                            viewModel.clearImageCache()
+        if (glassEnabled) {
+            Dialog(onDismissRequest = { showCacheLimitDialog = false }) {
+                LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_cache_limit),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        limitChoices.forEach { (bytes, label) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showCacheLimitDialog = false
+                                        if (bytes != cacheLimit) {
+                                            scope.launch {
+                                                repository.saveImageCacheLimit(bytes)
+                                                com.furflix.app.ui.components.ImageLoaderFactory.diskCacheLimitBytes = bytes
+                                                viewModel.clearImageCache()
+                                            }
                                         }
                                     }
-                                }
-                                .padding(vertical = 10.dp)
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                RadioButton(selected = bytes == cacheLimit, onClick = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (bytes == cacheLimit) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.settings_cache_limit_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.68f)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            RadioButton(
-                                selected = bytes == cacheLimit,
-                                onClick = null
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (bytes == cacheLimit) FontWeight.SemiBold else FontWeight.Normal
-                            )
+                            TextButton(onClick = { showCacheLimitDialog = false }) {
+                                Text(stringResource(R.string.action_cancel), color = Color.White.copy(alpha = 0.78f))
+                            }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.settings_cache_limit_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showCacheLimitDialog = false }) {
-                    Text(stringResource(R.string.action_cancel))
                 }
             }
-        )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showCacheLimitDialog = false },
+                title = { Text(stringResource(R.string.settings_cache_limit)) },
+                text = {
+                    Column {
+                        limitChoices.forEach { (bytes, label) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showCacheLimitDialog = false
+                                        if (bytes != cacheLimit) {
+                                            scope.launch {
+                                                repository.saveImageCacheLimit(bytes)
+                                                com.furflix.app.ui.components.ImageLoaderFactory.diskCacheLimitBytes = bytes
+                                                viewModel.clearImageCache()
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = bytes == cacheLimit,
+                                    onClick = null
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (bytes == cacheLimit) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.settings_cache_limit_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showCacheLimitDialog = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+            )
+        }
     }
 }

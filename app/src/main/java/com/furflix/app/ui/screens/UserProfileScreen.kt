@@ -71,15 +71,24 @@ import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.player.PlaybackController
 import com.furflix.app.player.PlaylistBuilder
 import com.furflix.app.ui.components.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
 import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
+import com.furflix.app.ui.glass.LiquidGlassDialogSurface
+import com.furflix.app.ui.glass.LiquidGlassTopEdgeScrim
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.backdrop.layerBackdrop
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
+import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.glass.liquidPressFeedback
+import com.furflix.app.ui.glass.performGlassClick
 import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import com.furflix.app.viewmodel.UserViewModel
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -354,123 +363,133 @@ fun UserProfileScreen(
             }
     ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
-    val ambientBackdrop = rememberLayerBackdrop()
     val pageBackdrop = rememberLayerBackdrop()
-    if (glassEnabled) {
-        LiquidGlassAmbientBackground(
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(ambientBackdrop)
-        )
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .hazeSource(state = hazeState)
-    ) {
+    val topBarContent: @Composable () -> Unit = {
         AnimatedVisibility(
             visible = barsVisible || selectionActive,
             enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
             exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
         ) {
-        HazeTopAppBar(
-            title = {
-                AnimatedVisibility(
-                    visible = showBarTitle && userProfile != null,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(200))
-                ) {
-                    Text(
-                        text = userProfile?.displayName ?: "",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (glassEnabled) {
+                    LiquidGlassTopEdgeScrim()
                 }
-            },
-            hazeState = hazeState,
-            backdrop = if (glassEnabled) ambientBackdrop else null,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-                actions = {
-                    // 一键把该画师（或当前打开的文件夹）里的全部音频作品聚合成播放列表
-                    if (!selectionActive) {
-                        IconButton(
-                            enabled = !playlistScanning,
-                            onClick = {
-                                playlistScanning = true
-                                screenScope.launch {
-                                    val folder = activeFolder
-                                    val list = if (folder != null) {
-                                        PlaylistBuilder.folderMusic(context, username, folder)
-                                    } else {
-                                        PlaylistBuilder.artistMusic(context, username)
+                HazeTopAppBar(
+                    title = {
+                        AnimatedVisibility(
+                            visible = showBarTitle && userProfile != null,
+                            enter = fadeIn(tween(200)),
+                            exit = fadeOut(tween(200))
+                        ) {
+                            Text(
+                                text = userProfile?.displayName ?: "",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    hazeState = hazeState,
+                    backdrop = if (glassEnabled) pageBackdrop else null,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    },
+                    actions = {
+                        // 一键把该画师（或当前打开的文件夹）里的全部音频作品聚合成播放列表
+                        if (!selectionActive) {
+                            IconButton(
+                                enabled = !playlistScanning,
+                                onClick = {
+                                    playlistScanning = true
+                                    screenScope.launch {
+                                        val folder = activeFolder
+                                        val list = if (folder != null) {
+                                            PlaylistBuilder.folderMusic(context, username, folder)
+                                        } else {
+                                            PlaylistBuilder.artistMusic(context, username)
+                                        }
+                                        if (list.items.isEmpty()) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                noMusicLabel,
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            PlaybackController.playPlaylist(context, list, 0)
+                                        }
+                                        playlistScanning = false
                                     }
-                                    if (list.items.isEmpty()) {
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            noMusicLabel,
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    } else {
-                                        PlaybackController.playPlaylist(context, list, 0)
-                                    }
-                                    playlistScanning = false
+                                }
+                            ) {
+                                if (playlistScanning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.QueueMusic,
+                                        contentDescription = stringResource(R.string.playlist_play_artist)
+                                    )
                                 }
                             }
-                        ) {
-                            if (playlistScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Default.QueueMusic,
-                                    contentDescription = stringResource(R.string.playlist_play_artist)
-                                )
+                        }
+                        if (selectionActive) {
+                            val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
+                            // 与首页多选同一套动作：全选 / 批量收藏 / 批量下载 / 退出
+                            IconButton(onClick = {
+                                com.furflix.app.data.selection.SelectionStore.selectAll(pageSource, displayedSubmissions.map { it.id })
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.DoneAll, contentDescription = stringResource(R.string.action_select_all), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { mainViewModel.batchFavorite(selection.ids.toList()) }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Favorite, contentDescription = stringResource(R.string.action_batch_favorite), tint = Color(0xFFFF007F), modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = {
+                                selection.ids.forEach { com.furflix.app.data.download.DownloadManager.enqueueDownload(context, it) }
+                                android.widget.Toast.makeText(context, batchQueuedText, android.widget.Toast.LENGTH_SHORT).show()
+                                com.furflix.app.data.selection.SelectionStore.exit()
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Download, contentDescription = stringResource(R.string.action_batch_download), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { com.furflix.app.data.selection.SelectionStore.exit() }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                        } else {
+                            IconButton(onClick = {
+                                openUrl(context, "https://www.furaffinity.net/user/$username/")
+                            }) {
+                                Icon(Icons.Default.OpenInBrowser, contentDescription = stringResource(R.string.cd_open_in_browser))
                             }
                         }
                     }
-                    if (selectionActive) {
-                        val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
-                        // 与首页多选同一套动作：全选 / 批量收藏 / 批量下载 / 退出
-                        IconButton(onClick = {
-                            com.furflix.app.data.selection.SelectionStore.selectAll(pageSource, displayedSubmissions.map { it.id })
-                        }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.DoneAll, contentDescription = stringResource(R.string.action_select_all), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { mainViewModel.batchFavorite(selection.ids.toList()) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Favorite, contentDescription = stringResource(R.string.action_batch_favorite), tint = Color(0xFFFF007F), modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = {
-                            selection.ids.forEach { com.furflix.app.data.download.DownloadManager.enqueueDownload(context, it) }
-                            android.widget.Toast.makeText(context, batchQueuedText, android.widget.Toast.LENGTH_SHORT).show()
-                            com.furflix.app.data.selection.SelectionStore.exit()
-                        }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Download, contentDescription = stringResource(R.string.action_batch_download), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { com.furflix.app.data.selection.SelectionStore.exit() }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                    } else {
-                        IconButton(onClick = {
-                            openUrl(context, "https://www.furaffinity.net/user/$username/")
-                        }) {
-                            Icon(Icons.Default.OpenInBrowser, contentDescription = stringResource(R.string.cd_open_in_browser))
-                        }
-                    }
-                }
-            )
+                )
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
+    ) {
+        if (glassEnabled) {
+            LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .conditionalHazeSource(hazeState, glassEnabled)
+        ) {
+            if (!glassEnabled) {
+                topBarContent()
             }
 
             Crossfade(
                 targetState = viewMode,
                 animationSpec = tween(300),
-                modifier = if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier,
+                modifier = Modifier.weight(1f),
                 label = "viewModeCrossfade"
             ) { mode ->
                 val isListMode = mode == GalleryViewMode.LIST
@@ -492,7 +511,7 @@ fun UserProfileScreen(
                 PawPullRefreshBox(
                     isRefreshing = isLoading,
                     onRefresh = { viewModel.refresh() },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize()
                 ) {
                 val userThumbCtx = remember(selectedTab, paginationState.contextKey, paginationState.currentPage) {
                     if ((selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES) &&
@@ -986,6 +1005,13 @@ fun UserProfileScreen(
                 }
             }
         } // close Column
+    } // close pageBackdrop Box
+
+        if (glassEnabled) {
+            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                topBarContent()
+            }
+        }
 
             // Glass bottom bar
         val bottomBarOffset by androidx.compose.animation.core.animateDpAsState(
@@ -1092,12 +1118,20 @@ private fun GalleryNavCard(
         }
         ordered
     }
+    val folderGlass = LocalLiquidGlassConfig.current.enabled
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(DarkSurface)
-            .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
+            .then(
+                if (folderGlass) {
+                    Modifier.liquidGlassCard(baseCorner = 22.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(DarkSurface)
+                        .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
+                }
+            )
             .padding(10.dp)
     ) {
         Row(
@@ -1306,20 +1340,39 @@ private fun FolderTreeRow(
 
 @Composable
 private fun CollectFavoritesCard(collected: Boolean, onClick: () -> Unit) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val interactionSource = remember { MutableInteractionSource() }
+    val view = LocalView.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (collected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else DarkSurfaceVariant)
-            .border(
-                1.dp,
-                if (collected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else BorderSubtleDark,
-                RoundedCornerShape(24.dp)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource)
+                        .liquidGlassChip(selected = collected, shape = CircleShape)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(if (collected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else DarkSurfaceVariant)
+                        .border(
+                            1.dp,
+                            if (collected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else BorderSubtleDark,
+                            RoundedCornerShape(24.dp)
+                        )
+                }
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (glassEnabled) performGlassClick(view)
+                    onClick()
+                }
+            )
             .padding(vertical = 12.dp)
     ) {
         Icon(
@@ -1429,6 +1482,8 @@ private fun ProfileHeader(
                     }
                 }
                 // Fade into the background
+                val bannerGlass = LocalLiquidGlassConfig.current.enabled
+                val bannerFade = if (bannerGlass) Color(0xFF05070C) else DarkBackground
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1436,8 +1491,8 @@ private fun ProfileHeader(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    DarkBackground.copy(alpha = 0.55f),
-                                    DarkBackground
+                                    bannerFade.copy(alpha = 0.55f),
+                                    bannerFade
                                 ),
                                 startY = 120f
                             )
@@ -1494,15 +1549,23 @@ private fun ProfileHeader(
             )
 
             if (profile.userTitle.isNotBlank() || profile.registeredText.isNotBlank()) {
+                val badgeGlass = LocalLiquidGlassConfig.current.enabled
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (profile.userTitle.isNotBlank()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                                .then(
+                                    if (badgeGlass) {
+                                        Modifier.liquidGlassChip(selected = true)
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                                    }
+                                )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Icon(
@@ -1524,9 +1587,16 @@ private fun ProfileHeader(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(ChipBackground)
-                                .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
+                                .then(
+                                    if (badgeGlass) {
+                                        Modifier.liquidGlassChip()
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(ChipBackground)
+                                            .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
+                                    }
+                                )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Icon(
@@ -1603,27 +1673,64 @@ private fun ProfileActions(
     }
 
     if (showUnwatchDialog) {
-        AlertDialog(
-            onDismissRequest = { showUnwatchDialog = false },
-            containerColor = DarkSurface,
-            titleContentColor = Color.White,
-            textContentColor = SubtleGray,
-            title = { Text(stringResource(R.string.user_unfollow)) },
-            text = { Text(stringResource(R.string.user_unfollow_confirm, profile.displayName)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showUnwatchDialog = false
-                    onToggleWatch()
-                }) {
-                    Text(stringResource(R.string.user_unfollow), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUnwatchDialog = false }) {
-                    Text(stringResource(R.string.action_cancel), color = MaterialTheme.colorScheme.primary)
+        val dialogGlass = LocalLiquidGlassConfig.current.enabled
+        if (dialogGlass) {
+            Dialog(onDismissRequest = { showUnwatchDialog = false }) {
+                LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Text(
+                            text = stringResource(R.string.user_unfollow),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = stringResource(R.string.user_unfollow_confirm, profile.displayName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { showUnwatchDialog = false }) {
+                                Text(stringResource(R.string.action_cancel), color = Color.White.copy(alpha = 0.72f))
+                            }
+                            TextButton(onClick = {
+                                showUnwatchDialog = false
+                                onToggleWatch()
+                            }) {
+                                Text(stringResource(R.string.user_unfollow), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
-        )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showUnwatchDialog = false },
+                containerColor = DarkSurface,
+                titleContentColor = Color.White,
+                textContentColor = SubtleGray,
+                title = { Text(stringResource(R.string.user_unfollow)) },
+                text = { Text(stringResource(R.string.user_unfollow_confirm, profile.displayName)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showUnwatchDialog = false
+                        onToggleWatch()
+                    }) {
+                        Text(stringResource(R.string.user_unfollow), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showUnwatchDialog = false }) {
+                        Text(stringResource(R.string.action_cancel), color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -1752,13 +1859,32 @@ private fun ActionIconButton(
     contentDescription: String,
     onClick: () -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val interactionSource = remember { MutableInteractionSource() }
+    val view = LocalView.current
     Box(
         modifier = Modifier
             .size(46.dp)
-            .clip(RoundedCornerShape(23.dp))
-            .background(DarkSurfaceVariant)
-            .border(1.dp, BorderSubtleDark, RoundedCornerShape(23.dp))
-            .clickable(onClick = onClick),
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource, pressedScale = 0.93f)
+                        .liquidGlassChip(shape = CircleShape)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(23.dp))
+                        .background(DarkSurfaceVariant)
+                        .border(1.dp, BorderSubtleDark, RoundedCornerShape(23.dp))
+                }
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (glassEnabled) performGlassClick(view)
+                    onClick()
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -1781,12 +1907,20 @@ private fun StatsCard(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(DarkSurface)
-            .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 22.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(DarkSurface)
+                        .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
+                }
+            )
             .padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1901,13 +2035,21 @@ private fun BioCard(
         text.replace("&", "&amp;").replace("<", "&lt;").replace("\n", "<br>")
     }
 
+    val bioGlass = LocalLiquidGlassConfig.current.enabled
     Column(
         modifier = modifier
             .fillMaxWidth()
             .trackViewportVisibility(bioVisible)
-            .clip(RoundedCornerShape(20.dp))
-            .background(DarkSurface)
-            .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
+            .then(
+                if (bioGlass) {
+                    Modifier.liquidGlassCard(baseCorner = 22.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(DarkSurface)
+                        .border(1.dp, BorderDark, RoundedCornerShape(20.dp))
+                }
+            )
             .animateContentSize()
             .padding(16.dp)
     ) {
@@ -2254,12 +2396,25 @@ private fun JournalCard(
         delayMs = 500L
     )
 
+    val journalGlass = LocalLiquidGlassConfig.current.enabled
+    val journalInteraction = remember { MutableInteractionSource() }
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+        shape = RoundedCornerShape(if (journalGlass) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (journalGlass) Color.Transparent else DarkSurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth()
+        interactionSource = journalInteraction,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (journalGlass) {
+                    Modifier
+                        .liquidPressFeedback(journalInteraction)
+                        .liquidGlassCard(baseCorner = 20.dp)
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.Top) {
