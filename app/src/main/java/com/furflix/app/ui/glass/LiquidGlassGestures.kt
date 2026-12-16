@@ -250,7 +250,11 @@ class InteractiveHighlight(
     } else {
         null
     }
-    private val cachedShaderBrush = shader?.let { ShaderBrush(it.asComposeShader()) }
+    private val cachedShaderBrush = if (isRuntimeShaderSupported()) {
+        shader?.let { ShaderBrush(it.asComposeShader()) }
+    } else {
+        null
+    }
 
     val modifier: Modifier = Modifier.drawWithContent {
         val progress = pressProgress
