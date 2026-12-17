@@ -11,20 +11,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -444,6 +452,72 @@ fun LiquidGlassDialogSurface(
                     borderWidth = 0.85.dp
                 ),
             content = content
+        )
+    }
+}
+
+/**
+ * Drop-in Liquid Glass-aware replacement for Material 3 [AlertDialog].
+ * Renders inside [LiquidGlassDialogSurface] when Liquid Glass is active, and falls back to
+ * standard [AlertDialog] in classic themes.
+ */
+@Composable
+fun LiquidGlassAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    titleContentColor: Color = MaterialTheme.colorScheme.onSurface,
+    textContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    if (LocalLiquidGlassConfig.current.enabled) {
+        Dialog(onDismissRequest = onDismissRequest) {
+            LiquidGlassDialogSurface(modifier = modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(22.dp)) {
+                    if (title != null) {
+                        ProvideTextStyle(MaterialTheme.typography.titleLarge) {
+                            CompositionLocalProvider(LocalContentColor provides Color.White) {
+                                title()
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    if (text != null) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                            CompositionLocalProvider(LocalContentColor provides Color.White.copy(alpha = 0.82f)) {
+                                text()
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (dismissButton != null) {
+                            dismissButton()
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        confirmButton()
+                    }
+                }
+            }
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            confirmButton = confirmButton,
+            modifier = modifier,
+            dismissButton = dismissButton,
+            title = title,
+            text = text,
+            containerColor = containerColor,
+            titleContentColor = titleContentColor,
+            textContentColor = textContentColor
         )
     }
 }

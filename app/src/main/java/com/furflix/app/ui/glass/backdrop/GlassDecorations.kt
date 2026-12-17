@@ -125,6 +125,14 @@ internal class ShapeProvider(val shapeBlock: () -> Shape) {
             return outline
         }
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ShapeProvider) return false
+        return shapeBlock == other.shapeBlock
+    }
+
+    override fun hashCode(): Int = shapeBlock.hashCode()
 }
 
 internal class InverseLayerScope : GraphicsLayerScope {
@@ -404,7 +412,7 @@ internal class HighlightNode(
 
         layer.alpha = currentHighlight.alpha.coerceIn(0f, 1f)
         layer.blendMode = currentHighlight.style.blendMode
-        if (outline !== recordedOutline || safeSize != recordedSize || currentHighlight != recordedHighlight || density != recordedDensity) {
+        if (outline != recordedOutline || safeSize != recordedSize || currentHighlight != recordedHighlight || density != recordedDensity) {
             recordedOutline = outline
             recordedSize = safeSize
             recordedHighlight = currentHighlight
@@ -539,15 +547,20 @@ internal class ShadowNode(
             val radius = currentShadow.radius.toPx()
             val offsetX = currentShadow.offset.x.toPx()
             val offsetY = currentShadow.offset.y.toPx()
+            val blurPad = ceil(radius * 2.5f + 4f)
+            val padLeft = blurPad + maxOf(0f, -offsetX)
+            val padTop = blurPad + maxOf(0f, -offsetY)
+            val padRight = blurPad + maxOf(0f, offsetX)
+            val padBottom = blurPad + maxOf(0f, offsetY)
             val shadowSize = IntSize(
-                ceil(size.width + radius * 4f + kotlin.math.abs(offsetX)).toInt(),
-                ceil(size.height + radius * 4f + kotlin.math.abs(offsetY)).toInt()
+                ceil(size.width + padLeft + padRight).toInt(),
+                ceil(size.height + padTop + padBottom).toInt()
             )
             val outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
 
             layer.alpha = currentShadow.alpha.coerceIn(0f, 1f)
             layer.blendMode = currentShadow.blendMode
-            if (outline !== recordedOutline || shadowSize != recordedSize || currentShadow != recordedShadow || density != recordedDensity) {
+            if (outline != recordedOutline || shadowSize != recordedSize || currentShadow != recordedShadow || density != recordedDensity) {
                 recordedOutline = outline
                 recordedSize = shadowSize
                 recordedShadow = currentShadow
@@ -555,7 +568,7 @@ internal class ShadowNode(
                 paint.color = currentShadow.color
                 paint.setBlurRadius(radius)
                 layer.record(shadowSize) {
-                    translate(radius * 2f + offsetX, radius * 2f + offsetY) {
+                    translate(padLeft + offsetX, padTop + offsetY) {
                         val canvas = drawContext.canvas
                         canvas.drawOutline(outline, paint)
                         canvas.translate(-offsetX, -offsetY)
@@ -565,7 +578,7 @@ internal class ShadowNode(
                 }
             }
 
-            translate(-radius * 2f, -radius * 2f) {
+            translate(-padLeft, -padTop) {
                 drawLayer(layer)
             }
         }

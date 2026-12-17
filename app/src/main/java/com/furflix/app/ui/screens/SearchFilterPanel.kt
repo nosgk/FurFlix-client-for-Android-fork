@@ -73,6 +73,7 @@ import com.furflix.app.data.model.SearchFilters
 import androidx.compose.ui.window.Dialog
 import com.furflix.app.ui.glass.LiquidGlassDialogSurface
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
@@ -124,13 +125,14 @@ fun InlineSearchFilters(
     }
 
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .padding(bottom = 8.dp)
             .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 22.dp) else Modifier),
-        shape = RoundedCornerShape(if (glassEnabled) 22.dp else 16.dp),
+        shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(22.dp) else 16.dp),
         color = if (glassEnabled) Color.Transparent else CardBackground,
         border = if (glassEnabled) null else BorderStroke(1.dp, BorderDark)
     ) {
@@ -602,11 +604,13 @@ private fun GroupedFilterSelect(
                 )
             }
         }
+        val menuGlass = LocalLiquidGlassConfig.current.enabled
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = DarkSurfaceVariant,
-            border = BorderStroke(1.dp, BorderDark),
+            shape = RoundedCornerShape(if (menuGlass) 14.dp else 4.dp),
+            containerColor = if (menuGlass) Color(0xEE141924) else DarkSurfaceVariant,
+            border = BorderStroke(1.dp, if (menuGlass) Color.White.copy(alpha = 0.16f) else BorderDark),
             modifier = Modifier.heightIn(max = 420.dp).fillMaxWidth(0.75f)
         ) {
             groups.forEach { (groupName, options) ->

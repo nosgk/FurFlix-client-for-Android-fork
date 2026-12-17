@@ -37,7 +37,8 @@ fun CustomTabRow(
     tabs: List<String>,
     selectedTab: Int,
     onTabSelected: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactText: Boolean = false
 ) {
     if (LocalLiquidGlassConfig.current.enabled) {
         LiquidGlassSegmentedControl(
@@ -45,6 +46,7 @@ fun CustomTabRow(
             selectedIndex = selectedTab,
             onSelect = onTabSelected,
             modifier = modifier,
+            compactText = compactText,
             height = 42.dp
         )
         return
@@ -81,7 +83,7 @@ fun CustomTabRow(
             ) {
                 Text(
                     text = title,
-                    fontSize = 12.sp,
+                    fontSize = if (compactText) 11.sp else 12.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = textColor,
                     maxLines = 1,

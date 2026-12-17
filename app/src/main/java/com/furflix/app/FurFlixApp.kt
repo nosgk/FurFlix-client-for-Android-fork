@@ -44,7 +44,9 @@ class FurFlixApp : Application() {
         com.furflix.app.data.remote.UserAgent.init(this)
         FurAffinityScraper.init(this)
         runCatching {
-            ImageLoaderFactory.diskCacheLimitBytes = runBlocking { repo.imageCacheLimitFlow.first() }
+            ImageLoaderFactory.diskCacheLimitBytes =
+                startupPrefs?.get(androidx.datastore.preferences.core.longPreferencesKey("image_cache_limit_bytes"))
+                    ?: runBlocking { repo.imageCacheLimitFlow.first() }
         }
         // Route ALL Coil loads (even bare AsyncImage calls) through our loader,
         // which carries FA headers/cookies and the GIF decoder for animated avatars.

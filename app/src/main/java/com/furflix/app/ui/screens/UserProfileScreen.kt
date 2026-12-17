@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -42,6 +43,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -53,6 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -78,6 +81,7 @@ import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
 import com.furflix.app.ui.glass.LiquidGlassDialogSurface
 import com.furflix.app.ui.glass.LiquidGlassTopEdgeScrim
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.backdrop.layerBackdrop
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.glass.conditionalHazeSource
@@ -1022,7 +1026,7 @@ fun UserProfileScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .offset(y = bottomBarOffset)
+                .offset { IntOffset(0, bottomBarOffset.roundToPx()) }
                 .padding(horizontal = 24.dp, vertical = 24.dp)
                 .fillMaxWidth()
                 .height(64.dp)
@@ -1521,11 +1525,16 @@ private fun ProfileHeader(
                             shape = CircleShape
                         )
                 )
+                val avatarGlass = LocalLiquidGlassConfig.current.enabled
                 UserAvatar(
                     url = profile.avatarUrl,
                     contentDescription = stringResource(R.string.cd_avatar),
                     size = 88.dp,
-                    modifier = Modifier.border(3.dp, DarkBackground, CircleShape)
+                    modifier = Modifier.border(
+                        3.dp,
+                        if (avatarGlass) Color(0xFF05070C) else DarkBackground,
+                        CircleShape
+                    )
                 )
             }
         }
@@ -1536,17 +1545,21 @@ private fun ProfileHeader(
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp)
         ) {
-            Text(
-                text = profile.displayName,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-            Text(
-                text = "@${profile.username}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = SubtleGray
-            )
+            SelectionContainer {
+                Column {
+                    Text(
+                        text = profile.displayName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "@${profile.username}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SubtleGray
+                    )
+                }
+            }
 
             if (profile.userTitle.isNotBlank() || profile.registeredText.isNotBlank()) {
                 val badgeGlass = LocalLiquidGlassConfig.current.enabled
@@ -1566,6 +1579,7 @@ private fun ProfileHeader(
                                             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
                                     }
                                 )
+                                .copyOnLongClick(text = profile.userTitle)
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Icon(
@@ -1584,6 +1598,7 @@ private fun ProfileHeader(
                         }
                     }
                     if (profile.registeredText.isNotBlank()) {
+                        val joinedLabel = stringResource(R.string.profile_joined, profile.registeredText)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -1597,6 +1612,7 @@ private fun ProfileHeader(
                                             .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
                                     }
                                 )
+                                .copyOnLongClick(text = joinedLabel)
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Icon(
@@ -1607,7 +1623,7 @@ private fun ProfileHeader(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = stringResource(R.string.profile_joined, profile.registeredText),
+                                text = joinedLabel,
                                 fontSize = 12.sp,
                                 color = SubtleGray
                             )
@@ -1774,8 +1790,13 @@ private fun WatchActionButton(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "watchScale"
     )
+    val watchGlass = LocalLiquidGlassConfig.current.enabled
     val containerColor by animateColorAsState(
-        targetValue = if (isWatching) DarkSurfaceVariant else MaterialTheme.colorScheme.primary,
+        targetValue = if (isWatching) {
+            if (watchGlass) Color(0xFF1A2030).copy(alpha = 0.72f) else DarkSurfaceVariant
+        } else {
+            MaterialTheme.colorScheme.primary
+        },
         animationSpec = tween(300),
         label = "watchContainer"
     )
@@ -2087,15 +2108,17 @@ private fun BioCard(
             if (mode == TranslationDisplayMode.BILINGUAL) {
                 Spacer(modifier = Modifier.height(6.dp))
             }
-            Text(
-                text = success.translated,
-                style = TextStyle(fontSize = 13.sp, lineHeight = 19.sp, color = DarkOnSurface),
-                maxLines = if (expanded) Int.MAX_VALUE else 4,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = { result ->
-                    if (!expanded) translatedOverflow = result.hasVisualOverflow
-                }
-            )
+            SelectionContainer {
+                Text(
+                    text = success.translated,
+                    style = TextStyle(fontSize = 13.sp, lineHeight = 19.sp, color = DarkOnSurface),
+                    maxLines = if (expanded) Int.MAX_VALUE else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result ->
+                        if (!expanded) translatedOverflow = result.hasVisualOverflow
+                    }
+                )
+            }
             TranslationCaption(entry, success, mode)
         }
         val failure = state as? TranslationUiState.Failed
@@ -2162,13 +2185,21 @@ private fun InfoChips(
 
 @Composable
 private fun InfoChip(icon: ImageVector, text: String, onClick: (() -> Unit)? = null) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(ChipBackground)
-            .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassChip()
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(ChipBackground)
+                        .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
+                }
+            )
+            .copyOnLongClick(text = text, onClick = onClick ?: {})
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Icon(
@@ -2184,6 +2215,7 @@ private fun InfoChip(icon: ImageVector, text: String, onClick: (() -> Unit)? = n
 
 @Composable
 private fun StatusChip(label: String, value: String) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val isOpen = value.equals("yes", ignoreCase = true)
     val isClosed = value.equals("no", ignoreCase = true)
     val dotColor = when {
@@ -2196,12 +2228,21 @@ private fun StatusChip(label: String, value: String) {
         isClosed -> stringResource(R.string.profile_status_closed)
         else -> value
     }
+    val fullText = "$label: $stateText"
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(ChipBackground)
-            .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassChip()
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(ChipBackground)
+                        .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
+                }
+            )
+            .copyOnLongClick(text = fullText)
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Box(
@@ -2211,7 +2252,7 @@ private fun StatusChip(label: String, value: String) {
                 .background(dotColor)
         )
         Spacer(modifier = Modifier.width(7.dp))
-        Text(text = "$label: $stateText", fontSize = 12.sp, color = DarkOnSurface)
+        Text(text = fullText, fontSize = 12.sp, color = DarkOnSurface)
     }
 }
 
@@ -2224,6 +2265,7 @@ private fun ContactLinksRow(
     links: List<ContactLink>,
     onOpen: (String) -> Unit
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.profile_links),
@@ -2244,10 +2286,17 @@ private fun ContactLinksRow(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(ChipBackground)
-                        .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
-                        .clickable { onOpen(link.url) }
+                        .then(
+                            if (glassEnabled) {
+                                Modifier.liquidGlassChip()
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(ChipBackground)
+                                    .border(1.dp, ChipBorder, RoundedCornerShape(20.dp))
+                            }
+                        )
+                        .copyOnLongClick(text = link.url, onClick = { onOpen(link.url) })
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(
@@ -2288,6 +2337,7 @@ private fun contactIcon(type: String): ImageVector = when (type.lowercase()) {
 
 @Composable
 private fun HeaderSkeleton() {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val transition = rememberInfiniteTransition(label = "skeleton")
     val alpha by transition.animateFloat(
         initialValue = 0.30f,
@@ -2298,6 +2348,8 @@ private fun HeaderSkeleton() {
         ),
         label = "skeletonAlpha"
     )
+    val skeletonTint = if (glassEnabled) Color(0xFF283044) else DarkSurfaceVariant
+    val avatarRing = if (glassEnabled) Color(0xFF05070C) else DarkBackground
 
     // 与 ProfileHeader 完全同构：180dp 横幅 + BottomStart 重叠 96dp 圆形头像 + 44dp 顶部间距名称行
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -2306,7 +2358,7 @@ private fun HeaderSkeleton() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+                    .drawBehind { drawRect(skeletonTint.copy(alpha = alpha)) }
             )
             Box(
                 modifier = Modifier
@@ -2315,8 +2367,8 @@ private fun HeaderSkeleton() {
                     .offset(y = 36.dp)
                     .size(96.dp)
                     .clip(CircleShape)
-                    .border(3.dp, DarkBackground, CircleShape)
-                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+                    .border(3.dp, avatarRing, CircleShape)
+                    .drawBehind { drawRect(skeletonTint.copy(alpha = alpha)) }
             )
         }
         Column(
@@ -2329,7 +2381,7 @@ private fun HeaderSkeleton() {
                     .width(160.dp)
                     .height(22.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+                    .drawBehind { drawRect(skeletonTint.copy(alpha = alpha)) }
             )
             Spacer(modifier = Modifier.height(6.dp))
             Box(
@@ -2337,7 +2389,7 @@ private fun HeaderSkeleton() {
                     .width(108.dp)
                     .height(14.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+                    .drawBehind { drawRect(skeletonTint.copy(alpha = alpha)) }
             )
             Spacer(modifier = Modifier.height(16.dp))
             Box(
@@ -2345,7 +2397,7 @@ private fun HeaderSkeleton() {
                     .fillMaxWidth()
                     .height(44.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(DarkSurfaceVariant.copy(alpha = alpha))
+                    .drawBehind { drawRect(skeletonTint.copy(alpha = alpha)) }
             )
         }
     }
@@ -2357,10 +2409,14 @@ private fun HeaderSkeleton() {
 
 @Composable
 private fun JournalSkeletonCard() {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
     Surface(
-        color = DarkSurface,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        color = if (glassEnabled) Color.Transparent else DarkSurface,
+        shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(20.dp) else 16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 20.dp) else Modifier)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             SkeletonLine(widthFraction = 0.72f, height = 16.dp)
@@ -2397,9 +2453,10 @@ private fun JournalCard(
     )
 
     val journalGlass = LocalLiquidGlassConfig.current.enabled
+    val journalGlassStyle = LocalLiquidGlassStyle.current
     val journalInteraction = remember { MutableInteractionSource() }
     Card(
-        shape = RoundedCornerShape(if (journalGlass) 20.dp else 16.dp),
+        shape = RoundedCornerShape(if (journalGlass) journalGlassStyle.scaledCorner(20.dp) else 16.dp),
         colors = CardDefaults.cardColors(containerColor = if (journalGlass) Color.Transparent else DarkSurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         onClick = onClick,

@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
@@ -64,10 +65,11 @@ fun SkeletonBlock(modifier: Modifier, shape: Shape = RoundedCornerShape(8.dp)) {
         ),
         label = "skeletonAlpha"
     )
+    val baseColor = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = modifier
             .clip(shape)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
+            .drawBehind { drawRect(baseColor.copy(alpha = alpha)) }
     )
 }
 

@@ -31,6 +31,11 @@ private fun createDarkColorScheme(
     background = if (liquidGlassEnabled) Color(0xFF05070B) else DarkBackground,
     surface = if (liquidGlassEnabled) Color(0xFF12151C) else DarkSurface,
     surfaceVariant = if (liquidGlassEnabled) Color(0xFF1A1E28) else DarkSurfaceVariant,
+    surfaceContainerLowest = if (liquidGlassEnabled) Color(0xFF0B0E14) else DarkBackground,
+    surfaceContainerLow = if (liquidGlassEnabled) Color(0xFF121620) else DarkSurface,
+    surfaceContainer = if (liquidGlassEnabled) Color(0xFF161B27) else DarkSurface,
+    surfaceContainerHigh = if (liquidGlassEnabled) Color(0xFF1C2230) else DarkSurfaceVariant,
+    surfaceContainerHighest = if (liquidGlassEnabled) Color(0xFF22293A) else DarkSurfaceVariant,
     onPrimary = Color.Black,
     onSecondary = Color.Black,
     onTertiary = Color.Black,
@@ -73,13 +78,15 @@ fun FurFlixTheme(
         else -> Color(0xFF0A84FF)
     }
 
-    val colorScheme = if (darkTheme) {
-        createDarkColorScheme(
-            primaryAccent = themePreference.color,
-            liquidGlassEnabled = liquidGlassConfig.enabled
-        )
-    } else {
-        createLightColorScheme(themePreference.color)
+    val colorScheme = remember(darkTheme, themePreference, liquidGlassConfig.enabled) {
+        if (darkTheme) {
+            createDarkColorScheme(
+                primaryAccent = themePreference.color,
+                liquidGlassEnabled = liquidGlassConfig.enabled
+            )
+        } else {
+            createLightColorScheme(themePreference.color)
+        }
     }
 
     val view = LocalView.current

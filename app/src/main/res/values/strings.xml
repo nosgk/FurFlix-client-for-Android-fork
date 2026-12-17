@@ -196,6 +196,33 @@
     <string name="settings_logs_desc">Choose minimum severity recorded to per-launch log files</string>
     <string name="settings_logs_viewer">View &amp; manage logs</string>
     <string name="settings_logs_viewer_desc">Inspect session log files, storage path, filter and export</string>
+    <!-- JSON settings backup (export / import) -->
+    <string name="settings_backup_export">Export settings</string>
+    <string name="settings_backup_export_desc">Save custom preferences to a JSON file</string>
+    <string name="settings_backup_import">Import settings</string>
+    <string name="settings_backup_import_desc">Restore preferences from a JSON backup</string>
+    <string name="settings_backup_export_title">Export settings</string>
+    <string name="settings_backup_export_msg">Exports appearance, Liquid Glass, browsing, image, download, filter, recommendation, preset, note, and translation preferences. Login sessions, cookies, cache, search history, and app icon are excluded.</string>
+    <string name="settings_backup_include_keys">Include translation API keys</string>
+    <string name="settings_backup_include_keys_desc">Off by default. Keep the file private if enabled.</string>
+    <string name="settings_backup_export_confirm">Choose file</string>
+    <string name="settings_backup_import_title">Import settings</string>
+    <!-- %1$d = count of populated setting sections in the backup -->
+    <string name="settings_backup_import_msg">Detected %1$d setting sections in this backup. Matching preferences will be overwritten; your login session and cache remain untouched.</string>
+    <!-- %1$s = ISO timestamp or formatted export date -->
+    <string name="settings_backup_import_meta">Exported: %1$s</string>
+    <string name="settings_backup_import_has_keys">Includes translation API keys (existing keys will be replaced).</string>
+    <string name="settings_backup_import_no_keys">No translation API keys included (existing keys will be kept).</string>
+    <string name="settings_backup_import_confirm">Import &amp; apply</string>
+    <string name="toast_settings_exported">Settings exported</string>
+    <!-- %1$d = count of applied setting sections -->
+    <string name="toast_settings_imported">Settings imported (%1$d sections)</string>
+    <string name="toast_settings_import_invalid">Invalid settings backup file</string>
+    <!-- %1$d = backup schema version -->
+    <string name="toast_settings_import_unsupported">Unsupported backup version (v%1$d)</string>
+    <string name="toast_settings_import_too_large">Backup file is too large</string>
+    <string name="toast_settings_export_failed">Failed to export settings</string>
+    <string name="toast_settings_import_failed">Failed to import settings</string>
     <string name="log_level_debug">Debug</string>
     <string name="log_level_info">Info</string>
     <string name="log_level_warning">Warning</string>
@@ -306,6 +333,9 @@
     <!-- 详情页右栏「简介/详细信息/评论」区块的折叠/展开 -->
     <string name="post_details_collapse">Collapse</string>
     <string name="post_details_expand">Expand</string>
+    <string name="post_details_section_title">Details</string>
+    <!-- %1$d = comment count shown on the collapsed detail strip -->
+    <string name="post_details_comments_count">%1$d comments</string>
     <string name="post_folders">Folders</string>
     <!-- Story reader & Flash/GIF viewers -->
     <string name="flash_play">Play Flash</string>
@@ -474,6 +504,7 @@
     <string name="tag_action_save_preset">Save as quick preset</string>
     <string name="tag_action_copy">Copy tag</string>
     <string name="toast_tag_copied">Tag copied</string>
+    <string name="toast_copied">Copied</string>
     <string name="toast_preset_saved">Saved to quick presets</string>
     <string name="search_save_preset">Save search as preset</string>
     <string name="search_preset_name">Preset name</string>

@@ -60,6 +60,7 @@ import com.furflix.app.ui.glass.LiquidGlassScreenHost
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.conditionalHazeSource
+import com.furflix.app.ui.glass.liquidFrostedSurface
 import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.*
 import dev.chrisbanes.haze.HazeState
@@ -604,12 +605,20 @@ private fun DownloadCard(
                     enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it },
                     exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it }
                 ) {
+                    val confirmShape = RoundedCornerShape(12.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(DarkSurface)
+                            .then(
+                                if (glassEnabled) {
+                                    Modifier.liquidFrostedSurface(shape = confirmShape, baseAlpha = 0.62f)
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(DarkSurface)
+                                }
+                            )
                             .padding(12.dp)
                     ) {
                         Text(stringResource(R.string.downloads_delete_confirm), style = MaterialTheme.typography.bodySmall, color = Color.White)
@@ -661,11 +670,12 @@ private fun DownloadTaskRow(task: DownloadTask, onRetry: () -> Unit) {
     val failed = task.status == DownloadStatus.FAILED
 
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 16.dp) else Modifier),
-        shape = RoundedCornerShape(if (glassEnabled) 16.dp else 12.dp),
+        shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(16.dp) else 12.dp),
         colors = CardDefaults.cardColors(containerColor = if (glassEnabled) Color.Transparent else DarkSurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {

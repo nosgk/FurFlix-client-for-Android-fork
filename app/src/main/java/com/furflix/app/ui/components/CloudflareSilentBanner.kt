@@ -27,6 +27,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.furflix.app.R
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassCard
 
 /**
  * CF 静默验证进度横幅：后台验证进行中（CloudflareGatePhase.Silent）时挂在
@@ -46,6 +48,7 @@ fun CloudflareSilentBanner(
         exit = shrinkVertically() + fadeOut(),
         modifier = modifier
     ) {
+        val glassEnabled = LocalLiquidGlassConfig.current.enabled
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -55,9 +58,15 @@ fun CloudflareSilentBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Color.Black.copy(alpha = 0.72f),
-                        RoundedCornerShape(12.dp)
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassCard(baseCorner = 14.dp)
+                        } else {
+                            Modifier.background(
+                                Color.Black.copy(alpha = 0.72f),
+                                RoundedCornerShape(12.dp)
+                            )
+                        }
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically

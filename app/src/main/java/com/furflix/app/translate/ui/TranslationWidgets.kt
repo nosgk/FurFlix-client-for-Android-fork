@@ -271,29 +271,31 @@ fun TranslationCaption(
     success: TranslationUiState.Success,
     mode: TranslationDisplayMode,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .padding(top = 4.dp)
-            .clickable { entry.translate() }, // Success 态：切换显示
-    ) {
-        Text(
-            text = stringResource(R.string.translated_by, success.providerLabel),
-            fontSize = 10.sp,
-            fontStyle = FontStyle.Italic,
-            color = MutedText,
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = when {
-                !success.showing -> stringResource(R.string.translation_show_translation)
-                mode == TranslationDisplayMode.TRANSLATION_ONLY ->
-                    stringResource(R.string.translation_show_original)
-                else -> stringResource(R.string.translation_collapse)
-            },
-            fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.primary,
-        )
+    androidx.compose.foundation.text.selection.DisableSelection {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .clickable { entry.translate() }, // Success 态：切换显示
+        ) {
+            Text(
+                text = stringResource(R.string.translated_by, success.providerLabel),
+                fontSize = 10.sp,
+                fontStyle = FontStyle.Italic,
+                color = MutedText,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = when {
+                    !success.showing -> stringResource(R.string.translation_show_translation)
+                    mode == TranslationDisplayMode.TRANSLATION_ONLY ->
+                        stringResource(R.string.translation_show_original)
+                    else -> stringResource(R.string.translation_collapse)
+                },
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 

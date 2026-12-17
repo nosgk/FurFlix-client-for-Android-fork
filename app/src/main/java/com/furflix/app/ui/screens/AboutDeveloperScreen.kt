@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.glass.LiquidGlassScreenHost
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.glass.liquidGlassChip
@@ -121,26 +123,30 @@ fun AboutDeveloperScreen(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "FurFlix",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = stringResource(R.string.about_fork_role),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+            SelectionContainer {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "FurFlix",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.about_fork_role),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = stringResource(R.string.about_fork_bio),
-                style = MaterialTheme.typography.bodyMedium,
-                color = SubtleGray,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.about_fork_bio),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SubtleGray,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(32.dp))
 
@@ -199,11 +205,12 @@ private fun InfoCard(
     onClick: () -> Unit
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 20.dp) else Modifier),
-        shape = RoundedCornerShape(if (glassEnabled) 20.dp else 16.dp),
+        shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(20.dp) else 16.dp),
         color = if (glassEnabled) Color.Transparent else DarkSurfaceVariant
     ) {
         Row(
@@ -220,9 +227,11 @@ private fun InfoCard(
                 Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
             }
             Spacer(modifier = Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SubtleGray)
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Column {
+                    Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SubtleGray)
+                }
             }
             Spacer(modifier = Modifier.width(16.dp))
 

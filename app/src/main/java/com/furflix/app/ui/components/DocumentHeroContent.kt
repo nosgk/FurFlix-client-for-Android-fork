@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Article
@@ -39,6 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.furflix.app.R
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.liquidGlassChip
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.DarkBackground
@@ -112,12 +116,23 @@ fun DocumentHeroContent(
         }
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
-            .background(DarkBackground)
-            .padding(horizontal = 24.dp, vertical = 28.dp)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .liquidGlassCard(baseCorner = 24.dp)
+                        .padding(horizontal = 20.dp, vertical = 24.dp)
+                } else {
+                    Modifier
+                        .background(DarkBackground)
+                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                }
+            )
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -125,7 +140,7 @@ fun DocumentHeroContent(
                 .fillMaxWidth(0.55f)
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(24.dp))
-                .background(DarkSurfaceVariant)
+                .background(if (glassEnabled) Color(0xFF141822).copy(alpha = 0.55f) else DarkSurfaceVariant)
                 .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
         ) {
             if (!coverUrl.isNullOrEmpty()) {
@@ -166,19 +181,23 @@ fun DocumentHeroContent(
         }
         if (fileName.isNotEmpty()) {
             Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = fileName,
-                fontSize = 13.sp,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
+            SelectionContainer {
+                Text(
+                    text = fileName,
+                    fontSize = 13.sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         if (fileSize.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
-            Text(text = fileSize, fontSize = 12.sp, color = SubtleGray)
+            SelectionContainer {
+                Text(text = fileSize, fontSize = 12.sp, color = SubtleGray)
+            }
         }
         if (actions.isNotEmpty()) {
             Spacer(modifier = Modifier.height(14.dp))
@@ -190,20 +209,32 @@ fun DocumentHeroContent(
                 actions.forEach { action ->
                     Surface(
                         onClick = action.onClick,
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (action.primary) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        modifier = if (glassEnabled) {
+                            Modifier.liquidGlassChip(
+                                selected = action.primary,
+                                shape = RoundedCornerShape(20.dp)
+                            )
                         } else {
-                            CardBackground
+                            Modifier
                         },
-                        border = BorderStroke(
-                            1.dp,
-                            if (action.primary) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            } else {
-                                BorderDark
-                            }
-                        )
+                        shape = RoundedCornerShape(20.dp),
+                        color = when {
+                            glassEnabled -> Color.Transparent
+                            action.primary -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            else -> CardBackground
+                        },
+                        border = if (glassEnabled) {
+                            null
+                        } else {
+                            BorderStroke(
+                                1.dp,
+                                if (action.primary) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    BorderDark
+                                }
+                            )
+                        }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

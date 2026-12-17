@@ -98,6 +98,7 @@ import androidx.compose.foundation.layout.statusBars
 import com.furflix.app.ui.components.HazeTopAppBar
 import com.furflix.app.ui.glass.LiquidGlassScreenHost
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidFrostedSurface
 import com.furflix.app.ui.glass.conditionalHazeSource
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
@@ -575,7 +576,7 @@ fun LogViewerScreen(
     // 删除单个日志文件确认
     pendingDeleteFile?.let { target ->
         val fileDeletedText = stringResource(R.string.log_viewer_file_deleted, target.name)
-        AlertDialog(
+        com.furflix.app.ui.glass.LiquidGlassAlertDialog(
             onDismissRequest = { pendingDeleteFile = null },
             title = { Text(stringResource(R.string.log_viewer_delete_file_title)) },
             text = { Text(stringResource(R.string.log_viewer_delete_file_message, target.name)) },
@@ -616,7 +617,7 @@ fun LogViewerScreen(
     if (showClearOldConfirm) {
         val count = logFiles.count { !it.isActive }
         val clearOldDoneText = stringResource(R.string.log_viewer_clear_old_done, count)
-        AlertDialog(
+        com.furflix.app.ui.glass.LiquidGlassAlertDialog(
             onDismissRequest = { showClearOldConfirm = false },
             title = { Text(stringResource(R.string.log_viewer_clear_old_title)) },
             text = { Text(stringResource(R.string.log_viewer_clear_old_message, count)) },
@@ -658,7 +659,7 @@ fun LogViewerScreen(
 
     // 清空当前活跃日志文件确认
     if (showClearActiveConfirm) {
-        AlertDialog(
+        com.furflix.app.ui.glass.LiquidGlassAlertDialog(
             onDismissRequest = { showClearActiveConfirm = false },
             title = { Text(stringResource(R.string.log_viewer_clear_active_title)) },
             text = {
@@ -1048,12 +1049,21 @@ private fun LogEntryCard(entry: LogFileStore.ParsedLine) {
         AppLog.Level.ERROR -> "E"
         AppLog.Level.OFF -> "-"
     }
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val entryShape = RoundedCornerShape(10.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF141418))
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidFrostedSurface(shape = entryShape, baseAlpha = 0.54f)
+                } else {
+                    Modifier
+                        .clip(entryShape)
+                        .background(Color(0xFF141418))
+                        .border(1.dp, Color.White.copy(alpha = 0.06f), entryShape)
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(

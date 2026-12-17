@@ -1825,7 +1825,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .then(if (glassEnabled) Modifier.navigationBarsPadding() else Modifier)
-                    .offset(y = bottomBarOffset)
+                    .offset { androidx.compose.ui.unit.IntOffset(0, bottomBarOffset.roundToPx()) }
                     .padding(horizontal = 24.dp, vertical = 20.dp)
                     .fillMaxWidth()
                     .height(64.dp)

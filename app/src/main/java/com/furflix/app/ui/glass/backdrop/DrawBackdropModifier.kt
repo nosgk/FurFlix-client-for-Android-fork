@@ -18,19 +18,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.Measurable
-import androidx.compose.ui.layout.MeasureResult
-import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
-import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 
@@ -58,6 +53,11 @@ fun Modifier.drawBackdrop(
         .then(if (innerShadow != null) InnerShadowElement(shapeProvider, innerShadow) else Modifier)
         .then(if (shadow != null) ShadowElement(shapeProvider, shadow) else Modifier)
         .then(if (highlight != null) HighlightElement(shapeProvider, highlight) else Modifier)
+        .graphicsLayer {
+            clip = true
+            shape = shapeProvider.shape
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
         .then(
             DrawBackdropElement(
                 backdrop = backdrop,
@@ -98,6 +98,9 @@ private class DrawBackdropElement(
     )
 
     override fun update(node: DrawBackdropNode) {
+        val effectsChanged = node.effects != effects ||
+            node.shapeProvider != shapeProvider ||
+            node.backdrop != backdrop
         node.backdrop = backdrop
         node.shapeProvider = shapeProvider
         node.effects = effects
@@ -110,7 +113,10 @@ private class DrawBackdropElement(
         node.onDrawBackdrop = onDrawBackdrop
         node.onDrawSurface = onDrawSurface
         node.onDrawFront = onDrawFront
-        node.invalidateDrawCache()
+        if (effectsChanged) {
+            node.invalidateDrawCache()
+        }
+        node.invalidateDraw()
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -160,19 +166,13 @@ private class DrawBackdropNode(
     var onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     var onDrawSurface: (DrawScope.() -> Unit)?,
     var onDrawFront: (DrawScope.() -> Unit)?
-) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, Modifier.Node() {
+) : DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, Modifier.Node() {
 
     private val effectScope = object : BackdropEffectScopeImpl() {
         override val shape: Shape get() = shapeProvider.innerShape
     }
 
     private var graphicsLayer: GraphicsLayer? = null
-
-    private val layoutLayerBlock: GraphicsLayerScope.() -> Unit = {
-        clip = true
-        shape = shapeProvider.shape
-        compositingStrategy = CompositingStrategy.Offscreen
-    }
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
     private var padding by mutableFloatStateOf(0f)
@@ -220,16 +220,6 @@ private class DrawBackdropNode(
             if (!layer.isReleased && layer.size.width > 0 && layer.size.height > 0) {
                 drawLayer(layer)
             }
-        }
-    }
-
-    override fun MeasureScope.measure(
-        measurable: Measurable,
-        constraints: Constraints
-    ): MeasureResult {
-        val placeable = measurable.measure(constraints)
-        return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(IntOffset.Zero, layerBlock = layoutLayerBlock)
         }
     }
 

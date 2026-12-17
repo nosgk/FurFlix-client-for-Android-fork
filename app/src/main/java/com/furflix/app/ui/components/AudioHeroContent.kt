@@ -181,7 +181,7 @@ fun AudioHeroContent(
             modifier = Modifier
                 .size(coverSize)
                 .clip(RoundedCornerShape(24.dp))
-                .background(DarkSurfaceVariant)
+                .background(if (glassEnabled) Color(0xFF141822).copy(alpha = 0.55f) else DarkSurfaceVariant)
                 .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
         ) {
             // 占位图标画在底层：无封面或封面加载失败时自然露出，而不是留一个空框
@@ -211,22 +211,26 @@ fun AudioHeroContent(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        Text(
-            text = track.title.ifEmpty { untitledLabel },
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
-            maxLines = 2,
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (track.artist.isNotEmpty()) {
-            Text(
-                text = track.artist,
-                fontSize = 12.sp,
-                color = SubtleGray,
-                maxLines = 1,
-                modifier = Modifier.fillMaxWidth()
-            )
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = track.title.ifEmpty { untitledLabel },
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (track.artist.isNotEmpty()) {
+                    Text(
+                        text = track.artist,
+                        fontSize = 12.sp,
+                        color = SubtleGray,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

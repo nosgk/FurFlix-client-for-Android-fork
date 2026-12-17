@@ -270,7 +270,7 @@ fun RecommendationProfileScreen(
     }
 
     if (showClearDialog) {
-        AlertDialog(
+        com.furflix.app.ui.glass.LiquidGlassAlertDialog(
             onDismissRequest = { showClearDialog = false },
             containerColor = palette.cardHero,
             titleContentColor = palette.textPrimary,

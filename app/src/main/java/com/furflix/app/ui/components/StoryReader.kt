@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material3.Icon
@@ -49,6 +50,8 @@ import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.translate.ui.translationErrorText
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassCard
 import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.CardBackground
 import com.furflix.app.ui.theme.MutedText
@@ -96,12 +99,20 @@ fun StoryReader(sub: Submission) {
         onDispose { allEntries.forEach { it.cancel() } }
     }
 
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(CardBackground)
-            .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBackground)
+                        .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+                }
+            )
             .padding(16.dp)
     ) {
         StoryReaderHeader(
@@ -113,15 +124,19 @@ fun StoryReader(sub: Submission) {
             blockEntries = entriesByParagraph
         )
         Spacer(Modifier.height(12.dp))
-        paragraphs.forEachIndexed { pIndex, paragraph ->
-            StoryParagraph(
-                paragraph = paragraph,
-                // 与段落列表同源，但仍按 getOrNull 取：两份派生列表在重建空窗里
-                // 一旦不同步就是 IndexOutOfBounds（见 DocumentViewerScreen 的同类修复）
-                entries = entriesByParagraph.getOrNull(pIndex).orEmpty(),
-                prefs = prefs
-            )
-            if (pIndex != paragraphs.lastIndex) Spacer(Modifier.height(14.dp))
+        SelectionContainer {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                paragraphs.forEachIndexed { pIndex, paragraph ->
+                    StoryParagraph(
+                        paragraph = paragraph,
+                        // 与段落列表同源，但仍按 getOrNull 取：两份派生列表在重建空窗里
+                        // 一旦不同步就是 IndexOutOfBounds（见 DocumentViewerScreen 的同类修复）
+                        entries = entriesByParagraph.getOrNull(pIndex).orEmpty(),
+                        prefs = prefs
+                    )
+                    if (pIndex != paragraphs.lastIndex) Spacer(Modifier.height(14.dp))
+                }
+            }
         }
     }
 }

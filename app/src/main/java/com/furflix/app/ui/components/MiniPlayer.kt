@@ -199,7 +199,7 @@ fun MiniPlayerOverlay(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF1E1E1E))
+                                .background(if (glassEnabled) Color.White.copy(alpha = 0.10f) else Color(0xFF1E1E1E))
                         ) {
                             val cover = track.coverUrl
                             if (!cover.isNullOrEmpty()) {
@@ -295,7 +295,7 @@ fun MiniPlayerOverlay(
                         .fillMaxWidth()
                         .height(2.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = Color(0xFF1E1E1E)
+                    trackColor = if (glassEnabled) Color.White.copy(alpha = 0.14f) else Color(0xFF1E1E1E)
                 )
             }
         }

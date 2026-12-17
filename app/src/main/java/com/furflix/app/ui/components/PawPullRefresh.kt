@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.furflix.app.ui.glass.LocalLiquidGlassConfig
+import com.furflix.app.ui.glass.liquidGlassChip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,13 +90,21 @@ fun PawPullRefreshBox(
     Box(modifier.nestedScroll(connection)) {
         content()
         if (pullProgress > 0f || isRefreshing) {
+            val glassEnabled = LocalLiquidGlassConfig.current.enabled
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 12.dp)
                     .size(56.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Color.Black.copy(alpha = 0.6f)),
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassChip(shape = CircleShape)
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(Color.Black.copy(alpha = 0.6f))
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 PawPullIndicator(

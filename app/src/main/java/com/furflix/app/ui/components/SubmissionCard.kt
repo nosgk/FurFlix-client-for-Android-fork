@@ -63,6 +63,8 @@ import com.furflix.app.translate.ui.TranslatableText
 import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.rememberTranslationEntry
+
+private val CardPlaceholderPainter = ColorPainter(DarkSurfaceVariant)
 import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
@@ -124,7 +126,7 @@ fun SubmissionCard(
     } else {
         if (compact) 8.dp else 12.dp
     }
-    val outerShape = RoundedCornerShape(cornerDp)
+    val outerShape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
     val rimAlpha = if (glassEnabled) (0.18f * glassStyle.highlight.coerceIn(0f, 2f)).coerceIn(0f, 0.42f) else 0f
 
     // 按压态反馈：轻微缩小（Liquid Glass 下用弹性弹簧反馈）
@@ -278,8 +280,8 @@ fun SubmissionCard(
                     contentScale = ContentScale.Crop,
                     // 卡片缩放采样跟随设置里的插值档位
                     filterQuality = imageFilterQuality(LocalImageInterpolation.current),
-                    placeholder = ColorPainter(DarkSurfaceVariant),
-                    error = ColorPainter(DarkSurfaceVariant),
+                    placeholder = CardPlaceholderPainter,
+                    error = CardPlaceholderPainter,
                     onLoading = {
                         if (imageLoaded) imageLoaded = false
                     },
@@ -493,7 +495,7 @@ fun SubmissionCard(
                     }
                 }
 
-                // Author name (always shown inside image) — tappable, opens the artist profile
+                // Author name (always shown inside image) — tappable, opens the artist profile; long-press copies when not multi-selecting
                 if (submission.author.isNotEmpty()) {
                     val baseStyle = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall
                     Text(
@@ -501,9 +503,16 @@ fun SubmissionCard(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .then(
-                                if (onAuthorClick != null) Modifier.clickable {
-                                    onAuthorClick(submission.authorUsername.ifEmpty { submission.author })
-                                } else Modifier
+                                if (!selectionActive && onAuthorClick != null) {
+                                    Modifier.copyOnLongClick(
+                                        text = submission.author,
+                                        onClick = {
+                                            onAuthorClick(submission.authorUsername.ifEmpty { submission.author })
+                                        }
+                                    )
+                                } else {
+                                    Modifier
+                                }
                             )
                             .padding(
                                 start = if (compact) 6.dp else 10.dp,

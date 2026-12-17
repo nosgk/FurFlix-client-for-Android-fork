@@ -6,7 +6,10 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.furflix.app.data.model.TranslationSettingsBackup
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -147,7 +150,7 @@ class TranslationSettings private constructor(private val context: Context) {
             storyGranularity = StoryGranularity.fromId(p[K_STORY_GRANULARITY] ?: "")
                 ?: StoryGranularity.PARAGRAPH,
         )
-    }
+    }.distinctUntilChanged()
 
     val config: Flow<TranslationConfig> = context.translationDataStore.data.map { p ->
         TranslationConfig(
@@ -167,7 +170,7 @@ class TranslationSettings private constructor(private val context: Context) {
             maxParagraphs = p[K_MAX_PARAGRAPHS] ?: 0,
             cacheLimit = p[K_CACHE_LIMIT] ?: 500,
         )
-    }
+    }.distinctUntilChanged()
 
     // ---- savers（设置页用；空 prompt = 回落内置默认）----
 
@@ -205,7 +208,7 @@ class TranslationSettings private constructor(private val context: Context) {
     /** 文档链路是否启用独立翻译服务；false（默认）= 复用全局配置。 */
     val docOverrideFlow: Flow<Boolean> = context.translationDataStore.data.map { p ->
         p[K_DOC_OVERRIDE] ?: false
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDocOverride(v: Boolean) = edit { it[K_DOC_OVERRIDE] = v }
 
@@ -230,7 +233,7 @@ class TranslationSettings private constructor(private val context: Context) {
             baseUrl = p[K_DOC_BASE_URL] ?: "",
             model = p[K_DOC_MODEL] ?: "",
         )
-    }
+    }.distinctUntilChanged()
 
     /**
      * 文档链路实际生效的配置：开启独立服务时用它自己的服务商/语言/密钥，
@@ -252,6 +255,86 @@ class TranslationSettings private constructor(private val context: Context) {
                 model = doc.model.ifBlank { g.model },
             )
         }
+
+    suspend fun exportBackup(includeSecrets: Boolean): TranslationSettingsBackup {
+        val p = context.translationDataStore.data.first()
+        val displayModes = parseDisplayModes(p[K_DISPLAY_MODES] ?: "{}")
+            .entries
+            .associate { (cat, mode) -> cat.id to mode.id }
+        val legacyAuto = p[K_AUTO] ?: false
+        return TranslationSettingsBackup(
+            enabled = p[K_ENABLED] ?: false,
+            titleAuto = p[K_TITLE_AUTO] ?: legacyAuto,
+            descriptionAuto = p[K_DESCRIPTION_AUTO] ?: legacyAuto,
+            commentAuto = p[K_COMMENT_AUTO] ?: legacyAuto,
+            profileAuto = p[K_PROFILE_AUTO] ?: legacyAuto,
+            journalAuto = p[K_JOURNAL_AUTO] ?: legacyAuto,
+            tagsAuto = p[K_TAGS_AUTO] ?: true,
+            displayModes = displayModes,
+            storyGranularity = (StoryGranularity.fromId(p[K_STORY_GRANULARITY] ?: "")
+                ?: StoryGranularity.PARAGRAPH).id,
+            targetLanguage = p[K_TARGET_LANGUAGE] ?: "zh-CN",
+            provider = TranslationProvider.fromId(p[K_PROVIDER] ?: "").id,
+            baseUrl = p[K_BASE_URL] ?: "https://api.openai.com/v1",
+            model = p[K_MODEL] ?: "gpt-4o-mini",
+            systemPrompt = p[K_SYSTEM_PROMPT] ?: "",
+            userPrompt = p[K_USER_PROMPT] ?: "",
+            maxConcurrency = (p[K_CONCURRENCY] ?: 1).coerceIn(1, 8),
+            requestIntervalMs = (p[K_INTERVAL_MS] ?: 0).coerceAtLeast(0),
+            timeoutSeconds = (p[K_TIMEOUT_SECONDS] ?: 30).coerceIn(5, 120),
+            retryCount = (p[K_RETRY_COUNT] ?: 2).coerceIn(0, 5),
+            maxTextLength = p[K_MAX_TEXT_LENGTH] ?: 1200,
+            maxParagraphs = p[K_MAX_PARAGRAPHS] ?: 0,
+            cacheLimit = p[K_CACHE_LIMIT] ?: 500,
+            docOverride = p[K_DOC_OVERRIDE] ?: false,
+            docProvider = TranslationProvider.fromId(p[K_DOC_PROVIDER] ?: "").id,
+            docTargetLanguage = p[K_DOC_TARGET_LANGUAGE] ?: "",
+            docBaseUrl = p[K_DOC_BASE_URL] ?: "",
+            docModel = p[K_DOC_MODEL] ?: "",
+            azureKey = if (includeSecrets) (p[K_AZURE_KEY] ?: "") else null,
+            apiKey = if (includeSecrets) (p[K_API_KEY] ?: "") else null,
+            docAzureKey = if (includeSecrets) (p[K_DOC_AZURE_KEY] ?: "") else null,
+            docApiKey = if (includeSecrets) (p[K_DOC_API_KEY] ?: "") else null,
+        ).normalized()
+    }
+
+    suspend fun importBackup(backup: TranslationSettingsBackup) {
+        val clean = backup.normalized()
+        edit { p ->
+            p[K_ENABLED] = clean.enabled
+            p[K_TITLE_AUTO] = clean.titleAuto
+            p[K_DESCRIPTION_AUTO] = clean.descriptionAuto
+            p[K_COMMENT_AUTO] = clean.commentAuto
+            p[K_PROFILE_AUTO] = clean.profileAuto
+            p[K_JOURNAL_AUTO] = clean.journalAuto
+            p[K_TAGS_AUTO] = clean.tagsAuto
+            p[K_DISPLAY_MODES] = if (clean.displayModes.isEmpty()) "{}"
+            else clean.displayModes.entries.joinToString(",", "{", "}") { (k, v) -> "\"$k\":\"$v\"" }
+            p[K_STORY_GRANULARITY] = clean.storyGranularity
+            p[K_TARGET_LANGUAGE] = clean.targetLanguage
+            p[K_PROVIDER] = clean.provider
+            p[K_BASE_URL] = clean.baseUrl
+            p[K_MODEL] = clean.model
+            p[K_SYSTEM_PROMPT] = clean.systemPrompt
+            p[K_USER_PROMPT] = clean.userPrompt
+            p[K_CONCURRENCY] = clean.maxConcurrency
+            p[K_INTERVAL_MS] = clean.requestIntervalMs
+            p[K_TIMEOUT_SECONDS] = clean.timeoutSeconds
+            p[K_RETRY_COUNT] = clean.retryCount
+            p[K_MAX_TEXT_LENGTH] = clean.maxTextLength
+            p[K_MAX_PARAGRAPHS] = clean.maxParagraphs
+            p[K_CACHE_LIMIT] = clean.cacheLimit
+            p[K_DOC_OVERRIDE] = clean.docOverride
+            p[K_DOC_PROVIDER] = clean.docProvider
+            p[K_DOC_TARGET_LANGUAGE] = clean.docTargetLanguage
+            p[K_DOC_BASE_URL] = clean.docBaseUrl
+            p[K_DOC_MODEL] = clean.docModel
+            clean.azureKey?.let { p[K_AZURE_KEY] = it }
+            clean.apiKey?.let { p[K_API_KEY] = it }
+            clean.docAzureKey?.let { p[K_DOC_AZURE_KEY] = it }
+            clean.docApiKey?.let { p[K_DOC_API_KEY] = it }
+        }
+    }
 
     private suspend fun edit(block: (MutablePreferences) -> Unit) {
         context.translationDataStore.edit(block)

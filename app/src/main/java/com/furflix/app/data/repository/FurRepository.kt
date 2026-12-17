@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -138,6 +139,10 @@ class FurRepository(private val context: Context) {
 
     @Volatile
     private var startupWarmed = false
+    private var lastScrollPositionsRaw: String? = null
+    private var lastLiquidGlassConfigRaw: String? = null
+    private var hasCachedScrollRaw = false
+    private var hasCachedGlassRaw = false
 
     /**
      * Application 启动时单次同步预热热流偏好、缓存配额与日志级别，
@@ -172,11 +177,19 @@ class FurRepository(private val context: Context) {
         _gridColumnsState.value = prefs[GRID_COLUMNS_KEY] ?: 2
         _cardTitlesState.value = prefs[CARD_TITLES_KEY] ?: true
         _rememberTimelinePositionState.value = prefs[REMEMBER_TIMELINE_KEY] ?: true
-        _scrollPositionsState.value = decodeUserNotes(prefs[SCROLL_POSITIONS_KEY])
+        val scrollRaw = prefs[SCROLL_POSITIONS_KEY]
+        if (!hasCachedScrollRaw || scrollRaw != lastScrollPositionsRaw) {
+            hasCachedScrollRaw = true
+            lastScrollPositionsRaw = scrollRaw
+            _scrollPositionsState.value = decodeUserNotes(scrollRaw)
+        }
         _scrollPositionsLoaded.value = true
-        _liquidGlassConfigState.value = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(
-            prefs[LIQUID_GLASS_CONFIG_KEY]
-        )
+        val glassRaw = prefs[LIQUID_GLASS_CONFIG_KEY]
+        if (!hasCachedGlassRaw || glassRaw != lastLiquidGlassConfigRaw) {
+            hasCachedGlassRaw = true
+            lastLiquidGlassConfigRaw = glassRaw
+            _liquidGlassConfigState.value = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(glassRaw)
+        }
         _personalizedRecommendationsState.value = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true
     }
 
@@ -947,7 +960,7 @@ class FurRepository(private val context: Context) {
     val recentSearchesFlow: kotlinx.coroutines.flow.Flow<List<String>> = context.dataStore.data.map { prefs ->
         val raw = prefs[RECENT_SEARCHES_KEY] ?: ""
         if (raw.isNotEmpty()) raw.split("|||").filter { it.isNotEmpty() } else emptyList()
-    }
+    }.distinctUntilChanged()
 
     suspend fun addRecentSearch(query: String) {
         val current = loadRecentSearches().toMutableList()
@@ -962,7 +975,7 @@ class FurRepository(private val context: Context) {
     // --- Appearance Preferences ---
     val defaultTabFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
         prefs[DEFAULT_TAB_KEY] ?: 0
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDefaultTab(tab: Int) {
         context.dataStore.edit { prefs ->
@@ -973,12 +986,12 @@ class FurRepository(private val context: Context) {
 
     val themeFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.ui.theme.ThemePreference> = context.dataStore.data.map { prefs ->
         com.furflix.app.ui.theme.ThemePreference.fromId(prefs[THEME_ID_KEY] ?: 0)
-    }
+    }.distinctUntilChanged()
 
     val liquidGlassConfigFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.ui.glass.LiquidGlassConfig> =
         context.dataStore.data.map { prefs ->
             com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(prefs[LIQUID_GLASS_CONFIG_KEY])
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveLiquidGlassConfig(config: com.furflix.app.ui.glass.LiquidGlassConfig) {
         val normalized = config.normalized()
@@ -1004,7 +1017,7 @@ class FurRepository(private val context: Context) {
             } else {
                 com.furflix.app.data.model.GalleryViewMode.GRID
             }
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveViewMode(mode: com.furflix.app.data.model.GalleryViewMode) {
         _viewModeState.value = mode
@@ -1028,7 +1041,7 @@ class FurRepository(private val context: Context) {
             } else {
                 com.furflix.app.data.model.GalleryViewMode.GRID
             }
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveDownloadsViewMode(mode: com.furflix.app.data.model.GalleryViewMode) {
         _downloadsViewModeState.value = mode
@@ -1043,7 +1056,7 @@ class FurRepository(private val context: Context) {
      */
     val gridColumnsFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
         prefs[GRID_COLUMNS_KEY] ?: 2
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveGridColumns(count: Int) {
         _gridColumnsState.value = count
@@ -1058,7 +1071,7 @@ class FurRepository(private val context: Context) {
      */
     val cardTitlesFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[CARD_TITLES_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveCardTitles(show: Boolean) {
         _cardTitlesState.value = show
@@ -1070,7 +1083,7 @@ class FurRepository(private val context: Context) {
     /** 文字缩放倍率：1.0 = 跟随系统（默认），其余档位乘在系统 fontScale 之上。 */
     val textScaleFlow: kotlinx.coroutines.flow.Flow<Float> = context.dataStore.data.map { prefs ->
         prefs[TEXT_SCALE_KEY] ?: 1f
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveTextScale(scale: Float) {
         context.dataStore.edit { prefs ->
@@ -1081,7 +1094,7 @@ class FurRepository(private val context: Context) {
     /** 滚动时自动隐藏顶/底栏（默认开）。 */
     val hideBarsOnScrollFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[HIDE_BARS_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveHideBarsOnScroll(enabled: Boolean) {
         context.dataStore.edit { prefs ->
@@ -1094,7 +1107,7 @@ class FurRepository(private val context: Context) {
      * 与用户备注共用同一套 Map<String,String> JSON 编解码（同一个序列化器）。
      */
     val scrollPositionsFlow: kotlinx.coroutines.flow.Flow<Map<String, String>> =
-        context.dataStore.data.map { prefs -> decodeUserNotes(prefs[SCROLL_POSITIONS_KEY]) }
+        context.dataStore.data.map { prefs -> decodeUserNotes(prefs[SCROLL_POSITIONS_KEY]) }.distinctUntilChanged()
 
     suspend fun saveScrollPosition(galleryKey: String, index: Int) {
         saveScrollAnchor(galleryKey, com.furflix.app.data.model.GalleryScrollAnchor(index = index.coerceAtLeast(0)))
@@ -1117,7 +1130,7 @@ class FurRepository(private val context: Context) {
 
     /** 记住最后浏览的时间线位置（默认开）。关闭后不再写入/恢复各画廊位置。 */
     val rememberTimelinePositionFlow: kotlinx.coroutines.flow.Flow<Boolean> =
-        context.dataStore.data.map { prefs -> prefs[REMEMBER_TIMELINE_KEY] ?: true }
+        context.dataStore.data.map { prefs -> prefs[REMEMBER_TIMELINE_KEY] ?: true }.distinctUntilChanged()
 
     suspend fun saveRememberTimelinePosition(enabled: Boolean) {
         _rememberTimelinePositionState.value = enabled
@@ -1127,7 +1140,7 @@ class FurRepository(private val context: Context) {
     /** 剪贴板链接识别（回前台检测 FA 链接并询问跳转；默认开）。 */
     val clipboardLinkEnabledFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[CLIPBOARD_LINK_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveClipboardLinkEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
@@ -1141,7 +1154,7 @@ class FurRepository(private val context: Context) {
      */
     val favoriteDownloadAllFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[FAVORITE_DOWNLOAD_ALL_KEY] ?: false
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveFavoriteDownloadAll(enabled: Boolean) {
         context.dataStore.edit { prefs ->
@@ -1153,7 +1166,7 @@ class FurRepository(private val context: Context) {
     val personalizedRecommendationsFlow: kotlinx.coroutines.flow.Flow<Boolean> =
         context.dataStore.data.map { prefs ->
             prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true
-        }
+        }.distinctUntilChanged()
 
     suspend fun savePersonalizedRecommendations(enabled: Boolean) {
         _personalizedRecommendationsState.value = enabled
@@ -1165,7 +1178,7 @@ class FurRepository(private val context: Context) {
     /** 日志记录级别（AppLog.Level 名字；默认 INFO）。设置页五档选择持久化。 */
     val logLevelFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
         prefs[LOG_LEVEL_KEY] ?: "INFO"
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveLogLevel(name: String) {
         context.dataStore.edit { prefs ->
@@ -1185,7 +1198,7 @@ class FurRepository(private val context: Context) {
             320 -> 300
             else -> stored
         }
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveThumbnailQuality(quality: Int) {
         context.dataStore.edit { prefs ->
@@ -1199,7 +1212,7 @@ class FurRepository(private val context: Context) {
      */
     val detailLayoutFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
         prefs[DETAIL_LAYOUT_KEY] ?: DETAIL_LAYOUT_AUTO
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDetailLayout(layout: String) {
         context.dataStore.edit { prefs ->
@@ -1214,7 +1227,7 @@ class FurRepository(private val context: Context) {
      */
     val detailSplitFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
         prefs[DETAIL_SPLIT_KEY] ?: DETAIL_SPLIT_DEFAULT
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDetailSplit(percent: Int) {
         context.dataStore.edit { prefs ->
@@ -1229,7 +1242,7 @@ class FurRepository(private val context: Context) {
      */
     val watchlistBannerSourceFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
         prefs[WATCHLIST_BANNER_SOURCE_KEY] ?: WATCHLIST_BANNER_SOURCE_BANNER
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveWatchlistBannerSource(source: String) {
         context.dataStore.edit { prefs ->
@@ -1241,7 +1254,7 @@ class FurRepository(private val context: Context) {
     /** 关注卡片背景的高斯模糊半径（dp，0 = 清晰不模糊）。 */
     val watchlistBannerBlurFlow: kotlinx.coroutines.flow.Flow<Float> = context.dataStore.data.map { prefs ->
         prefs[WATCHLIST_BANNER_BLUR_KEY] ?: 0f
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveWatchlistBannerBlur(dp: Float) {
         context.dataStore.edit { prefs ->
@@ -1255,7 +1268,7 @@ class FurRepository(private val context: Context) {
      */
     val userNotesFlow: kotlinx.coroutines.flow.Flow<Map<String, String>> = context.dataStore.data.map { prefs ->
         decodeUserNotes(prefs[USER_NOTES_KEY])
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveUserNote(username: String, note: String) {
         context.dataStore.edit { prefs ->
@@ -1273,7 +1286,7 @@ class FurRepository(private val context: Context) {
 
     val appIconFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.ui.theme.AppIcon> = context.dataStore.data.map { prefs ->
         com.furflix.app.ui.theme.AppIcon.fromId(prefs[APP_ICON_KEY] ?: "dark")
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveAppIcon(icon: com.furflix.app.ui.theme.AppIcon) {
         context.dataStore.edit { prefs -> prefs[APP_ICON_KEY] = icon.id }
@@ -1294,7 +1307,7 @@ class FurRepository(private val context: Context) {
     val mutedWordsFlow: kotlinx.coroutines.flow.Flow<List<String>> = context.dataStore.data.map { prefs ->
         val raw = prefs[MUTED_WORDS_KEY] ?: ""
         if (raw.isNotEmpty()) raw.split("|||") else emptyList()
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveMutedWords(words: List<String>) {
         context.dataStore.edit { prefs -> prefs[MUTED_WORDS_KEY] = words.joinToString("|||") }
@@ -1302,7 +1315,7 @@ class FurRepository(private val context: Context) {
 
     val nsfwEnabledFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[NSFW_ENABLED_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveNsfwEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[NSFW_ENABLED_KEY] = enabled }
@@ -1310,7 +1323,7 @@ class FurRepository(private val context: Context) {
 
     val downloadFolderFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
         normalizeDownloadFolder(prefs[DOWNLOAD_FOLDER_KEY] ?: "")
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDownloadFolder(uriString: String) {
         context.dataStore.edit { prefs ->
@@ -1327,7 +1340,7 @@ class FurRepository(private val context: Context) {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: com.furflix.app.data.download.DownloadFilenameTemplate.DEFAULT_TEMPLATE
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDownloadFilenameTemplate(template: String) {
         val cleaned = template.trim()
@@ -1343,7 +1356,7 @@ class FurRepository(private val context: Context) {
      */
     val downloadWriteMetadataFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[DOWNLOAD_WRITE_METADATA_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDownloadWriteMetadata(enabled: Boolean) {
         context.dataStore.edit { prefs ->
@@ -1357,7 +1370,7 @@ class FurRepository(private val context: Context) {
      */
     val downloadMethodFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
         prefs[DOWNLOAD_METHOD_KEY] ?: DOWNLOAD_METHOD_COPY
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDownloadMethod(method: String) {
         context.dataStore.edit { prefs ->
@@ -1369,7 +1382,7 @@ class FurRepository(private val context: Context) {
     /** 详情页画质档位（最长边像素上限；AUTO 跟随显示，ORIGINAL 不限解码尺寸）。 */
     val detailImageQualityFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
         prefs[DETAIL_IMAGE_QUALITY_KEY] ?: DETAIL_QUALITY_AUTO
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveDetailImageQuality(tier: Int) {
         context.dataStore.edit { prefs ->
@@ -1389,7 +1402,7 @@ class FurRepository(private val context: Context) {
     val imageInterpolationFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
         val stored = prefs[IMAGE_INTERPOLATION_KEY] ?: IMAGE_INTERPOLATION_AUTO
         if (stored in IMAGE_INTERPOLATION_AUTO..IMAGE_INTERPOLATION_LANCZOS) stored else IMAGE_INTERPOLATION_AUTO
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveImageInterpolation(mode: Int) {
         context.dataStore.edit { prefs ->
@@ -1405,7 +1418,7 @@ class FurRepository(private val context: Context) {
      */
     val imageFidelityFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[IMAGE_FIDELITY_KEY] ?: false
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveImageFidelity(enabled: Boolean) {
         context.dataStore.edit { prefs ->
@@ -1421,7 +1434,7 @@ class FurRepository(private val context: Context) {
     val imageFidelityThumbnailsFlow: kotlinx.coroutines.flow.Flow<Boolean> =
         context.dataStore.data.map { prefs ->
             prefs[IMAGE_FIDELITY_THUMBS_KEY] ?: false
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveImageFidelityThumbnails(enabled: Boolean) {
         context.dataStore.edit { prefs ->
@@ -1440,7 +1453,7 @@ class FurRepository(private val context: Context) {
                 DOWNLOAD_OPEN_INAPP -> DOWNLOAD_OPEN_INAPP
                 else -> DOWNLOAD_OPEN_SYSTEM
             }
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveDownloadOpenTarget(target: String) {
         context.dataStore.edit { prefs ->
@@ -1486,7 +1499,7 @@ class FurRepository(private val context: Context) {
                     .split("|||").filter { it.isNotEmpty() }
                     .map { com.furflix.app.data.model.SearchPreset(name = it, query = it) }
             }
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveSearchPresets(presets: List<com.furflix.app.data.model.SearchPreset>) {
         context.dataStore.edit { prefs ->
@@ -1502,7 +1515,7 @@ class FurRepository(private val context: Context) {
     val searchViewModeFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.data.model.SearchResultView> =
         context.dataStore.data.map { prefs ->
             com.furflix.app.data.model.SearchResultView.fromId(prefs[SEARCH_VIEW_MODE_KEY])
-        }
+        }.distinctUntilChanged()
 
     suspend fun saveSearchViewMode(mode: com.furflix.app.data.model.SearchResultView) {
         _searchViewModeState.value = mode
@@ -1513,7 +1526,7 @@ class FurRepository(private val context: Context) {
 
     val imageCacheLimitFlow: kotlinx.coroutines.flow.Flow<Long> = context.dataStore.data.map { prefs ->
         prefs[IMAGE_CACHE_LIMIT_KEY] ?: IMAGE_CACHE_LIMIT_DEFAULT
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveImageCacheLimit(bytes: Long) {
         val valid = bytes == IMAGE_CACHE_LIMIT_DEFAULT || bytes in IMAGE_CACHE_LIMIT_CHOICES
@@ -1528,7 +1541,7 @@ class FurRepository(private val context: Context) {
         com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(
             prefs[PRELOAD_PAGE_COUNT_KEY] ?: com.furflix.app.data.model.GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun savePreloadPageCount(count: Int) {
         val clamped = com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(count)
@@ -1537,7 +1550,7 @@ class FurRepository(private val context: Context) {
 
     val galleryPagerCollapsedFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: false
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveGalleryPagerCollapsed(collapsed: Boolean) {
         context.dataStore.edit { prefs -> prefs[GALLERY_PAGER_COLLAPSED_KEY] = collapsed }
@@ -1547,7 +1560,7 @@ class FurRepository(private val context: Context) {
         val x = prefs[GALLERY_PAGER_OFFSET_X_KEY] ?: -12f
         val y = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 68f
         x to y
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveGalleryPagerOffset(xDp: Float, yDp: Float) {
         context.dataStore.edit { prefs ->
@@ -1588,17 +1601,17 @@ class FurRepository(private val context: Context) {
     /** 启动页是否联网刷新今日横幅；关闭则仅用本地缓存（可为隔日旧图），零流量 */
     val splashBannerRefreshFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[SPLASH_BANNER_REFRESH_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     /** 横屏时横幅位置：true = 顶部 / false = 底部 */
     val splashBannerLandscapeTopFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[SPLASH_BANNER_LANDSCAPE_TOP_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     /** 竖屏时横幅旋转 90° 贴边：true = 右缘 / false = 左缘 */
     val splashBannerPortraitRightFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[SPLASH_BANNER_PORTRAIT_RIGHT_KEY] ?: false
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveSplashBannerRefresh(v: Boolean) {
         context.dataStore.edit { prefs -> prefs[SPLASH_BANNER_REFRESH_KEY] = v }
@@ -1626,5 +1639,194 @@ class FurRepository(private val context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    // --- JSON 设置备份导出 / 导入（不含 Cookie、账号、缓存与浏览历史） ---
+
+    suspend fun exportSettingsBackupParts(): com.furflix.app.data.model.SettingsBackup {
+        val prefs = context.dataStore.data.first()
+        val storedView = prefs[VIEW_MODE_KEY]
+        val viewMode = when {
+            storedView != null -> com.furflix.app.data.model.GalleryViewMode.fromId(storedView)
+            prefs[IS_GRID_KEY] == false -> com.furflix.app.data.model.GalleryViewMode.LIST
+            else -> com.furflix.app.data.model.GalleryViewMode.GRID
+        }
+        val storedDlView = prefs[DOWNLOADS_VIEW_MODE_KEY]
+        val downloadsViewMode = when {
+            storedDlView != null -> com.furflix.app.data.model.GalleryViewMode.fromId(storedDlView)
+            prefs[IS_GRID_KEY] == false -> com.furflix.app.data.model.GalleryViewMode.LIST
+            else -> com.furflix.app.data.model.GalleryViewMode.GRID
+        }
+        val thumbQuality = when (val stored = prefs[THUMBNAIL_QUALITY_KEY]) {
+            null -> DynamicThumbnail.TIER_AUTO
+            1 -> 300
+            2 -> 600
+            320 -> 300
+            else -> stored
+        }
+        val mutedWords = (prefs[MUTED_WORDS_KEY] ?: "")
+            .split("|||")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val blockedArtists = (prefs[BLOCKED_ARTISTS_KEY] ?: "")
+            .split("|||")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val presets = prefs[SEARCH_PRESETS_KEY]?.let { raw ->
+            try {
+                filterJson.decodeFromString(
+                    kotlinx.serialization.builtins.ListSerializer(com.furflix.app.data.model.SearchPreset.serializer()),
+                    raw
+                )
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } ?: (prefs[QUICK_PRESETS_KEY] ?: "")
+            .split("|||")
+            .filter { it.isNotEmpty() }
+            .map { com.furflix.app.data.model.SearchPreset(name = it, query = it) }
+
+        return com.furflix.app.data.model.SettingsBackup(
+            appearance = com.furflix.app.data.model.AppearanceSettingsBackup(
+                themeId = prefs[THEME_ID_KEY] ?: 0,
+                textScale = prefs[TEXT_SCALE_KEY] ?: 1.0f,
+                liquidGlass = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(prefs[LIQUID_GLASS_CONFIG_KEY]),
+                splashBannerRefresh = prefs[SPLASH_BANNER_REFRESH_KEY] ?: true,
+                splashBannerLandscapeTop = prefs[SPLASH_BANNER_LANDSCAPE_TOP_KEY] ?: true,
+                splashBannerPortraitRight = prefs[SPLASH_BANNER_PORTRAIT_RIGHT_KEY] ?: false
+            ),
+            browsing = com.furflix.app.data.model.BrowsingSettingsBackup(
+                defaultTab = prefs[DEFAULT_TAB_KEY] ?: 0,
+                viewMode = viewMode.name,
+                downloadsViewMode = downloadsViewMode.name,
+                searchViewMode = com.furflix.app.data.model.SearchResultView.fromId(prefs[SEARCH_VIEW_MODE_KEY]).id,
+                gridColumns = prefs[GRID_COLUMNS_KEY] ?: 2,
+                cardTitles = prefs[CARD_TITLES_KEY] ?: true,
+                hideBarsOnScroll = prefs[HIDE_BARS_KEY] ?: true,
+                rememberTimelinePosition = prefs[REMEMBER_TIMELINE_KEY] ?: true,
+                detailLayout = prefs[DETAIL_LAYOUT_KEY] ?: DETAIL_LAYOUT_AUTO,
+                detailSplitPercent = prefs[DETAIL_SPLIT_KEY] ?: DETAIL_SPLIT_DEFAULT,
+                watchlistBannerSource = prefs[WATCHLIST_BANNER_SOURCE_KEY] ?: WATCHLIST_BANNER_SOURCE_BANNER,
+                watchlistBannerBlurDp = prefs[WATCHLIST_BANNER_BLUR_KEY] ?: 0f,
+                galleryPreloadPageCount = com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(
+                    prefs[PRELOAD_PAGE_COUNT_KEY] ?: com.furflix.app.data.model.GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
+                ),
+                galleryPagerCollapsed = prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: false,
+                galleryPagerOffsetXDp = prefs[GALLERY_PAGER_OFFSET_X_KEY] ?: -12f,
+                galleryPagerOffsetYDp = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 68f
+            ),
+            image = com.furflix.app.data.model.ImageSettingsBackup(
+                thumbnailQuality = thumbQuality,
+                detailImageQuality = prefs[DETAIL_IMAGE_QUALITY_KEY] ?: DETAIL_QUALITY_AUTO,
+                imageInterpolation = prefs[IMAGE_INTERPOLATION_KEY] ?: IMAGE_INTERPOLATION_AUTO,
+                imageFidelity = prefs[IMAGE_FIDELITY_KEY] ?: false,
+                imageFidelityThumbnails = prefs[IMAGE_FIDELITY_THUMBS_KEY] ?: false,
+                imageCacheLimitBytes = prefs[IMAGE_CACHE_LIMIT_KEY] ?: IMAGE_CACHE_LIMIT_DEFAULT
+            ),
+            downloads = com.furflix.app.data.model.DownloadSettingsBackup(
+                downloadFolder = normalizeDownloadFolder(prefs[DOWNLOAD_FOLDER_KEY] ?: ""),
+                downloadMethod = prefs[DOWNLOAD_METHOD_KEY] ?: DOWNLOAD_METHOD_COPY,
+                downloadFilenameTemplate = prefs[DOWNLOAD_FILENAME_TEMPLATE_KEY]
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: com.furflix.app.data.download.DownloadFilenameTemplate.DEFAULT_TEMPLATE,
+                downloadWriteMetadata = prefs[DOWNLOAD_WRITE_METADATA_KEY] ?: true,
+                downloadOpenTarget = when (prefs[DOWNLOAD_OPEN_TARGET_KEY]) {
+                    DOWNLOAD_OPEN_INAPP -> DOWNLOAD_OPEN_INAPP
+                    else -> DOWNLOAD_OPEN_SYSTEM
+                },
+                favoriteDownloadAll = prefs[FAVORITE_DOWNLOAD_ALL_KEY] ?: false
+            ),
+            filters = com.furflix.app.data.model.FilterSettingsBackup(
+                nsfwEnabled = prefs[NSFW_ENABLED_KEY] ?: true,
+                mutedWords = mutedWords,
+                blockedArtists = blockedArtists
+            ),
+            behavior = com.furflix.app.data.model.BehaviorSettingsBackup(
+                personalizedRecommendations = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true,
+                clipboardLinkEnabled = prefs[CLIPBOARD_LINK_KEY] ?: true,
+                logLevelName = prefs[LOG_LEVEL_KEY] ?: "INFO"
+            ),
+            searchPresets = presets,
+            userNotes = decodeUserNotes(prefs[USER_NOTES_KEY])
+        )
+    }
+
+    suspend fun importSettingsBackupParts(backup: com.furflix.app.data.model.SettingsBackup) {
+        val clean = backup.normalized()
+        context.dataStore.edit { prefs ->
+            clean.appearance?.let { a ->
+                prefs[THEME_ID_KEY] = a.themeId
+                prefs[TEXT_SCALE_KEY] = a.textScale
+                prefs[LIQUID_GLASS_CONFIG_KEY] = a.liquidGlass.encodeJson()
+                prefs[SPLASH_BANNER_REFRESH_KEY] = a.splashBannerRefresh
+                prefs[SPLASH_BANNER_LANDSCAPE_TOP_KEY] = a.splashBannerLandscapeTop
+                prefs[SPLASH_BANNER_PORTRAIT_RIGHT_KEY] = a.splashBannerPortraitRight
+            }
+            clean.browsing?.let { b ->
+                prefs[DEFAULT_TAB_KEY] = b.defaultTab
+                prefs[VIEW_MODE_KEY] = b.viewMode
+                prefs[DOWNLOADS_VIEW_MODE_KEY] = b.downloadsViewMode
+                prefs[SEARCH_VIEW_MODE_KEY] = b.searchViewMode
+                prefs[GRID_COLUMNS_KEY] = b.gridColumns
+                prefs[CARD_TITLES_KEY] = b.cardTitles
+                prefs[HIDE_BARS_KEY] = b.hideBarsOnScroll
+                prefs[REMEMBER_TIMELINE_KEY] = b.rememberTimelinePosition
+                prefs[DETAIL_LAYOUT_KEY] = b.detailLayout
+                prefs[DETAIL_SPLIT_KEY] = b.detailSplitPercent
+                prefs[WATCHLIST_BANNER_SOURCE_KEY] = b.watchlistBannerSource
+                prefs[WATCHLIST_BANNER_BLUR_KEY] = b.watchlistBannerBlurDp
+                prefs[PRELOAD_PAGE_COUNT_KEY] = b.galleryPreloadPageCount
+                prefs[GALLERY_PAGER_COLLAPSED_KEY] = b.galleryPagerCollapsed
+                prefs[GALLERY_PAGER_OFFSET_X_KEY] = b.galleryPagerOffsetXDp
+                prefs[GALLERY_PAGER_OFFSET_Y_KEY] = b.galleryPagerOffsetYDp
+            }
+            clean.image?.let { img ->
+                prefs[THUMBNAIL_QUALITY_KEY] = img.thumbnailQuality
+                prefs[DETAIL_IMAGE_QUALITY_KEY] = img.detailImageQuality
+                prefs[IMAGE_INTERPOLATION_KEY] = img.imageInterpolation
+                prefs[IMAGE_FIDELITY_KEY] = img.imageFidelity
+                prefs[IMAGE_FIDELITY_THUMBS_KEY] = img.imageFidelityThumbnails
+                prefs[IMAGE_CACHE_LIMIT_KEY] = img.imageCacheLimitBytes
+            }
+            clean.downloads?.let { dl ->
+                prefs[DOWNLOAD_FOLDER_KEY] = normalizeDownloadFolder(dl.downloadFolder)
+                prefs[DOWNLOAD_METHOD_KEY] = dl.downloadMethod
+                prefs[DOWNLOAD_FILENAME_TEMPLATE_KEY] = dl.downloadFilenameTemplate
+                prefs[DOWNLOAD_WRITE_METADATA_KEY] = dl.downloadWriteMetadata
+                prefs[DOWNLOAD_OPEN_TARGET_KEY] = dl.downloadOpenTarget
+                prefs[FAVORITE_DOWNLOAD_ALL_KEY] = dl.favoriteDownloadAll
+            }
+            clean.filters?.let { f ->
+                prefs[NSFW_ENABLED_KEY] = f.nsfwEnabled
+                prefs[MUTED_WORDS_KEY] = f.mutedWords.joinToString("|||")
+                prefs[BLOCKED_ARTISTS_KEY] = f.blockedArtists.joinToString("|||")
+            }
+            clean.behavior?.let { beh ->
+                prefs[PERSONALIZED_RECOMMENDATIONS_KEY] = beh.personalizedRecommendations
+                prefs[CLIPBOARD_LINK_KEY] = beh.clipboardLinkEnabled
+                prefs[LOG_LEVEL_KEY] = beh.logLevelName
+            }
+            clean.searchPresets?.let { presets ->
+                prefs[SEARCH_PRESETS_KEY] = filterJson.encodeToString(
+                    kotlinx.serialization.builtins.ListSerializer(com.furflix.app.data.model.SearchPreset.serializer()),
+                    presets
+                )
+            }
+            clean.userNotes?.let { notes ->
+                prefs[USER_NOTES_KEY] = if (notes.isEmpty()) "" else json.encodeToString(userNotesSerializer, notes)
+            }
+        }
+        // Immediately sync hot in-memory StateFlows
+        clean.appearance?.let { _liquidGlassConfigState.value = it.liquidGlass }
+        clean.browsing?.let { b ->
+            _viewModeState.value = com.furflix.app.data.model.GalleryViewMode.fromId(b.viewMode)
+            _downloadsViewModeState.value = com.furflix.app.data.model.GalleryViewMode.fromId(b.downloadsViewMode)
+            _searchViewModeState.value = com.furflix.app.data.model.SearchResultView.fromId(b.searchViewMode)
+            _gridColumnsState.value = b.gridColumns
+            _cardTitlesState.value = b.cardTitles
+            _rememberTimelinePositionState.value = b.rememberTimelinePosition
+        }
+        clean.behavior?.let { _personalizedRecommendationsState.value = it.personalizedRecommendations }
     }
 }

@@ -5,7 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.text.Spannable
 import android.text.TextUtils
+import android.text.method.ArrowKeyMovementMethod
+import android.text.style.ClickableSpan
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.TextView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.toColorInt
@@ -25,6 +31,7 @@ import com.furflix.app.ui.theme.LinkColor
 import coil3.asDrawable
 import coil3.request.allowHardware
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -44,11 +51,12 @@ fun HtmlTextView(
     html: String,
     onAuthorClick: (String) -> Unit = {},
     onNavigateToPost: (String) -> Unit = {},
-    maxLines: Int = Int.MAX_VALUE
+    maxLines: Int = Int.MAX_VALUE,
+    selectable: Boolean = true
 ) {
     val context = LocalContext.current
     val textColor = "#E0E0E0".toColorInt()
-    val linkColor = LinkColor.hashCode()
+    val linkColor = LinkColor.toArgb()
 
     // 点击回调经 rememberUpdatedState 固定最新值（spannable 在 remember 中构建，
     // ClickableSpan 必须点击时读最新回调而不是构建期快照）
@@ -112,16 +120,71 @@ fun HtmlTextView(
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
                 textSize = 15f
-                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+                if (selectable) {
+                    setTextIsSelectable(true)
+                    movementMethod = LinkAndSelectMovementMethod()
+                } else {
+                    movementMethod = android.text.method.LinkMovementMethod.getInstance()
+                }
             }
         },
         update = { textView ->
-            textView.maxLines = maxLines
-            textView.ellipsize =
-                if (maxLines == Int.MAX_VALUE) null else TextUtils.TruncateAt.END
-            textView.text = rendered
+            if (textView.maxLines != maxLines) {
+                textView.maxLines = maxLines
+                textView.ellipsize =
+                    if (maxLines == Int.MAX_VALUE) null else TextUtils.TruncateAt.END
+            }
+            if (textView.tag !== rendered) {
+                textView.tag = rendered
+                textView.text = rendered
+            }
         }
     )
+}
+
+/**
+ * Combines native Android text selection (long-press / drag handles / copy toolbar)
+ * with single-tap activation of [ClickableSpan] links.
+ */
+private class LinkAndSelectMovementMethod : ArrowKeyMovementMethod() {
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+
+    override fun onTouchEvent(
+        widget: TextView,
+        buffer: Spannable,
+        event: MotionEvent
+    ): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                downTime = event.eventTime
+            }
+            MotionEvent.ACTION_UP -> {
+                val slop = ViewConfiguration.get(widget.context).scaledTouchSlop
+                val dx = abs(event.x - downX)
+                val dy = abs(event.y - downY)
+                val duration = event.eventTime - downTime
+                if (!widget.hasSelection() && dx <= slop && dy <= slop && duration < 500L) {
+                    val x = (event.x - widget.totalPaddingLeft + widget.scrollX).toInt()
+                    val y = (event.y - widget.totalPaddingTop + widget.scrollY).toInt()
+                    val layout = widget.layout
+                    if (layout != null && y >= 0 && y <= layout.height) {
+                        val line = layout.getLineForVertical(y)
+                        val off = layout.getOffsetForHorizontal(line, x.toFloat())
+                        val links = buffer.getSpans(off, off, ClickableSpan::class.java)
+                        if (links.isNotEmpty()) {
+                            links[0].onClick(widget)
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return super.onTouchEvent(widget, buffer, event)
+    }
 }
 
 /** 内联图片 URL 归一化：仅放行 FA 头像 CDN（a.furaffinity.net），协议相对补 https。 */

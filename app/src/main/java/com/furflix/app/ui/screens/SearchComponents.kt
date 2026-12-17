@@ -315,7 +315,10 @@ fun SearchBar(
                             expanded = directTarget == null && tagSuggestions.isNotEmpty(),
                             onDismissRequest = { onTypingWordChanged("") },
                             properties = androidx.compose.ui.window.PopupProperties(focusable = false),
-                            modifier = Modifier.background(DarkSurfaceVariant).heightIn(max = 250.dp)
+                            shape = RoundedCornerShape(if (glassEnabled) 14.dp else 4.dp),
+                            containerColor = if (glassEnabled) Color(0xEE141924) else DarkSurfaceVariant,
+                            border = BorderStroke(1.dp, if (glassEnabled) Color.White.copy(alpha = 0.16f) else BorderDark),
+                            modifier = Modifier.heightIn(max = 250.dp)
                         ) {
                             tagSuggestions.forEach { suggestion ->
                                 DropdownMenuItem(
@@ -854,11 +857,13 @@ fun SearchableFilterDropdownRow(
                 )
             }
         }
+        val menuGlass = com.furflix.app.ui.glass.LocalLiquidGlassConfig.current.enabled
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false; query = "" },
-            containerColor = DarkSurfaceVariant,
-            border = BorderStroke(1.dp, BorderDark),
+            shape = RoundedCornerShape(if (menuGlass) 14.dp else 4.dp),
+            containerColor = if (menuGlass) Color(0xEE141924) else DarkSurfaceVariant,
+            border = BorderStroke(1.dp, if (menuGlass) Color.White.copy(alpha = 0.16f) else BorderDark),
             modifier = Modifier.fillMaxWidth(0.75f)
         ) {
             val filtered = remember(query, options) {

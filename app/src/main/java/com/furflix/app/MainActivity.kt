@@ -58,8 +58,11 @@ class MainActivity : AppCompatActivity() {
 
             // 文字缩放：用户倍率乘在系统 fontScale 之上（1.0 = 跟随系统）
             val density = LocalDensity.current
+            val scaledDensity = remember(density.density, density.fontScale, textScale) {
+                Density(density.density, density.fontScale * textScale)
+            }
             CompositionLocalProvider(
-                LocalDensity provides Density(density.density, density.fontScale * textScale)
+                LocalDensity provides scaledDensity
             ) {
             FurFlixTheme(
                 themePreference = themePref,
@@ -99,10 +102,14 @@ class MainActivity : AppCompatActivity() {
                         FurFlixNavGraph(deepLinkUri = deepLinkUri)
 
                         pendingClipboardLink?.let { link ->
-                            AlertDialog(
+                            com.furflix.app.ui.glass.LiquidGlassAlertDialog(
                                 onDismissRequest = { pendingClipboardLink = null },
                                 title = { Text(stringResource(R.string.clipboard_link_dialog_title)) },
-                                text = { Text(link) },
+                                text = {
+                                    androidx.compose.foundation.text.selection.SelectionContainer {
+                                        Text(link)
+                                    }
+                                },
                                 confirmButton = {
                                     TextButton(onClick = {
                                         pendingClipboardLink = null

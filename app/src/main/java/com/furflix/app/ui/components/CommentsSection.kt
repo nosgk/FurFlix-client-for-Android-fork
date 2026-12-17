@@ -421,31 +421,40 @@ private fun CommentThreadRow(
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val displayAuthor = comment.author.ifEmpty {
+                        comment.authorUsername.ifEmpty { stringResource(R.string.comments_hidden_author) }
+                    }
                     Text(
-                        text = comment.author.ifEmpty {
-                            comment.authorUsername.ifEmpty { stringResource(R.string.comments_hidden_author) }
-                        },
+                        text = displayAuthor,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).clickable {
-                            if (comment.authorUsername.isNotEmpty()) onAuthorClick(comment.authorUsername)
-                        }
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .copyOnLongClick(
+                                text = displayAuthor,
+                                onClick = {
+                                    if (comment.authorUsername.isNotEmpty()) onAuthorClick(comment.authorUsername)
+                                }
+                            )
                     )
                     if (comment.title.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))
                         // K-003:头衔需参与剩余空间分配且可收缩,否则长头衔会把
                         // 后面的日期整体挤出可视区。
-                        Text(
-                            text = comment.title,
-                            fontSize = 11.sp,
-                            color = SubtleGray,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        androidx.compose.foundation.text.selection.SelectionContainer(
                             modifier = Modifier.weight(1f, fill = false)
-                        )
+                        ) {
+                            Text(
+                                text = comment.title,
+                                fontSize = 11.sp,
+                                color = SubtleGray,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     if (comment.text.isNotEmpty()) {
@@ -479,11 +488,13 @@ private fun CommentThreadRow(
 
                 if (comment.text.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    TranslatableText(
-                        entry = entry,
-                        prefs = prefs,
-                        style = TextStyle(fontSize = 13.sp, color = CommentBodyColor, lineHeight = 18.sp)
-                    )
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        TranslatableText(
+                            entry = entry,
+                            prefs = prefs,
+                            style = TextStyle(fontSize = 13.sp, color = CommentBodyColor, lineHeight = 18.sp)
+                        )
+                    }
                 }
             }
         }

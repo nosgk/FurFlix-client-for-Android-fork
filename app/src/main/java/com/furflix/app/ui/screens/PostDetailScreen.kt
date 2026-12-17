@@ -14,9 +14,13 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -38,6 +42,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -86,6 +91,8 @@ import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.ui.components.CustomTabRow
 import com.furflix.app.ui.components.CommentsSection
+import com.furflix.app.ui.components.copyOnLongClick
+import com.furflix.app.ui.components.copyTextToClipboard
 import com.furflix.app.ui.components.DefaultHazeStyle
 import com.furflix.app.ui.components.HtmlTextView
 import com.furflix.app.ui.components.LocalThumbnailQuality
@@ -158,6 +165,8 @@ import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.translate.ui.rememberViewportVisibility
 import com.furflix.app.translate.ui.trackViewportVisibility
 import kotlinx.coroutines.coroutineScope
+
+private val DetailTilePlaceholder = ColorPainter(DarkSurfaceVariant)
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.furflix.app.translate.ui.translationErrorBase
@@ -493,30 +502,32 @@ fun PostDetailScreen(
                                 val titleMode = translationPrefs.displayMode(TranslationCategory.TITLE)
                                 val titleTranslationVisible = titleSuccess != null && titleSuccess.showing
                                 Row(verticalAlignment = Alignment.Top) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (titleTranslationVisible &&
-                                                titleMode == TranslationDisplayMode.TRANSLATION_ONLY
-                                            ) {
-                                                titleSuccess.translated
-                                            } else {
-                                                sub.title
-                                            },
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                        if (titleTranslationVisible &&
-                                            titleMode == TranslationDisplayMode.BILINGUAL &&
-                                            titleSuccess.translated.isNotBlank() &&
-                                            titleSuccess.translated != sub.title
-                                        ) {
-                                            Spacer(modifier = Modifier.height(4.dp))
+                                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                                        Column {
                                             Text(
-                                                text = titleSuccess.translated,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = Color.White.copy(alpha = 0.72f)
+                                                text = if (titleTranslationVisible &&
+                                                    titleMode == TranslationDisplayMode.TRANSLATION_ONLY
+                                                ) {
+                                                    titleSuccess.translated
+                                                } else {
+                                                    sub.title
+                                                },
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
                                             )
+                                            if (titleTranslationVisible &&
+                                                titleMode == TranslationDisplayMode.BILINGUAL &&
+                                                titleSuccess.translated.isNotBlank() &&
+                                                titleSuccess.translated != sub.title
+                                            ) {
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = titleSuccess.translated,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = Color.White.copy(alpha = 0.72f)
+                                                )
+                                            }
                                         }
                                     }
                                     if (translationPrefs.enabled) {
@@ -607,68 +618,157 @@ fun PostDetailScreen(
                             val tabIndexMeta = if (hasStory) 2 else 1
                             val tabIndexComments = tabs.lastIndex
 
-                            // ── 简介 / 详细信息 / 评论（带折叠；位于作者画廊下方）──
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            // ── 作品详情分段（正文/简介/详细信息/评论，可优雅收起与展开）──
+                            val detailsGlass = LocalLiquidGlassConfig.current.enabled
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { detailsExpanded = !detailsExpanded }
-                                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                                    .onGloballyPositioned { tabsAnchorY = it.positionInRoot().y }
                             ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.post_description
-                                    ) + " · " + stringResource(
-                                        R.string.post_meta_info
-                                    ) + " · " + stringResource(
-                                        R.string.post_comments
+                                AnimatedContent(
+                                    targetState = detailsExpanded,
+                                    transitionSpec = {
+                                        (fadeIn(tween(200)) togetherWith fadeOut(tween(140)))
+                                            .using(SizeTransform(clip = false))
+                                    },
+                                    label = "detailSectionHeader"
+                                ) { expanded ->
+                                    if (expanded) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            CustomTabRow(
+                                                tabs = tabs,
+                                                selectedTab = selectedTab,
+                                                onTabSelected = { selectedTab = it },
+                                                compactText = hasStory,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .then(
+                                                        if (detailsGlass) {
+                                                            Modifier.liquidGlassChip(shape = CircleShape)
+                                                        } else {
+                                                            Modifier
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(ChipBackground)
+                                                                .border(1.dp, ChipBorder, RoundedCornerShape(12.dp))
+                                                        }
+                                                    )
+                                                    .clickable { detailsExpanded = false }
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.KeyboardArrowUp,
+                                                    contentDescription = stringResource(R.string.post_details_collapse),
+                                                    tint = SubtleGray,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (detailsGlass) {
+                                                        Modifier.liquidGlassCard(baseCorner = 15.dp)
+                                                    } else {
+                                                        Modifier
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(ChipBackground)
+                                                            .border(1.dp, ChipBorder, RoundedCornerShape(14.dp))
+                                                    }
+                                                )
+                                                .clickable { detailsExpanded = true }
+                                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Description,
+                                                contentDescription = null,
+                                                tint = SubtleGray,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = stringResource(R.string.post_details_section_title),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = DarkOnSurface,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (sub.commentList.isNotEmpty()) {
+                                                Text(
+                                                    text = stringResource(
+                                                        R.string.post_details_comments_count,
+                                                        sub.commentList.size
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SubtleGray
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                            }
+                                            Icon(
+                                                Icons.Default.KeyboardArrowDown,
+                                                contentDescription = stringResource(R.string.post_details_expand),
+                                                tint = SubtleGray,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = detailsExpanded,
+                                    enter = fadeIn(tween(220)) + expandVertically(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
                                     ),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    if (detailsExpanded) Icons.Default.KeyboardArrowUp
-                                    else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = stringResource(
-                                        if (detailsExpanded) R.string.post_details_collapse
-                                        else R.string.post_details_expand
-                                    ),
-                                    tint = SubtleGray,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            if (detailsExpanded) {
-                                // ── Tabs: [Story] / Description / Meta / Comments ──
-                                CustomTabRow(
-                                    tabs = tabs,
-                                    selectedTab = selectedTab,
-                                    onTabSelected = { selectedTab = it },
-                                    modifier = Modifier.onGloballyPositioned { tabsAnchorY = it.positionInRoot().y }
-                                )
-
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                when {
-                                    hasStory && selectedTab == 0 -> StoryReader(sub = sub)
-                                    selectedTab == tabIndexDescription -> DescriptionContent(
-                                        sub = sub,
-                                        onAuthorClick = onAuthorClick,
-                                        onNavigateToPost = onNavigateToPost
+                                    exit = fadeOut(tween(150)) + shrinkVertically(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
                                     )
-                                    selectedTab == tabIndexMeta -> MetaInfoContent(sub)
-                                    else -> CommentsContent(
-                                        comments = sub.commentList,
-                                        onAuthorClick = onAuthorClick
-                                    )
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        AnimatedContent(
+                                            targetState = selectedTab,
+                                            transitionSpec = {
+                                                (fadeIn(tween(190)) togetherWith fadeOut(tween(120)))
+                                                    .using(SizeTransform(clip = false))
+                                            },
+                                            label = "detailTabBody"
+                                        ) { tab ->
+                                            when {
+                                                hasStory && tab == 0 -> StoryReader(sub = sub)
+                                                tab == tabIndexDescription -> DescriptionContent(
+                                                    sub = sub,
+                                                    onAuthorClick = onAuthorClick,
+                                                    onNavigateToPost = onNavigateToPost
+                                                )
+                                                tab == tabIndexMeta -> MetaInfoContent(sub)
+                                                else -> CommentsContent(
+                                                    comments = sub.commentList,
+                                                    onAuthorClick = onAuthorClick
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             // ── Info chips ──────────────────────────────────
                             InfoChipsRow(sub)
@@ -713,11 +813,13 @@ fun PostDetailScreen(
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = sub.date,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MutedText
-                                    )
+                                    SelectionContainer {
+                                        Text(
+                                            text = sub.date,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MutedText
+                                        )
+                                    }
                                 }
                             }
 
@@ -1454,6 +1556,7 @@ private fun FlashHeroContent(
 // Author card with neon ring avatar
 // -----------------------------------------------------------------------------------------
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AuthorCard(
     sub: Submission,
@@ -1461,6 +1564,9 @@ private fun AuthorCard(
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val interactionSource = remember { MutableInteractionSource() }
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val copiedToast = stringResource(R.string.toast_copied)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -1477,10 +1583,18 @@ private fun AuthorCard(
                         .border(1.dp, AuthorCardBorder, RoundedCornerShape(18.dp))
                 }
             )
-            .clickable(
+            .combinedClickable(
                 interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current
-            ) { onAuthorClick(sub.authorUsername.ifEmpty { sub.author }) }
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = { onAuthorClick(sub.authorUsername.ifEmpty { sub.author }) },
+                onLongClick = {
+                    val copyValue = sub.author.ifEmpty { sub.authorUsername }
+                    if (copyValue.isNotBlank()) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        copyTextToClipboard(context, copyValue, "furflix_author", copiedToast)
+                    }
+                }
+            )
             .padding(14.dp)
     ) {
         // Avatar with gradient ring
@@ -1615,12 +1729,21 @@ private fun InfoChipCard(
     value: String,
     accentColor: Color
 ) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(ChipBackground)
-            .border(1.dp, ChipBorder, RoundedCornerShape(14.dp))
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 15.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ChipBackground)
+                        .border(1.dp, ChipBorder, RoundedCornerShape(14.dp))
+                }
+            )
+            .copyOnLongClick(text = value, label = label)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Box(
@@ -1660,12 +1783,15 @@ private fun InfoChipCard(
 // Folders section（作品所属画廊文件夹）：FA sidebar-lower 同构呈现，点击直达文件夹浏览
 // -----------------------------------------------------------------------------------------
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun FoldersSection(
     folders: List<GalleryFolder>,
     onOpenFolder: (GalleryFolder) -> Unit
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val copiedToast = stringResource(R.string.toast_copied)
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -1707,10 +1833,15 @@ private fun FoldersSection(
                                     .border(1.dp, ChipBorder, RoundedCornerShape(14.dp))
                             }
                         )
-                        .clickable(
+                        .combinedClickable(
                             interactionSource = folderInteraction,
-                            indication = null
-                        ) { onOpenFolder(folder) }
+                            indication = null,
+                            onClick = { onOpenFolder(folder) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                copyTextToClipboard(context, label, "furflix_folder", copiedToast)
+                            }
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(
@@ -1935,17 +2066,17 @@ private fun TagsSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val mode = prefs.displayMode(TranslationCategory.TAG)
+        val context = LocalContext.current
+        val clipboard = LocalClipboard.current
+        val copyScope = rememberCoroutineScope()
+        val haptic = LocalHapticFeedback.current
+        val copiedToast = stringResource(R.string.toast_tag_copied)
+        val savedToast = stringResource(R.string.toast_preset_saved)
+        val tagGlass = LocalLiquidGlassConfig.current.enabled
         tags.forEachIndexed { index, tag ->
             val entry = entries[index]
             val chipState by entry.state.collectAsStateWithLifecycle()
-            val context = LocalContext.current
-            val clipboard = LocalClipboard.current
-            val copyScope = rememberCoroutineScope()
-            val haptic = LocalHapticFeedback.current
-            val copiedToast = stringResource(R.string.toast_tag_copied)
-            val savedToast = stringResource(R.string.toast_preset_saved)
             var menuOpen by remember { mutableStateOf(false) }
-            val tagGlass = LocalLiquidGlassConfig.current.enabled
             val tagInteraction = remember { MutableInteractionSource() }
             Box {
                 Box(
@@ -2004,7 +2135,13 @@ private fun TagsSection(
                     else -> Text(text = "#$tag", fontSize = 12.sp, color = DarkOnSurface)
                 }
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = RoundedCornerShape(if (tagGlass) 14.dp else 4.dp),
+                    containerColor = if (tagGlass) Color(0xEE141924) else DarkSurfaceVariant,
+                    border = BorderStroke(1.dp, if (tagGlass) Color.White.copy(alpha = 0.16f) else BorderDark)
+                ) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tag_action_search)) },
                         onClick = {
@@ -2193,8 +2330,8 @@ private fun AuthorGalleryTile(
             model = tileRequest,
             imageLoader = ImageLoaderFactory.getInstance(context),
             contentDescription = submission.title,
-            placeholder = ColorPainter(DarkSurfaceVariant),
-            error = ColorPainter(DarkSurfaceVariant),
+            placeholder = DetailTilePlaceholder,
+            error = DetailTilePlaceholder,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
@@ -2455,6 +2592,7 @@ private fun MetaInfoCard(label: String, value: String) {
                         .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
                 }
             )
+            .copyOnLongClick(text = value, label = label)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

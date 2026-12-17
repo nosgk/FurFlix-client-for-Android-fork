@@ -129,7 +129,7 @@ fun AppearanceSettingsScreen(
     var pendingIconChange by remember { mutableStateOf<AppIcon?>(null) }
 
     pendingIconChange?.let { newIcon ->
-        AlertDialog(
+        com.furflix.app.ui.glass.LiquidGlassAlertDialog(
             onDismissRequest = { pendingIconChange = null },
             title = { Text(stringResource(R.string.settings_app_icon)) },
             text = { Text(stringResource(R.string.settings_app_icon_restart_confirm)) },

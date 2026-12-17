@@ -355,12 +355,20 @@ fun UserNoteDialog(
 /** 关注/粉丝单行骨架：与 [WatchlistItem] 同构（左强调条 + 50dp 头像 + 两行标题） */
 @Composable
 fun WatchlistRowSkeleton(modifier: Modifier = Modifier) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DarkSurface)
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DarkSurface)
+                }
+            )
             .padding(start = 0.dp, end = 14.dp, top = 11.dp, bottom = 11.dp)
     ) {
         SkeletonBlock(
@@ -382,11 +390,19 @@ fun WatchlistRowSkeleton(modifier: Modifier = Modifier) {
 /** 关注/粉丝网格骨架卡：与 [WatchlistGridItem] 同构（圆角卡片 + 64dp 居中头像 + 昵称条） */
 @Composable
 fun WatchlistGridCardSkeleton(modifier: Modifier = Modifier) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DarkSurface)
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DarkSurface)
+                }
+            )
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

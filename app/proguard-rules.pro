@@ -52,3 +52,14 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.furflix.app.translate.**$$serializer { *; }
+
+# Liquid Glass: kotlinx.serialization models embedded in DataStore and JSON settings backup
+-keepclassmembers class com.furflix.app.ui.glass.LiquidGlassConfig {
+    *** Companion;
+}
+-keepclasseswithmembers class com.furflix.app.ui.glass.LiquidGlassConfig {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.furflix.app.ui.glass.LiquidGlassConfig$$serializer { *; }
+-keep enum com.furflix.app.ui.glass.LiquidGlassPreset { *; }
+-keep enum com.furflix.app.ui.glass.LiquidGlassTint { *; }

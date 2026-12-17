@@ -48,7 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.data.model.LocalRecommendationEngine
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
-import com.furflix.app.ui.glass.liquidGlassCard
+import com.furflix.app.ui.glass.LocalLiquidGlassStyle
+import com.furflix.app.ui.glass.liquidFrostedSurface
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -66,14 +67,18 @@ fun ExpressiveBentoCard(
     content: @Composable BoxScope.() -> Unit
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
-    val shape = RoundedCornerShape(corner)
+    val glassStyle = LocalLiquidGlassStyle.current
+    val shape = RoundedCornerShape(if (glassEnabled) glassStyle.scaledCorner(corner) else corner)
     Box(
         modifier = modifier
             .then(
                 if (glassEnabled) {
-                    Modifier
-                        .liquidGlassCard(baseCorner = corner)
-                        .background(containerColor.copy(alpha = 0.56f), shape)
+                    Modifier.liquidFrostedSurface(
+                        shape = shape,
+                        accentTint = containerColor,
+                        baseAlpha = 0.56f,
+                        sheenAlpha = 0.09f
+                    )
                 } else {
                     Modifier
                         .clip(shape)

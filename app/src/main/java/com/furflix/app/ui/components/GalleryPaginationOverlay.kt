@@ -1,7 +1,14 @@
 package com.furflix.app.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -171,9 +178,8 @@ fun GalleryPaginationOverlay(
         colorScheme.surface.copy(alpha = if (collapsed) 0.54f else 0.62f)
     }
     val borderColor = colorScheme.outlineVariant.copy(alpha = 0.44f)
-    val panelShape = RoundedCornerShape(
-        if (glassEnabled) glassStyle.scaledCorner(if (collapsed) 20.dp else 18.dp) else 14.dp
-    )
+    val panelCorner = if (glassEnabled) glassStyle.scaledCorner(if (collapsed) 20.dp else 18.dp) else 14.dp
+    val panelShape = remember(panelCorner) { RoundedCornerShape(panelCorner) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxW = constraints.maxWidth.toFloat()
@@ -224,7 +230,6 @@ fun GalleryPaginationOverlay(
                         posY = (posY + dragAmount.y).coerceIn(minY, maxY)
                     }
                 }
-                .animateContentSize(animationSpec = tween(180))
                 .then(
                     if (glassEnabled) {
                         Modifier.liquidGlassPanel(
@@ -234,7 +239,7 @@ fun GalleryPaginationOverlay(
                             refractionHeight = if (collapsed) 10.dp else 14.dp,
                             refractionAmount = if (collapsed) 18.dp else 24.dp,
                             depthEffect = !collapsed,
-                            shadowRadius = 14.dp
+                            shadowRadius = if (collapsed) 8.dp else 14.dp
                         )
                     } else {
                         Modifier
@@ -246,25 +251,43 @@ fun GalleryPaginationOverlay(
             shadowElevation = if (glassEnabled) 0.dp else 2.dp,
             tonalElevation = 0.dp
         ) {
-            if (collapsed) {
-                CollapsedPagerPill(
-                    state = state,
-                    onClick = onToggleCollapse
+            Box(
+                modifier = Modifier.animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 )
-            } else {
-                ExpandedPagerCard(
-                    state = state,
-                    preloadCount = preloadCount,
-                    onCollapse = onToggleCollapse,
-                    onPrevPage = onPrevPage,
-                    onNextPage = onNextPage,
-                    onJumpToPage = onJumpToPage,
-                    onPreloadCountChange = onPreloadCountChange,
-                    onPreloadClick = onPreloadClick,
-                    onPreloadCurrentPage = onPreloadCurrentPage,
-                    onRetryError = onRetryError,
-                    onDismissError = onDismissError
-                )
+            ) {
+                AnimatedContent(
+                    targetState = collapsed,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) togetherWith fadeOut(tween(120)))
+                            .using(SizeTransform(clip = false))
+                    },
+                    label = "galleryPagerCollapse"
+                ) { isCollapsed ->
+                    if (isCollapsed) {
+                        CollapsedPagerPill(
+                            state = state,
+                            onClick = onToggleCollapse
+                        )
+                    } else {
+                        ExpandedPagerCard(
+                            state = state,
+                            preloadCount = preloadCount,
+                            onCollapse = onToggleCollapse,
+                            onPrevPage = onPrevPage,
+                            onNextPage = onNextPage,
+                            onJumpToPage = onJumpToPage,
+                            onPreloadCountChange = onPreloadCountChange,
+                            onPreloadClick = onPreloadClick,
+                            onPreloadCurrentPage = onPreloadCurrentPage,
+                            onRetryError = onRetryError,
+                            onDismissError = onDismissError
+                        )
+                    }
+                }
             }
         }
     }

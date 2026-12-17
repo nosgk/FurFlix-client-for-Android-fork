@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -58,6 +59,7 @@ import com.furflix.app.translate.ui.rememberTranslationEntry
 import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.translate.ui.translationErrorText
 import com.furflix.app.ui.components.CommentsSection
+import com.furflix.app.ui.components.copyOnLongClick
 import com.furflix.app.ui.components.ErrorState
 import com.furflix.app.ui.components.HtmlTextView
 import androidx.compose.foundation.layout.WindowInsets
@@ -202,49 +204,56 @@ private fun JournalDetailContent(
         val titleSuccess = titleState as? TranslationUiState.Success
 
         Row(verticalAlignment = Alignment.Top) {
-            Text(
-                text = if (titleSuccess != null && titleSuccess.showing &&
-                    titleMode == TranslationDisplayMode.TRANSLATION_ONLY
-                ) {
-                    titleSuccess.translated
-                } else {
-                    journal.title
-                },
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                modifier = Modifier.weight(1f)
-            )
+            androidx.compose.foundation.text.selection.SelectionContainer(modifier = Modifier.weight(1f)) {
+                Column {
+                    Text(
+                        text = if (titleSuccess != null && titleSuccess.showing &&
+                            titleMode == TranslationDisplayMode.TRANSLATION_ONLY
+                        ) {
+                            titleSuccess.translated
+                        } else {
+                            journal.title
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    if (titleSuccess != null && titleSuccess.showing &&
+                        titleMode == TranslationDisplayMode.BILINGUAL &&
+                        titleSuccess.translated.isNotBlank() &&
+                        titleSuccess.translated != journal.title
+                    ) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = titleSuccess.translated,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                }
+            }
             if (prefs.enabled) {
                 Spacer(modifier = Modifier.width(8.dp))
                 TranslationIconButton(entry = titleEntry, enabled = true)
             }
-        }
-        if (titleSuccess != null && titleSuccess.showing &&
-            titleMode == TranslationDisplayMode.BILINGUAL &&
-            titleSuccess.translated.isNotBlank() &&
-            titleSuccess.translated != journal.title
-        ) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = titleSuccess.translated,
-                style = MaterialTheme.typography.titleSmall,
-                color = Color.White.copy(alpha = 0.72f)
-            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
         // ── 作者行 ──
         if (journal.authorUsername.isNotEmpty() || journal.author.isNotEmpty()) {
+            val authorDisplay = journal.author.ifBlank { journal.authorUsername }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable {
-                        val username = journal.authorUsername.ifEmpty { journal.author }
-                        if (username.isNotEmpty()) onAuthorClick(username)
-                    }
+                    .copyOnLongClick(
+                        text = authorDisplay,
+                        onClick = {
+                            val username = journal.authorUsername.ifEmpty { journal.author }
+                            if (username.isNotEmpty()) onAuthorClick(username)
+                        }
+                    )
                     .padding(vertical = 4.dp)
             ) {
                 AsyncImage(
@@ -286,11 +295,13 @@ private fun JournalDetailContent(
                     tint = MutedText,
                     modifier = Modifier.size(13.dp)
                 )
-                Text(
-                    text = journal.date,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MutedText
-                )
+                SelectionContainer {
+                    Text(
+                        text = journal.date,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedText
+                    )
+                }
             }
             if (journal.rating.isNotEmpty()) {
                 Text(
@@ -385,12 +396,14 @@ private fun JournalDetailContent(
         // ── 页脚（站点原文，如 commission 状态）──
         if (journal.footer.isNotBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = journal.footer,
-                fontSize = 12.sp,
-                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                color = SubtleGray
-            )
+            SelectionContainer {
+                Text(
+                    text = journal.footer,
+                    fontSize = 12.sp,
+                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    color = SubtleGray
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))

@@ -35,6 +35,8 @@ import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.screens.*
 import com.furflix.app.viewmodel.MainViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 object Routes {
     const val HOME = "home"
@@ -173,11 +175,13 @@ fun FurFlixNavGraph(
                 .zIndex(2f)
         )
         val glassEnabled = LocalLiquidGlassConfig.current.enabled
-        val playbackState by PlaybackController.state.collectAsState()
+        val activeTrackPostId by remember {
+            PlaybackController.state.map { it.track?.postId }.distinctUntilChanged()
+        }.collectAsState(initial = PlaybackController.state.value.track?.postId)
         val currentEntry by navController.currentBackStackEntryAsState()
         val onOwnDetailPage = currentEntry?.destination?.route == Routes.POST_DETAIL &&
-            currentEntry?.arguments?.getString("postId") == playbackState.track?.postId
-        val showMiniPlayer = playbackState.track != null && !onOwnDetailPage
+            currentEntry?.arguments?.getString("postId") == activeTrackPostId
+        val showMiniPlayer = activeTrackPostId != null && !onOwnDetailPage
         val rootBackdrop = rememberLayerBackdrop()
 
         val navigateToMyPage: () -> Unit = {
@@ -185,32 +189,48 @@ fun FurFlixNavGraph(
             mainViewModel.setSelectedTab(com.furflix.app.viewmodel.MainViewModel.TAB_PROFILE)
             navController.popBackStack(Routes.HOME, inclusive = false)
         }
+        val emphasizedEasing = remember { androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f) }
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
             modifier = if (glassEnabled && showMiniPlayer) Modifier.layerBackdrop(rootBackdrop) else Modifier,
-            // 全局页面转场：轻位移 + 淡入淡出，进场慢出场快（FastOutSlowIn 曲线）
+            // 全局页面转场：Emphasized 缓动曲线 + 轻位移与微幅缩放，过渡顺滑无生硬截断
             enterTransition = {
                 androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
                 ) + androidx.compose.animation.slideInHorizontally(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-                ) { it / 10 }
+                    androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
+                ) { it / 12 } + androidx.compose.animation.scaleIn(
+                    animationSpec = androidx.compose.animation.core.tween(300, easing = emphasizedEasing),
+                    initialScale = 0.985f
+                )
             },
             exitTransition = {
-                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +
-                    androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(180)) { -it / 20 }
+                androidx.compose.animation.fadeOut(
+                    androidx.compose.animation.core.tween(210, easing = emphasizedEasing)
+                ) + androidx.compose.animation.slideOutHorizontally(
+                    androidx.compose.animation.core.tween(210, easing = emphasizedEasing)
+                ) { -it / 24 }
             },
             popEnterTransition = {
                 androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
                 ) + androidx.compose.animation.slideInHorizontally(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-                ) { -it / 20 }
+                    androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
+                ) { -it / 24 } + androidx.compose.animation.scaleIn(
+                    animationSpec = androidx.compose.animation.core.tween(300, easing = emphasizedEasing),
+                    initialScale = 0.985f
+                )
             },
             popExitTransition = {
-                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +
-                    androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(180)) { it / 10 }
+                androidx.compose.animation.fadeOut(
+                    androidx.compose.animation.core.tween(210, easing = emphasizedEasing)
+                ) + androidx.compose.animation.slideOutHorizontally(
+                    androidx.compose.animation.core.tween(210, easing = emphasizedEasing)
+                ) { it / 12 } + androidx.compose.animation.scaleOut(
+                    animationSpec = androidx.compose.animation.core.tween(210, easing = emphasizedEasing),
+                    targetScale = 0.985f
+                )
             }
         ) {
         composable(Routes.HOME) {

@@ -85,12 +85,17 @@ fun DocumentTranslationSettingsDialog(onDismiss: () -> Unit) {
     var showLanguageMenu by remember { androidx.compose.runtime.mutableStateOf(false) }
     var showModeMenu by remember { androidx.compose.runtime.mutableStateOf(false) }
 
+    val glassEnabled = com.furflix.app.ui.glass.LocalLiquidGlassConfig.current.enabled
+    val menuShape = RoundedCornerShape(if (glassEnabled) 14.dp else 4.dp)
+    val menuBg = if (glassEnabled) androidx.compose.ui.graphics.Color(0xEE141924) else MaterialTheme.colorScheme.surfaceContainer
+    val menuBorder = if (glassEnabled) {
+        androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f))
+    } else {
+        null
+    }
+
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
-        ) {
+        val dialogContent: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .padding(20.dp)
@@ -184,6 +189,9 @@ fun DocumentTranslationSettingsDialog(onDismiss: () -> Unit) {
                         androidx.compose.material3.DropdownMenu(
                             expanded = showProviderMenu,
                             onDismissRequest = { showProviderMenu = false },
+                            shape = menuShape,
+                            containerColor = menuBg,
+                            border = menuBorder,
                             modifier = Modifier.fillMaxWidth(0.85f)
                         ) {
                             TranslationProvider.entries.forEach { p ->
@@ -237,6 +245,9 @@ fun DocumentTranslationSettingsDialog(onDismiss: () -> Unit) {
                         androidx.compose.material3.DropdownMenu(
                             expanded = showLanguageMenu,
                             onDismissRequest = { showLanguageMenu = false },
+                            shape = menuShape,
+                            containerColor = menuBg,
+                            border = menuBorder,
                             modifier = Modifier.fillMaxWidth(0.85f)
                         ) {
                             TRANSLATION_LANGUAGES.forEach { (code, name) ->
@@ -297,6 +308,9 @@ fun DocumentTranslationSettingsDialog(onDismiss: () -> Unit) {
                         androidx.compose.material3.DropdownMenu(
                             expanded = showModeMenu,
                             onDismissRequest = { showModeMenu = false },
+                            shape = menuShape,
+                            containerColor = menuBg,
+                            border = menuBorder,
                             modifier = Modifier.fillMaxWidth(0.85f)
                         ) {
                             listOf(
@@ -365,6 +379,19 @@ fun DocumentTranslationSettingsDialog(onDismiss: () -> Unit) {
                         Text(stringResource(R.string.cd_close))
                     }
                 }
+            }
+        }
+        if (glassEnabled) {
+            com.furflix.app.ui.glass.LiquidGlassDialogSurface(modifier = Modifier.fillMaxWidth()) {
+                dialogContent()
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
+                dialogContent()
             }
         }
     }
