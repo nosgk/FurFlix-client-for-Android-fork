@@ -70,6 +70,12 @@ object PlaybackController {
     /** 队列懒解析任务：切列表时取消上一个，避免旧列表继续往播放器里塞。 */
     private var resolveJob: Job? = null
 
+    /** 单调递增会话号：即使旧协程在 suspend 返回后短暂执行，也不得污染新队列。 */
+    private var playbackSessionId: Long = 0L
+
+    /** 当前播放列表起始下标：起始项直链解析失败后点重试时复用。 */
+    private var currentStartIndex: Int = 0
+
     /** 一次最多往播放器里补多少条：画师可能有几百条音频，没必要一次全解析。 */
     private const val MAX_RESOLVED_QUEUE = 60
 
@@ -117,19 +123,20 @@ object PlaybackController {
      */
     fun play(context: Context, track: AudioTrack, tracks: List<AudioTrack> = emptyList()) {
         val p = player(context)
-        val alreadyCurrent = queue.getOrNull(p.currentMediaItemIndex)
-            ?.let { it.postId == track.postId && it.url == track.url } == true
+        val currentItem = queue.getOrNull(p.currentMediaItemIndex)
+        val alreadyCurrent = currentItem != null &&
+            isSameAudioTrack(currentItem.postId, currentItem.url, track.postId, track.url)
         if (alreadyCurrent) {
+            if (p.playbackState == Player.STATE_ENDED) p.seekTo(0L)
+            if (p.playbackState == Player.STATE_IDLE) {
+                _state.update { it.copy(failed = false) }
+                p.prepare()
+            }
             p.play()
             ensureService()
             return
         }
-        val list = tracks.ifEmpty { listOf(track) }
-        val items = list.map {
-            PlaylistItem(it.postId, it.title, it.artist, it.coverUrl, it.url, it.artistUsername)
-        }
-        val start = items.indexOfFirst { it.postId == track.postId && it.url == track.url }
-            .takeIf { it >= 0 } ?: 0
+        val (items, start) = resolvePlaybackQueue(track, tracks)
         playPlaylist(context, Playlist(track.title, PlaylistSource.Single, items), start)
     }
 
@@ -150,21 +157,41 @@ object PlaybackController {
         val p = player(context)
         val app = context.applicationContext
         val from = startIndex.coerceIn(0, playlist.items.lastIndex)
+        val session = ++playbackSessionId
         currentPlaylist = playlist
+        currentStartIndex = from
         resolveJob?.cancel()
         queue.clear()
         p.stop()
         p.clearMediaItems()
-        _state.update { it.copy(track = null) }
+        val start = playlist.items[from]
+        _state.update {
+            it.copy(
+                track = start.toAudioTrack(),
+                playlistName = playlist.name,
+                isPlaying = false,
+                isBuffering = true,
+                isReady = false,
+                failed = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                bufferedMs = 0L,
+                hasNext = playlist.size > 1,
+                hasPrevious = false,
+                stream = AudioStreamInfo()
+            )
+        }
         resolveJob = scope.launch {
-            val start = playlist.items[from]
-            val startUrl = resolveItemUrl(app, start) ?: run {
+            val startUrl = resolveItemUrl(app, start)
+            if (!isActive || session != playbackSessionId) return@launch
+            if (startUrl == null) {
                 android.util.Log.w("PlaybackController", "playlist start item has no audio url: ${start.postId}")
-                _state.update { it.copy(failed = true) }
+                _state.update { it.copy(failed = true, isBuffering = false, isPlaying = false) }
                 return@launch
             }
-            queue.add(start.copy(url = startUrl))
-            p.setMediaItem(start.toMediaItem(startUrl))
+            val resolvedStart = start.copy(url = startUrl)
+            queue.add(resolvedStart)
+            p.setMediaItem(resolvedStart.toMediaItem(startUrl))
             p.playWhenReady = playWhenReady
             p.prepare()
             ensureService()
@@ -172,11 +199,16 @@ object PlaybackController {
             // 其余按"起始项之后 → 起始项之前"补齐（从当前曲往后听更符合直觉）
             val order = (from + 1 until playlist.size) + (0 until from).toList()
             for (i in order) {
+                if (!isActive || session != playbackSessionId) return@launch
                 if (queue.size >= MAX_RESOLVED_QUEUE) break
                 val item = playlist.items[i]
                 val url = resolveItemUrl(app, item) ?: continue
+                if (!isActive || session != playbackSessionId) return@launch
                 queue.add(item.copy(url = url))
                 p.addMediaItem(item.toMediaItem(url))
+            }
+            if (isActive && session == playbackSessionId) {
+                syncProgress()
             }
         }
     }
@@ -229,16 +261,23 @@ object PlaybackController {
     /** 失败后重试当前曲目。 */
     fun retry(context: Context) {
         val p = player(context)
+        if (p.mediaItemCount == 0) {
+            currentPlaylist?.let { playPlaylist(context, it, currentStartIndex) }
+            return
+        }
         _state.update { it.copy(failed = false) }
         p.prepare()
+        p.play()
     }
 
     /** 停止并清空队列（迷你条关闭按钮）。 */
     fun stop() {
         val p = exo ?: return
+        playbackSessionId++
         resolveJob?.cancel()
         resolveJob = null
         currentPlaylist = null
+        currentStartIndex = 0
         p.stop()
         p.clearMediaItems()
         queue.clear()
@@ -301,9 +340,12 @@ object PlaybackController {
     private fun syncTrack() {
         val p = exo ?: return
         val item = queue.getOrNull(p.currentMediaItemIndex)
+            ?: p.currentMediaItem?.mediaId?.takeIf { it.isNotEmpty() }?.let { id ->
+                queue.firstOrNull { it.postId == id }
+            }
         _state.update {
             it.copy(
-                track = item?.toAudioTrack(),
+                track = item?.toAudioTrack() ?: it.track,
                 playlistName = currentPlaylist?.name,
                 durationMs = p.duration.coerceAtLeast(0L),
                 hasNext = p.hasNextMediaItem(),

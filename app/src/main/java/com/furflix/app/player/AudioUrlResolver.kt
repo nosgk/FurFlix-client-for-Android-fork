@@ -3,6 +3,7 @@ package com.furflix.app.player
 import android.content.Context
 import android.util.Log
 import com.furflix.app.data.repository.FurRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -33,13 +34,16 @@ object AudioUrlResolver {
         val lock = locks.getOrPut(postId) { Mutex() }
         return lock.withLock {
             cache[postId]?.let { return@withLock it }
-            val url = runCatching {
+            val url = try {
                 FurRepository.getInstance(context).getSubmission(postId)
                     ?.let { it.fileUrl.ifEmpty { it.fullImageUrl } }
                     ?.takeIf { it.isNotEmpty() }
-            }.onFailure {
-                Log.w(TAG, "resolve failed for $postId: ${it.javaClass.simpleName}: ${it.message}")
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "resolve failed for $postId: ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
             if (url != null) cache[postId] = url
             url
         }
@@ -48,6 +52,12 @@ object AudioUrlResolver {
     /** 预热（播放前把下一条准备好，切歌不卡）。 */
     suspend fun prefetch(context: Context, postId: String) {
         if (cache.containsKey(postId)) return
-        runCatching { resolve(context, postId) }
+        try {
+            resolve(context, postId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "prefetch failed for $postId: ${e.javaClass.simpleName}")
+        }
     }
 }

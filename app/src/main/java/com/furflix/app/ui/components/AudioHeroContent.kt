@@ -117,29 +117,36 @@ fun AudioHeroContent(
     val state by PlaybackController.state.collectAsState()
     val untitledLabel = stringResource(R.string.player_untitled)
 
-    // 本曲是否就是播放器当前曲：不是则本面板呈现"待播放"，按钮点击才真正装载队列
-    val isCurrent = state.track?.postId == track.postId && state.track?.url == track.url
+    // 本曲是否就是播放器当前曲：优先按 postId 匹配（避免空直链与已解析直链误判）
+    val isCurrent = state.track?.let { current ->
+        (track.postId.isNotEmpty() && current.postId == track.postId) ||
+            (track.postId.isEmpty() && track.url.isNotEmpty() && current.url == track.url)
+    } == true
     // 封面候选：列表缩略图优先，但**音频直链不能当图渲染**（列表对音频作品的
     // thumbnailUrl 兜底值可能就是音频直链，交给 Coil 必然解码失败 → 封面空白）
     val displayCover = listOfNotNull(coverUrl, track.coverUrl)
         .firstOrNull { it.isNotEmpty() && it != track.url }
 
     var speedMenuOpen by remember { mutableStateOf(false) }
-    // 拖动中的本地回显值，避免被轮询进度顶回
-    var draggingValue by remember { mutableStateOf<Float?>(null) }
+    // 拖动中的本地回显值，避免被轮询进度顶回（按 postId 隔离，横滑切页不串态）
+    var draggingValue by remember(track.postId) { mutableStateOf<Float?>(null) }
     // 刚 seek 完的本地回显：进度轮询有延迟，不顶住的话松手后会先弹回旧位置再跳过去
     // （用户看到的就是"快速拖动时进度条卡住不动"）。状态追上目标后交还。
-    var seekOverrideMs by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(state.positionMs) {
+    var seekOverrideMs by remember(track.postId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(track.postId, state.positionMs, isCurrent) {
+        if (!isCurrent) {
+            seekOverrideMs = null
+            return@LaunchedEffect
+        }
         val target = seekOverrideMs
         if (target != null && kotlin.math.abs(state.positionMs - target) < 1500L) seekOverrideMs = null
     }
 
-    // 波形：音频就绪后解一次（结果落盘缓存，同一作品不再重复解码）。
+    // 波形：仅在当前曲目就绪后解一次（结果落盘缓存，同一作品不再重复解码）。
     // 解码失败/机型不支持就保持 null，界面自动退回普通进度条。
     var peaks by remember(track.url) { mutableStateOf<FloatArray?>(null) }
-    LaunchedEffect(track.url, state.isReady) {
-        if (peaks != null || !state.isReady) return@LaunchedEffect
+    LaunchedEffect(track.url, isCurrent, state.isReady) {
+        if (peaks != null || !isCurrent || !state.isReady || track.url.isEmpty()) return@LaunchedEffect
         peaks = WaveformExtractor.peaks(context, track.url)
     }
 
@@ -425,7 +432,20 @@ fun AudioHeroContent(
                         if (list.items.isEmpty()) {
                             Toast.makeText(context, noMusicLabel, Toast.LENGTH_SHORT).show()
                         } else {
-                            PlaybackController.playPlaylist(context, list, 0)
+                            val matchIdx = list.items.indexOfFirst { it.postId == track.postId }
+                            val updatedItems = if (matchIdx >= 0 && track.url.isNotEmpty()) {
+                                list.items.toMutableList().also { items ->
+                                    val existing = items[matchIdx]
+                                    items[matchIdx] = existing.copy(url = track.url)
+                                }
+                            } else {
+                                list.items
+                            }
+                            PlaybackController.playPlaylist(
+                                context,
+                                list.copy(items = updatedItems),
+                                matchIdx.coerceAtLeast(0)
+                            )
                         }
                         scanning = false
                     }
