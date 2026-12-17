@@ -55,6 +55,7 @@ fun SettingsScreen(
     onNavigateToLogin: () -> Unit,
     onNavigateToAppearance: () -> Unit,
     onNavigateToFilters: () -> Unit,
+    onNavigateToRecommendationProfile: () -> Unit = {},
     onNavigateToTranslation: () -> Unit,
     onNavigateToPlaylists: () -> Unit,
     onNavigateToAbout: () -> Unit,
@@ -69,6 +70,7 @@ fun SettingsScreen(
     val repository = remember { FurRepository.getInstance(context) }
     val scope = rememberCoroutineScope()
 
+    val personalizedRecEnabled by repository.personalizedRecommendationsState.collectAsState()
     val clipboardLinkEnabled by repository.clipboardLinkEnabledFlow.collectAsState(initial = true)
     val favoriteDownloadAll by repository.favoriteDownloadAllFlow.collectAsState(initial = false)
     val logLevelName by repository.logLevelFlow.collectAsState(initial = "INFO")
@@ -188,6 +190,30 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsRow(
+                        icon = Icons.Default.AutoAwesome,
+                        iconColor = Color(0xFFFFC107),
+                        title = stringResource(R.string.settings_personalized_recommendations),
+                        subtitle = stringResource(R.string.settings_personalized_recommendations_desc),
+                        onClick = { scope.launch { repository.savePersonalizedRecommendations(!personalizedRecEnabled) } },
+                        trailing = {
+                            SettingsSwitch(
+                                checked = personalizedRecEnabled,
+                                onCheckedChange = { checked ->
+                                    scope.launch { repository.savePersonalizedRecommendations(checked) }
+                                }
+                            )
+                        }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = Icons.Default.Insights,
+                        iconColor = Color(0xFF00C853),
+                        title = stringResource(R.string.settings_user_profile_taste),
+                        subtitle = stringResource(R.string.settings_user_profile_taste_desc),
+                        onClick = onNavigateToRecommendationProfile
+                    )
+                    SettingsDivider()
+                    SettingsRow(
                         icon = Icons.Default.Translate,
                         iconColor = Color(0xFF00BCD4),
                         title = stringResource(R.string.settings_translation),
@@ -244,7 +270,7 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_download_write_metadata_desc),
                         onClick = { scope.launch { repository.saveDownloadWriteMetadata(!downloadWriteMetadata) } },
                         trailing = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = downloadWriteMetadata,
                                 onCheckedChange = { checked ->
                                     scope.launch { repository.saveDownloadWriteMetadata(checked) }
@@ -274,7 +300,7 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_fav_download_all_desc),
                         onClick = { scope.launch { repository.saveFavoriteDownloadAll(!favoriteDownloadAll) } },
                         trailing = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = favoriteDownloadAll,
                                 onCheckedChange = { checked ->
                                     scope.launch { repository.saveFavoriteDownloadAll(checked) }
@@ -320,21 +346,12 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_clipboard_link_desc),
                         onClick = { scope.launch { repository.saveClipboardLinkEnabled(!clipboardLinkEnabled) } },
                         trailing = {
-                            if (glassEnabled) {
-                                LiquidGlassToggle(
-                                    checked = clipboardLinkEnabled,
-                                    onCheckedChange = { checked ->
-                                        scope.launch { repository.saveClipboardLinkEnabled(checked) }
-                                    }
-                                )
-                            } else {
-                                Switch(
-                                    checked = clipboardLinkEnabled,
-                                    onCheckedChange = { checked ->
-                                        scope.launch { repository.saveClipboardLinkEnabled(checked) }
-                                    }
-                                )
-                            }
+                            SettingsSwitch(
+                                checked = clipboardLinkEnabled,
+                                onCheckedChange = { checked ->
+                                    scope.launch { repository.saveClipboardLinkEnabled(checked) }
+                                }
+                            )
                         }
                     )
                     SettingsDivider()
@@ -1146,6 +1163,18 @@ private fun AboutHeroCard(onClick: () -> Unit) {
                 modifier = Modifier.size(20.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    if (LocalLiquidGlassConfig.current.enabled) {
+        LiquidGlassToggle(checked = checked, onCheckedChange = onCheckedChange)
+    } else {
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

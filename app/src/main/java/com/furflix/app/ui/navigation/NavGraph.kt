@@ -45,6 +45,7 @@ object Routes {
     const val APPEARANCE_SETTINGS = "appearance_settings"
     const val LIQUID_GLASS_SETTINGS = "liquid_glass_settings"
     const val FILTERS_SETTINGS = "filters_settings"
+    const val RECOMMENDATION_PROFILE = "recommendation_profile"
     const val TRANSLATION_SETTINGS = "translation_settings"
     const val PLAYLISTS = "playlists"
     const val LOG_VIEWER = "log_viewer"
@@ -389,6 +390,7 @@ fun FurFlixNavGraph(
                 onNavigateToLogin = { navController.navigate(Routes.LOGIN) },
                 onNavigateToAppearance = { navController.navigate(Routes.APPEARANCE_SETTINGS) },
                 onNavigateToFilters = { navController.navigate(Routes.FILTERS_SETTINGS) },
+                onNavigateToRecommendationProfile = { navController.navigate(Routes.RECOMMENDATION_PROFILE) },
                 onNavigateToTranslation = { navController.navigate(Routes.TRANSLATION_SETTINGS) },
                 onNavigateToPlaylists = { navController.navigate(Routes.PLAYLISTS) },
                 onNavigateToAbout = { navController.navigate(Routes.ABOUT_DEVELOPER) },
@@ -449,6 +451,16 @@ fun FurFlixNavGraph(
         composable(Routes.FILTERS_SETTINGS) {
             FiltersScreen(
                 onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.RECOMMENDATION_PROFILE) {
+            RecommendationProfileScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToTag = { tag -> navController.navigate(Routes.tagSearch("@keywords $tag")) },
+                onNavigateToUser = { username -> navController.navigate(Routes.userProfile(username)) },
+                onNavigateToFilters = { navController.navigate(Routes.FILTERS_SETTINGS) },
+                viewModel = mainViewModel
             )
         }
 

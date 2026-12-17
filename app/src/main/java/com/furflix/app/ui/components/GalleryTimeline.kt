@@ -223,6 +223,7 @@ fun ViewportStatsWarmEffect(
 ) {
     val latestSubmissions by rememberUpdatedState(submissions)
     val latestCallback by rememberUpdatedState(onWarmVisibleIds)
+    val latestIndexOffset by rememberUpdatedState(indexOffset)
 
     LaunchedEffect(active, handle) {
         if (!active) return@LaunchedEffect
@@ -237,11 +238,12 @@ fun ViewportStatsWarmEffect(
             if (list.isEmpty()) return@collectLatest
             warmJob = launch {
                 delay(450L)
-                val firstSubIdx = visibleIndices.minOfOrNull { it - indexOffset }?.coerceAtLeast(0) ?: 0
-                val lastSubIdx = visibleIndices.maxOfOrNull { it - indexOffset } ?: firstSubIdx
+                val offset = latestIndexOffset
+                val firstSubIdx = visibleIndices.minOfOrNull { it - offset }?.coerceAtLeast(0) ?: 0
+                val lastSubIdx = visibleIndices.maxOfOrNull { it - offset } ?: firstSubIdx
                 val targetIds = buildList {
                     for (idx in visibleIndices) {
-                        val subIdx = idx - indexOffset
+                        val subIdx = idx - offset
                         if (subIdx in list.indices) add(list[subIdx].id)
                     }
                     // 仅保留极小邻近窗口（可视末尾紧邻后 2 条），其余一律按需再拉

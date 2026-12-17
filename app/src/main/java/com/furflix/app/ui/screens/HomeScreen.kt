@@ -88,6 +88,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import com.furflix.app.ui.components.BrowseRecommendationHeader
 import com.furflix.app.ui.components.SubmissionCard
 import com.furflix.app.ui.components.galleryGridCells
 import com.furflix.app.ui.components.masonryGridCells
@@ -135,6 +136,7 @@ import com.furflix.app.viewmodel.MainViewModel
 import com.furflix.app.data.FA_CATEGORIES
 import com.furflix.app.data.FA_ART_TYPES
 import com.furflix.app.data.FA_GENDER_OPTIONS
+import com.furflix.app.data.model.BrowseFeedMode
 import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryViewMode
 import com.furflix.app.data.model.Submission
@@ -162,9 +164,16 @@ fun HomeScreen(
     val searchSubmissions by viewModel.searchSubmissions.collectAsState()
     val cardStats by viewModel.cardStats.collectAsState()
     val currentSearchQuery by viewModel.searchQuery.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
+    val browseLoading by viewModel.browseLoading.collectAsState()
+    val latestLoading by viewModel.latestLoading.collectAsState()
+    val searchLoading by viewModel.searchLoading.collectAsState()
     val isLoadingMore by viewModel.isLoadingMore.collectAsState()
-    val errorMessage by viewModel.errorMessage.collectAsState()
+    val browseErrorMessage by viewModel.browseErrorMessage.collectAsState()
+    val latestErrorMessage by viewModel.latestErrorMessage.collectAsState()
+    val searchErrorMessage by viewModel.searchErrorMessage.collectAsState()
+    val personalizedRecEnabled by viewModel.personalizedRecommendationsEnabled.collectAsState()
+    val browseFeedMode by viewModel.browseFeedMode.collectAsState()
+    val recommendationStatus by viewModel.recommendationStatus.collectAsState()
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
     val nsfwEnabled by viewModel.nsfwEnabled.collectAsState()
 
@@ -302,7 +311,9 @@ fun HomeScreen(
         }
 
     val autoHideBars by repository.hideBarsOnScrollFlow.collectAsState(initial = true)
-    val barsVisibility = rememberBarsVisibility(selectedTab) { scrollSources[selectedTab]?.invoke() }
+    val barsVisibility = rememberBarsVisibility(Triple(selectedTab, viewMode, browseFeedMode)) {
+        scrollSources[selectedTab]?.invoke()
+    }
     val barsVisible = !autoHideBars || barsVisibility.visible
 
     // 多选批量（浏览/最新/搜索）
@@ -544,8 +555,14 @@ fun HomeScreen(
             )
             var hasTriggered by remember { mutableStateOf(false) }
 
-            LaunchedEffect(isLoading, watchlistIsLoading, isRefreshing) {
-                if (!isLoading && !watchlistIsLoading && isRefreshing) {
+            val activeTabLoading = when (pagerState.currentPage) {
+                0 -> browseLoading
+                1 -> latestLoading
+                2 -> searchLoading
+                else -> watchlistIsLoading
+            }
+            LaunchedEffect(activeTabLoading, isRefreshing) {
+                if (!activeTabLoading && isRefreshing) {
                     isRefreshing = false
                     pullProgress = 0f
                     hasTriggered = false
@@ -620,6 +637,24 @@ fun HomeScreen(
                         val bottomBarClearance = 120.dp + if (glassEnabled) navBarBottom else 0.dp
                         val submissions = if (page == 0) browseSubmissions else latestSubmissions
                         val pagePagination = if (page == 0) browsePagination else latestPagination
+                        val tabIsLoading = if (page == 0) browseLoading else latestLoading
+                        val tabErrorMessage = if (page == 0) browseErrorMessage else latestErrorMessage
+                        val browseRestored by viewModel.browseRestoredFromCache.collectAsState()
+                        val latestRestored by viewModel.latestRestoredFromCache.collectAsState()
+                        val tabRestoredFromCache = if (page == 0) browseRestored else latestRestored
+                        val showBrowseRecHeader = page == 0 && personalizedRecEnabled
+                        val isForYouMode = showBrowseRecHeader && browseFeedMode == BrowseFeedMode.FOR_YOU
+                        val headerOffset = if (showBrowseRecHeader) 1 else 0
+                        val headerClearance = if (showBrowseRecHeader) {
+                            if (isForYouMode) 94.dp else 54.dp
+                        } else {
+                            0.dp
+                        }
+                        val galleryKey = when {
+                            page == 0 && isForYouMode -> "home_browse_for_you"
+                            page == 0 -> "home_browse"
+                            else -> "home_latest"
+                        }
 
                         Box(modifier = Modifier.fillMaxSize()) {
                         if (page == 1 && !isLoggedIn) {
@@ -629,14 +664,35 @@ fun HomeScreen(
                                 onLoginSuccess = { viewModel.loadLatest() },
                                 viewModel = viewModel
                             )
-                        } else if (isLoading && submissions.isEmpty()) {
+                        } else if (tabIsLoading && submissions.isEmpty()) {
                             // 首屏骨架：与目标网格同构占位，加载完成零跳动
                             Box(modifier = Modifier.fillMaxSize()) {
                                 com.furflix.app.ui.components.GallerySkeletonPlaceholder(
                                     viewMode = viewMode,
                                     gridColumnsPref = gridColumnsPref,
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier.fillMaxSize(),
+                                    extraPadding = PaddingValues(
+                                        top = topBarClearance + headerClearance,
+                                        bottom = bottomBarClearance
+                                    )
                                 )
+                                if (showBrowseRecHeader) {
+                                    BrowseRecommendationHeader(
+                                        mode = browseFeedMode,
+                                        status = recommendationStatus,
+                                        isLoading = tabIsLoading,
+                                        restoredFromCache = false,
+                                        onModeChange = viewModel::setBrowseFeedMode,
+                                        onRefresh = { viewModel.loadBrowse() },
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(
+                                                start = gridPadding,
+                                                end = gridPadding,
+                                                top = gridPadding + topBarClearance
+                                            )
+                                    )
+                                }
                                 if (!isLoggedIn) {
                                     Text(
                                         text = stringResource(R.string.home_not_logged_in),
@@ -644,16 +700,39 @@ fun HomeScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
-                                            .padding(bottom = 24.dp)
+                                            .padding(bottom = bottomBarClearance + 12.dp)
                                     )
                                 }
                             }
-                        } else if (errorMessage != null && submissions.isEmpty()) {
+                        } else if (tabErrorMessage != null && submissions.isEmpty()) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (showBrowseRecHeader) {
+                                    BrowseRecommendationHeader(
+                                        mode = browseFeedMode,
+                                        status = recommendationStatus,
+                                        isLoading = tabIsLoading,
+                                        restoredFromCache = false,
+                                        onModeChange = viewModel::setBrowseFeedMode,
+                                        onRefresh = { viewModel.loadBrowse() },
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(
+                                                start = gridPadding,
+                                                end = gridPadding,
+                                                top = gridPadding + topBarClearance
+                                            )
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(
+                                        top = topBarClearance + headerClearance,
+                                        bottom = bottomBarClearance
+                                    )
+                                ) {
                                     Icon(
                                         Icons.Default.ErrorOutline,
                                         contentDescription = null,
@@ -662,7 +741,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Text(
-                                        text = errorMessage ?: "",
+                                        text = tabErrorMessage,
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -680,7 +759,7 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                        } else if (submissions.isEmpty() && !isLoading) {
+                        } else if (submissions.isEmpty() && !tabIsLoading) {
                             // 空数据且非加载中:给显式的空态与重试入口。此前这里直接
                             // 渲染空网格,抓取层失败被吞成空列表后用户只看到白屏,
                             // 找不到任何可点的恢复手段(上游 1.7beta 点子,适配我方结构)。
@@ -688,7 +767,30 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (showBrowseRecHeader) {
+                                    BrowseRecommendationHeader(
+                                        mode = browseFeedMode,
+                                        status = recommendationStatus,
+                                        isLoading = tabIsLoading,
+                                        restoredFromCache = false,
+                                        onModeChange = viewModel::setBrowseFeedMode,
+                                        onRefresh = { viewModel.loadBrowse() },
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(
+                                                start = gridPadding,
+                                                end = gridPadding,
+                                                top = gridPadding + topBarClearance
+                                            )
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(
+                                        top = topBarClearance + headerClearance,
+                                        bottom = bottomBarClearance
+                                    )
+                                ) {
                                     Icon(
                                         Icons.Default.CloudOff,
                                         contentDescription = null,
@@ -732,7 +834,9 @@ fun HomeScreen(
                                 }
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
                                 val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
-                                val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                                val timelineNodes = remember(submissions, headerOffset) {
+                                    buildTimelineNodes(submissions, indexOffset = headerOffset)
+                                }
                                 val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
                                 val pageThumbCtx = remember(pagePagination.contextKey, pagePagination.currentPage) {
@@ -747,11 +851,12 @@ fun HomeScreen(
                                     com.furflix.app.translate.ui.LocalTranslationScrolling provides staggeredState.isScrollInProgress
                                 ) {
                                 GalleryScrollMemory(
-                                    galleryKey = if (page == 0) "home_browse" else "home_latest",
+                                    galleryKey = galleryKey,
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
                                     page = pagePagination.currentPage,
                                     submissions = submissions,
+                                    indexOffset = headerOffset,
                                     resetEpoch = tabResetEpoch,
                                     detailSourceKey = "main_tab_$page",
                                     modifier = Modifier.fillMaxSize()
@@ -769,6 +874,22 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                                     verticalItemSpacing = itemSpacing
                                 ) {
+                                    if (showBrowseRecHeader) {
+                                        item(
+                                            span = StaggeredGridItemSpan.FullLine,
+                                            key = "browse_rec_header",
+                                            contentType = "header"
+                                        ) {
+                                            BrowseRecommendationHeader(
+                                                mode = browseFeedMode,
+                                                status = recommendationStatus,
+                                                isLoading = tabIsLoading,
+                                                restoredFromCache = tabRestoredFromCache,
+                                                onModeChange = viewModel::setBrowseFeedMode,
+                                                onRefresh = { viewModel.loadBrowse() }
+                                            )
+                                        }
+                                    }
                                     staggeredItems(
                                         items = submissions,
                                         key = { it.id },
@@ -815,14 +936,24 @@ fun HomeScreen(
                                 ViewportStatsWarmEffect(
                                     submissions = submissions,
                                     handle = timelineHandle,
+                                    indexOffset = headerOffset,
                                     active = (selectedTab == page),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                BrowseImpressionEffect(
+                                    submissions = submissions,
+                                    handle = timelineHandle,
+                                    indexOffset = headerOffset,
+                                    sessionKey = browseResetEpoch,
+                                    active = (selectedTab == 0 && isForYouMode),
+                                    onImpressions = viewModel::recordBrowseImpressions
                                 )
                                 MasonryPrefetchEffect(
                                     submissions = submissions,
                                     gridState = staggeredState,
                                     active = selectedTab == page,
-                                    laneCount = estimatedMasonryLanes
+                                    laneCount = estimatedMasonryLanes,
+                                    indexOffset = headerOffset
                                 )
                             } else {
                                 val gridState = rememberLazyGridState()
@@ -841,7 +972,9 @@ fun HomeScreen(
                                 }
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
                                 val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
-                                val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                                val timelineNodes = remember(submissions, headerOffset) {
+                                    buildTimelineNodes(submissions, indexOffset = headerOffset)
+                                }
                                 val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
                                 val pageThumbCtx = remember(pagePagination.contextKey, pagePagination.currentPage) {
@@ -856,11 +989,12 @@ fun HomeScreen(
                                     com.furflix.app.translate.ui.LocalTranslationScrolling provides gridState.isScrollInProgress
                                 ) {
                                 GalleryScrollMemory(
-                                    galleryKey = if (page == 0) "home_browse" else "home_latest",
+                                    galleryKey = galleryKey,
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
                                     page = pagePagination.currentPage,
                                     submissions = submissions,
+                                    indexOffset = headerOffset,
                                     resetEpoch = tabResetEpoch,
                                     detailSourceKey = "main_tab_$page",
                                     modifier = Modifier.fillMaxSize()
@@ -878,6 +1012,22 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                                     verticalArrangement = Arrangement.spacedBy(itemSpacing)
                                 ) {
+                                    if (showBrowseRecHeader) {
+                                        item(
+                                            span = { GridItemSpan(maxLineSpan) },
+                                            key = "browse_rec_header",
+                                            contentType = "header"
+                                        ) {
+                                            BrowseRecommendationHeader(
+                                                mode = browseFeedMode,
+                                                status = recommendationStatus,
+                                                isLoading = tabIsLoading,
+                                                restoredFromCache = tabRestoredFromCache,
+                                                onModeChange = viewModel::setBrowseFeedMode,
+                                                onRefresh = { viewModel.loadBrowse() }
+                                            )
+                                        }
+                                    }
                                     items(
                                         items = submissions,
                                         key = { it.id },
@@ -923,20 +1073,23 @@ fun HomeScreen(
                                 ViewportStatsWarmEffect(
                                     submissions = submissions,
                                     handle = timelineHandle,
+                                    indexOffset = headerOffset,
                                     active = (selectedTab == page),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                BrowseImpressionEffect(
+                                    submissions = submissions,
+                                    handle = timelineHandle,
+                                    indexOffset = headerOffset,
+                                    sessionKey = browseResetEpoch,
+                                    active = (selectedTab == 0 && isForYouMode),
+                                    onImpressions = viewModel::recordBrowseImpressions
                                 )
                             }
                         }
 
-                        // 缓存优先提示条：当前列表整页来自本地缓存（秒开零流量），下拉刷新即拉最新
-                        val browseRestored by viewModel.browseRestoredFromCache.collectAsState()
-                        val latestRestored by viewModel.latestRestoredFromCache.collectAsState()
-                        val showCachedHint = when (page) {
-                            0 -> browseRestored
-                            1 -> latestRestored
-                            else -> false
-                        }
+                        // 缓存优先提示条：当浏览页显示推荐头时改为内联在头下方，避免与分段控件重叠
+                        val showCachedHint = !showBrowseRecHeader && tabRestoredFromCache
                         androidx.compose.animation.AnimatedVisibility(
                             visible = showCachedHint,
                             enter = fadeIn() + slideInVertically { -it / 2 },
@@ -991,6 +1144,7 @@ fun HomeScreen(
                         }
                         val gridPadding = if (isList) 12.dp else 6.dp
                         val itemSpacing = if (isList) 12.dp else 4.dp
+                        val searchBottomClearance = 120.dp + if (glassEnabled) navBarBottom else 0.dp
                         val searchGridState = rememberLazyGridState()
                         val searchStaggeredState = rememberLazyStaggeredGridState()
 
@@ -1140,21 +1294,7 @@ fun HomeScreen(
 
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (!hasSearched) {
-                            val searchTopSpacer by androidx.compose.animation.core.animateDpAsState(
-                            targetValue = if (!glassEnabled) {
-                                0.dp
-                            } else if (barsVisible || !hasSearched || showFilters || selectionActive) {
-                                topBarClearance
-                            } else {
-                                statusBarTop
-                            },
-                            animationSpec = tween(200),
-                            label = "searchTopClearance"
-                        )
-                        Column(modifier = Modifier.fillMaxSize()) {
-                        if (searchTopSpacer > 0.dp) {
-                            Spacer(modifier = Modifier.height(searchTopSpacer))
-                        }
+                            Column(modifier = Modifier.fillMaxSize()) {
                             // Search presets — full (query + filters) snapshots, one tap replays
                             if (searchPresets.isNotEmpty()) {
                                 Column(
@@ -1337,14 +1477,15 @@ fun HomeScreen(
                                 }
                             }
                             }
-                        } else if (isLoading && searchSubmissions.isEmpty()) {
+                        } else if (searchLoading && searchSubmissions.isEmpty()) {
                             // 首屏骨架：按搜索结果四视图同构占位
                             com.furflix.app.ui.components.SearchSkeletonPlaceholder(
                                 view = searchView,
                                 gridColumnsPref = gridColumnsPref,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
+                                extraPadding = PaddingValues(bottom = searchBottomClearance)
                             )
-                        } else if (errorMessage != null && searchSubmissions.isEmpty()) {
+                        } else if (searchErrorMessage != null && searchSubmissions.isEmpty()) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
@@ -1358,7 +1499,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Text(
-                                        text = errorMessage ?: "",
+                                        text = searchErrorMessage ?: "",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -1431,7 +1572,7 @@ fun HomeScreen(
                                         start = gridPadding,
                                         end = gridPadding,
                                         top = gridPadding,
-                                        bottom = gridPadding + 120.dp
+                                        bottom = gridPadding + searchBottomClearance
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                                     verticalItemSpacing = itemSpacing
@@ -1537,7 +1678,7 @@ fun HomeScreen(
                                         start = gridPadding,
                                         end = gridPadding,
                                         top = gridPadding,
-                                        bottom = gridPadding + 120.dp
+                                        bottom = gridPadding + searchBottomClearance
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                                     verticalArrangement = Arrangement.spacedBy(itemSpacing)
@@ -1724,9 +1865,9 @@ fun HomeScreen(
 
     val activeTab = selectedTab
     val activePaginationState = when (activeTab) {
-        0 -> if (browsePagination.contextKey.isNotEmpty() && !(isLoading && browseSubmissions.isEmpty())) browsePagination else null
-        1 -> if (isLoggedIn && latestPagination.contextKey.isNotEmpty() && !(isLoading && latestSubmissions.isEmpty())) latestPagination else null
-        2 -> if (hasSearched && searchPagination.contextKey.isNotEmpty() && !(isLoading && searchSubmissions.isEmpty())) searchPagination else null
+        0 -> if (browsePagination.contextKey.isNotEmpty() && !(browseLoading && browseSubmissions.isEmpty())) browsePagination else null
+        1 -> if (isLoggedIn && latestPagination.contextKey.isNotEmpty() && !(latestLoading && latestSubmissions.isEmpty())) latestPagination else null
+        2 -> if (hasSearched && searchPagination.contextKey.isNotEmpty() && !(searchLoading && searchSubmissions.isEmpty())) searchPagination else null
         3 -> if (profileFavoritesActive && favoritesPagination.contextKey.isNotEmpty() && !(watchlistIsLoading && favoritesList.isEmpty())) favoritesPagination else null
         else -> null
     }
@@ -1865,6 +2006,46 @@ fun NsfwTogglePill(
 
 
 /**
+ * 「猜你喜欢」视口曝光采集：停滚稳态 1.2s 后上报当前可见作品（单次会话按 ID 去重），
+ * 用于驱动推荐引擎的曝光未点击疲劳衰减；绝不触发任何网络请求。
+ */
+@Composable
+private fun BrowseImpressionEffect(
+    submissions: List<Submission>,
+    handle: com.furflix.app.ui.components.GalleryScrollHandle,
+    indexOffset: Int,
+    sessionKey: Int,
+    active: Boolean,
+    onImpressions: (List<Submission>) -> Unit
+) {
+    val reported = remember(sessionKey) { mutableSetOf<String>() }
+    val latestSubmissions by rememberUpdatedState(submissions)
+    val latestOffset by rememberUpdatedState(indexOffset)
+    val latestCallback by rememberUpdatedState(onImpressions)
+    LaunchedEffect(active, handle, sessionKey) {
+        if (!active) return@LaunchedEffect
+        snapshotFlow {
+            handle.isScrollInProgress to handle.visibleItemIndices()
+        }.collectLatest { (scrolling, indices) ->
+            if (scrolling || indices.isEmpty()) return@collectLatest
+            if (!com.furflix.app.data.lifecycle.AppLifecycleTracker.isForeground.value) return@collectLatest
+            delay(1_200L)
+            val list = latestSubmissions
+            if (list.isEmpty()) return@collectLatest
+            val offset = latestOffset
+            val fresh = buildList {
+                for (idx in indices) {
+                    val subIdx = idx - offset
+                    val sub = list.getOrNull(subIdx) ?: continue
+                    if (sub.id.isNotBlank() && reported.add(sub.id)) add(sub)
+                }
+            }
+            if (fresh.isNotEmpty()) latestCallback(fresh)
+        }
+    }
+}
+
+/**
  * 邻近视口边界预热（Module 2 收紧）：
  *  - 绝不与首屏可视卡片同时抢并发（取消了开屏 0..11 重复 enqueue）；
  *  - 停滚稳态 550ms 后，仅预热视口末尾紧邻的**至多 4 张**瀑布流卡片，
@@ -1875,13 +2056,15 @@ private fun MasonryPrefetchEffect(
     submissions: List<Submission>,
     gridState: LazyStaggeredGridState,
     active: Boolean,
-    laneCount: Int
+    laneCount: Int,
+    indexOffset: Int = 0
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val quality = LocalThumbnailQuality.current
     val thumbFidelity = com.furflix.app.ui.components.thumbnailFidelity()
     val latestSubmissions by rememberUpdatedState(submissions)
+    val latestIndexOffset by rememberUpdatedState(indexOffset)
     LaunchedEffect(active, gridState, laneCount, quality, thumbFidelity) {
         if (!active) return@LaunchedEffect
         val lanes = laneCount.coerceAtLeast(1)
@@ -1900,7 +2083,7 @@ private fun MasonryPrefetchEffect(
             delay(550L)
             val list = latestSubmissions
             if (list.isEmpty()) return@collectLatest
-            val from = (lastIdx + 1).coerceAtMost(list.size)
+            val from = (lastIdx - latestIndexOffset + 1).coerceIn(0, list.size)
             val to = (from + 4).coerceAtMost(list.size)
             for (i in from until to) {
                 val sub = list[i]

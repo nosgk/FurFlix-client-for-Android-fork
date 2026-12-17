@@ -137,6 +137,9 @@ import kotlin.random.Random
 import androidx.compose.animation.animateContentSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.text.TextStyle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationDisplayMode
@@ -301,6 +304,67 @@ fun PostDetailScreen(
         val downloadTask by DownloadManager.tasks.collectAsState()
         val myDownloadTask = downloadTask.lastOrNull { it.submissionId == currentPostId }
         var downloadCompletedRecently by remember { mutableStateOf(false) }
+
+        // 纯本地前台停留时长与秒退采集：仅在详情已加载且 Pager 停稳在本页、应用处于前台时计时，
+        // 排除网络加载等待与横滑路过；收藏/下载/放大/阅读/播放音频任一互动均标记为已参与，绝不误判为秒退。
+        var initialFavorited by remember(currentPostId) { mutableStateOf<Boolean?>(null) }
+        var hasEngaged by remember(currentPostId) { mutableStateOf(false) }
+        LaunchedEffect(submission?.id, submission?.isFavorited, myDownloadTask != null, showZoom, showDocumentViewer, showPdfViewer, showDescriptionStory) {
+            val loaded = submission ?: return@LaunchedEffect
+            if (initialFavorited == null) initialFavorited = loaded.isFavorited
+            if (loaded.isFavorited && initialFavorited == false) hasEngaged = true
+            if (myDownloadTask != null || showZoom || showDocumentViewer || showPdfViewer || showDescriptionStory) {
+                hasEngaged = true
+            }
+        }
+        LaunchedEffect(currentPostId) {
+            com.furflix.app.player.PlaybackController.state
+                .collect { ps ->
+                    if (ps.isPlaying && ps.track?.postId == currentPostId) {
+                        hasEngaged = true
+                    }
+                }
+        }
+        val latestSub by rememberUpdatedState(submission)
+        val latestEngaged by rememberUpdatedState(hasEngaged)
+        val isSettledHere = pagerState.settledPage == page
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(currentPostId, submission != null, isSettledHere, lifecycleOwner) {
+            if (submission == null || !isSettledHere) {
+                onDispose { }
+            } else {
+                var accumulatedMs = 0L
+                var resumedAtMs = if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    android.os.SystemClock.elapsedRealtime()
+                } else {
+                    0L
+                }
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> {
+                            if (resumedAtMs == 0L) resumedAtMs = android.os.SystemClock.elapsedRealtime()
+                        }
+                        Lifecycle.Event.ON_PAUSE -> {
+                            if (resumedAtMs > 0L) {
+                                accumulatedMs += (android.os.SystemClock.elapsedRealtime() - resumedAtMs).coerceAtLeast(0L)
+                                resumedAtMs = 0L
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    if (resumedAtMs > 0L) {
+                        accumulatedMs += (android.os.SystemClock.elapsedRealtime() - resumedAtMs).coerceAtLeast(0L)
+                    }
+                    latestSub?.let { loaded ->
+                        viewModel.recordSubmissionDwell(loaded, accumulatedMs, latestEngaged)
+                    }
+                }
+            }
+        }
 
         // 勾选反馈与真实结果挂钩：任务完成亮 4 秒，失败显示可重试的错误态
         LaunchedEffect(myDownloadTask?.id, myDownloadTask?.status) {

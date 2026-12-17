@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,12 +28,13 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 
 /**
@@ -64,7 +67,7 @@ fun SkeletonBlock(modifier: Modifier, shape: Shape = RoundedCornerShape(8.dp)) {
     Box(
         modifier = modifier
             .clip(shape)
-            .background(Color.White.copy(alpha = alpha))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
     )
 }
 
@@ -116,6 +119,17 @@ fun SkeletonLine(
     )
 }
 
+@Composable
+private fun combinePadding(base: PaddingValues, extra: PaddingValues): PaddingValues {
+    val layoutDirection = LocalLayoutDirection.current
+    return PaddingValues(
+        start = base.calculateStartPadding(layoutDirection) + extra.calculateStartPadding(layoutDirection),
+        top = base.calculateTopPadding() + extra.calculateTopPadding(),
+        end = base.calculateEndPadding(layoutDirection) + extra.calculateEndPadding(layoutDirection),
+        bottom = base.calculateBottomPadding() + extra.calculateBottomPadding()
+    )
+}
+
 /** 紧凑/大图网格骨架：与 LazyVerticalGrid 同列数、同间距、等高比例 */
 @Composable
 fun SkeletonGrid(
@@ -123,12 +137,13 @@ fun SkeletonGrid(
     modifier: Modifier = Modifier,
     itemCount: Int = 12,
     showTitle: Boolean = false,
-    itemRatio: Float = 1f
+    itemRatio: Float = 1f,
+    extraPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     LazyVerticalGrid(
         columns = columns,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        contentPadding = combinePadding(PaddingValues(6.dp), extraPadding),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         userScrollEnabled = false
@@ -147,12 +162,13 @@ fun SkeletonGrid(
 fun SkeletonMasonry(
     columns: androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells,
     modifier: Modifier = Modifier,
-    itemCount: Int = 10
+    itemCount: Int = 10,
+    extraPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     LazyVerticalStaggeredGrid(
         columns = columns,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        contentPadding = combinePadding(PaddingValues(6.dp), extraPadding),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalItemSpacing = 4.dp,
         userScrollEnabled = false
@@ -170,12 +186,13 @@ fun SkeletonMasonry(
 @Composable
 fun SkeletonList(
     modifier: Modifier = Modifier,
-    itemCount: Int = 4
+    itemCount: Int = 4,
+    extraPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(combinePadding(PaddingValues(12.dp), extraPadding)),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         repeat(itemCount) {
@@ -195,13 +212,16 @@ fun SkeletonList(
 fun GallerySkeletonPlaceholder(
     viewMode: com.furflix.app.data.model.GalleryViewMode,
     gridColumnsPref: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    extraPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     when (viewMode) {
         com.furflix.app.data.model.GalleryViewMode.MASONRY ->
-            SkeletonMasonry(masonryGridCells(gridColumnsPref), modifier)
-        com.furflix.app.data.model.GalleryViewMode.LIST -> SkeletonList(modifier)
-        else -> SkeletonGrid(galleryGridCells(gridColumnsPref, isList = false), modifier)
+            SkeletonMasonry(masonryGridCells(gridColumnsPref), modifier, extraPadding = extraPadding)
+        com.furflix.app.data.model.GalleryViewMode.LIST ->
+            SkeletonList(modifier, extraPadding = extraPadding)
+        else ->
+            SkeletonGrid(galleryGridCells(gridColumnsPref, isList = false), modifier, extraPadding = extraPadding)
     }
 }
 
@@ -210,14 +230,23 @@ fun GallerySkeletonPlaceholder(
 fun SearchSkeletonPlaceholder(
     view: com.furflix.app.data.model.SearchResultView,
     gridColumnsPref: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    extraPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     when (view) {
         com.furflix.app.data.model.SearchResultView.MASONRY ->
-            SkeletonMasonry(masonryGridCells(gridColumnsPref), modifier)
-        com.furflix.app.data.model.SearchResultView.LIST -> SkeletonList(modifier)
+            SkeletonMasonry(masonryGridCells(gridColumnsPref), modifier, extraPadding = extraPadding)
+        com.furflix.app.data.model.SearchResultView.LIST ->
+            SkeletonList(modifier, extraPadding = extraPadding)
         com.furflix.app.data.model.SearchResultView.LARGE ->
-            SkeletonGrid(GridCells.Fixed(2), modifier, showTitle = true, itemRatio = 4f / 3f)
-        else -> SkeletonGrid(galleryGridCells(0), modifier)
+            SkeletonGrid(
+                GridCells.Fixed(2),
+                modifier,
+                showTitle = true,
+                itemRatio = 4f / 3f,
+                extraPadding = extraPadding
+            )
+        else ->
+            SkeletonGrid(galleryGridCells(0), modifier, extraPadding = extraPadding)
     }
 }

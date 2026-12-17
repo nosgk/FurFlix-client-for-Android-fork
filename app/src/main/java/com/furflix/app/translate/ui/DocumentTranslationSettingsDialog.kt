@@ -131,10 +131,17 @@ fun DocumentTranslationSettingsDialog(onDismiss: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = { scope.launch { settings.saveDocOverride(it) } }
-                    )
+                    if (com.furflix.app.ui.glass.LocalLiquidGlassConfig.current.enabled) {
+                        com.furflix.app.ui.glass.LiquidGlassToggle(
+                            checked = enabled,
+                            onCheckedChange = { scope.launch { settings.saveDocOverride(it) } }
+                        )
+                    } else {
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { scope.launch { settings.saveDocOverride(it) } }
+                        )
+                    }
                 }
 
                 if (enabled) {
