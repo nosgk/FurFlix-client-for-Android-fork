@@ -177,7 +177,7 @@ fun FurFlixNavGraph(
         val glassEnabled = LocalLiquidGlassConfig.current.enabled
         val activeTrackPostId by remember {
             PlaybackController.state.map { it.track?.postId }.distinctUntilChanged()
-        }.collectAsState(initial = PlaybackController.state.value.track?.postId)
+        }.collectAsState(initial = null)
         val currentEntry by navController.currentBackStackEntryAsState()
         val onOwnDetailPage = currentEntry?.destination?.route == Routes.POST_DETAIL &&
             currentEntry?.arguments?.getString("postId") == activeTrackPostId
