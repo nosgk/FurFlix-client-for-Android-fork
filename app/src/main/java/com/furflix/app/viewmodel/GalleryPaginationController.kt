@@ -772,9 +772,9 @@ class GalleryPaginationController(
          */
         private const val PAGE_FETCH_TIMEOUT_MS = 15_000L
 
-        fun browseContextKey(filters: SearchFilters, nsfw: Boolean): String {
+        fun browseContextKey(filters: SearchFilters, nsfw: Boolean, forYou: Boolean = false): String {
             val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
-            return "browse|$mapStr|nsfw=$nsfw"
+            return "browse|$mapStr|nsfw=$nsfw${if (forYou) "|mode=for_you" else ""}"
         }
 
         fun latestContextKey(nsfw: Boolean): String = "latest|nsfw=$nsfw"

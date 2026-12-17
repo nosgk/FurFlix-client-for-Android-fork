@@ -1,0 +1,270 @@
+package com.furflix.app.data.local
+
+import android.content.Context
+import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.model.ExplorationLevel
+import com.furflix.app.data.model.LocalRecommendationEngine
+import com.furflix.app.data.model.RecommendationSeed
+import com.furflix.app.data.model.RecommendationSignalSource
+import com.furflix.app.data.model.RecommendationStoreState
+import com.furflix.app.data.model.Submission
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import java.io.File
+
+/**
+ * Persistent on-device store for recommendation interaction signals, dwell/bounce records,
+ * viewport impression fatigue, reversible tag/artist suppressions, and exploration level.
+ *
+ * Stored in its own JSON file under `filesDir` (atomic `.tmp` rename) rather than inside
+ * `furflix_prefs` DataStore so interaction writes never trigger unrelated preference-flow
+ * emissions across the app. Automatically migrates v1 bare JSON arrays to v2 objects.
+ */
+class RecommendationSignalStore private constructor(private val appContext: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val stateSerializer = RecommendationStoreState.serializer()
+    private val legacyListSerializer = ListSerializer(RecommendationSeed.serializer())
+    private val mutex = Mutex()
+
+    private var loaded = false
+    private var state = RecommendationStoreState()
+
+    private fun storageFile(): File = File(appContext.filesDir, FILE_NAME)
+
+    private fun ensureLoadedLocked() {
+        if (loaded) return
+        loaded = true
+        val file = storageFile()
+        if (!file.exists()) {
+            state = RecommendationStoreState()
+            return
+        }
+        state = try {
+            val raw = file.readText(Charsets.UTF_8).trim()
+            when {
+                raw.isEmpty() -> RecommendationStoreState()
+                raw.startsWith("[") -> {
+                    val legacy = json.decodeFromString(legacyListSerializer, raw)
+                    RecommendationStoreState(version = 2, seeds = legacy.take(MAX_RECORDS))
+                }
+                else -> json.decodeFromString(stateSerializer, raw)
+            }
+        } catch (e: Exception) {
+            AppLog.warning("RecommendationStore", "Failed to read signal store; resetting: ${e.javaClass.simpleName}")
+            RecommendationStoreState()
+        }
+    }
+
+    private fun isDefaultEmpty(s: RecommendationStoreState): Boolean =
+        s.seeds.isEmpty() &&
+            s.impressions.isEmpty() &&
+            s.suppressedTags.isEmpty() &&
+            s.suppressedArtists.isEmpty() &&
+            s.ignoredBounceTags.isEmpty() &&
+            s.ignoredBounceArtists.isEmpty() &&
+            s.explorationLevel == ExplorationLevel.BALANCED.key
+
+    private fun persistLocked(next: RecommendationStoreState) {
+        val target = storageFile()
+        val tmp = File(appContext.filesDir, "$FILE_NAME.tmp")
+        try {
+            if (isDefaultEmpty(next)) {
+                if (target.exists()) target.delete()
+                if (tmp.exists()) tmp.delete()
+                return
+            }
+            tmp.writeText(json.encodeToString(stateSerializer, next), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            runCatching { if (tmp.exists()) tmp.delete() }
+            AppLog.warning("RecommendationStore", "Failed to persist signal store: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private suspend fun updateState(transform: (RecommendationStoreState) -> RecommendationStoreState) {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                ensureLoadedLocked()
+                val updated = transform(state)
+                if (updated != state) {
+                    state = updated
+                    persistLocked(updated)
+                }
+            }
+        }
+    }
+
+    suspend fun snapshotState(): RecommendationStoreState = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoadedLocked()
+            state
+        }
+    }
+
+    suspend fun snapshot(): List<RecommendationSeed> = snapshotState().seeds
+
+    suspend fun recordSubmission(
+        submission: Submission,
+        source: RecommendationSignalSource,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (submission.id.isBlank()) return
+        val incoming = LocalRecommendationEngine.seedFromSubmission(submission, source, nowMs)
+        updateState { cur ->
+            cur.copy(
+                seeds = LocalRecommendationEngine.mergeRecord(cur.seeds, incoming, MAX_RECORDS),
+                impressions = LocalRecommendationEngine.markImpressionClicked(cur.impressions, submission.id)
+            )
+        }
+    }
+
+    suspend fun recordDwell(
+        submission: Submission,
+        dwellMs: Long,
+        engaged: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (submission.id.isBlank() || dwellMs < LocalRecommendationEngine.MIN_VALID_DWELL_MS) return
+        updateState { cur ->
+            cur.copy(
+                seeds = LocalRecommendationEngine.mergeDwellRecord(
+                    existing = cur.seeds,
+                    submission = submission,
+                    sessionDwellMs = dwellMs,
+                    engaged = engaged,
+                    nowMs = nowMs,
+                    limit = MAX_RECORDS
+                )
+            )
+        }
+    }
+
+    suspend fun recordImpressions(
+        submissions: Collection<Submission>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (submissions.isEmpty()) return
+        updateState { cur ->
+            cur.copy(
+                impressions = LocalRecommendationEngine.mergeImpressions(
+                    existing = cur.impressions,
+                    submissions = submissions,
+                    nowMs = nowMs,
+                    limit = MAX_IMPRESSIONS
+                )
+            )
+        }
+    }
+
+    suspend fun recordUnfavorite(submissionId: String) {
+        if (submissionId.isBlank()) return
+        updateState { cur ->
+            cur.copy(seeds = LocalRecommendationEngine.applyUnfavorite(cur.seeds, submissionId))
+        }
+    }
+
+    suspend fun recordWatchedArtist(
+        username: String,
+        watched: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (username.isBlank()) return
+        updateState { cur ->
+            cur.copy(
+                seeds = LocalRecommendationEngine.updateWatchedArtist(
+                    existing = cur.seeds,
+                    username = username,
+                    watched = watched,
+                    nowMs = nowMs,
+                    limit = MAX_RECORDS
+                )
+            )
+        }
+    }
+
+    suspend fun setTagSuppressed(tag: String, suppressed: Boolean) {
+        val clean = LocalRecommendationEngine.normalizeTag(tag)
+        if (clean.isEmpty()) return
+        updateState { cur ->
+            val next = if (suppressed) {
+                (cur.suppressedTags + clean).distinct().take(MAX_SUPPRESSED)
+            } else {
+                cur.suppressedTags.filterNot { it == clean }
+            }
+            cur.copy(suppressedTags = next)
+        }
+    }
+
+    suspend fun setArtistSuppressed(artist: String, suppressed: Boolean) {
+        val clean = LocalRecommendationEngine.canonicalArtistKey(artist)
+        if (clean.isEmpty()) return
+        updateState { cur ->
+            val next = if (suppressed) {
+                (cur.suppressedArtists + clean).distinct().take(MAX_SUPPRESSED)
+            } else {
+                cur.suppressedArtists.filterNot { it == clean }
+            }
+            cur.copy(suppressedArtists = next)
+        }
+    }
+
+    suspend fun ignoreBounceTag(tag: String) {
+        val clean = LocalRecommendationEngine.normalizeTag(tag)
+        if (clean.isEmpty()) return
+        updateState { cur ->
+            cur.copy(ignoredBounceTags = (cur.ignoredBounceTags + clean).distinct().take(MAX_SUPPRESSED))
+        }
+    }
+
+    suspend fun ignoreBounceArtist(artist: String) {
+        val clean = LocalRecommendationEngine.canonicalArtistKey(artist)
+        if (clean.isEmpty()) return
+        updateState { cur ->
+            cur.copy(ignoredBounceArtists = (cur.ignoredBounceArtists + clean).distinct().take(MAX_SUPPRESSED))
+        }
+    }
+
+    suspend fun setExplorationLevel(level: ExplorationLevel) {
+        updateState { cur -> cur.copy(explorationLevel = level.key) }
+    }
+
+    suspend fun removeSubmissions(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        updateState { cur ->
+            cur.copy(seeds = LocalRecommendationEngine.removeBySubmissionIds(cur.seeds, ids))
+        }
+    }
+
+    suspend fun clear() {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                loaded = true
+                state = RecommendationStoreState()
+                persistLocked(state)
+            }
+        }
+    }
+
+    companion object {
+        private const val FILE_NAME = "recommendation_signals_v1.json"
+        const val MAX_RECORDS = 300
+        const val MAX_IMPRESSIONS = 400
+        private const val MAX_SUPPRESSED = 200
+
+        @Volatile
+        private var INSTANCE: RecommendationSignalStore? = null
+
+        fun getInstance(context: Context): RecommendationSignalStore =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: RecommendationSignalStore(context.applicationContext).also { INSTANCE = it }
+            }
+    }
+}

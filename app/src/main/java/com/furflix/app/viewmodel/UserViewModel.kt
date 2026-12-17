@@ -325,6 +325,9 @@ class UserViewModel(
                     _userProfile.value = profile
                     _errorMessage.value = getApplication<Application>().getString(R.string.error_watch_toggle_failed)
                 } else {
+                    com.furflix.app.data.local.RecommendationSignalStore
+                        .getInstance(getApplication())
+                        .recordWatchedArtist(profile.username, watched = !isCurrentlyWatching)
                     loadProfileInternal()
                 }
             } catch (e: Exception) {

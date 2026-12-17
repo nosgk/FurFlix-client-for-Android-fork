@@ -131,6 +131,11 @@ class FurRepository(private val context: Context) {
     val liquidGlassConfigState: StateFlow<com.furflix.app.ui.glass.LiquidGlassConfig> =
         _liquidGlassConfigState.asStateFlow()
 
+    private val _personalizedRecommendationsState = MutableStateFlow(true)
+    /** 热流版个性化推荐「猜你喜欢」总开关：默认开启，启动预热后首帧即准确值。 */
+    val personalizedRecommendationsState: StateFlow<Boolean> =
+        _personalizedRecommendationsState.asStateFlow()
+
     @Volatile
     private var startupWarmed = false
 
@@ -172,6 +177,7 @@ class FurRepository(private val context: Context) {
         _liquidGlassConfigState.value = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(
             prefs[LIQUID_GLASS_CONFIG_KEY]
         )
+        _personalizedRecommendationsState.value = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true
     }
 
     companion object {
@@ -250,6 +256,7 @@ class FurRepository(private val context: Context) {
     private val HIDE_BARS_KEY = booleanPreferencesKey("hide_bars_on_scroll")
     private val CLIPBOARD_LINK_KEY = booleanPreferencesKey("clipboard_link_enabled")
     private val FAVORITE_DOWNLOAD_ALL_KEY = booleanPreferencesKey("favorite_download_all_enabled")
+    private val PERSONALIZED_RECOMMENDATIONS_KEY = booleanPreferencesKey("personalized_recommendations")
     private val LOG_LEVEL_KEY = stringPreferencesKey("log_level_name")
     private val LIQUID_GLASS_CONFIG_KEY = stringPreferencesKey("liquid_glass_config_v1")
     private val CARD_TITLES_KEY = booleanPreferencesKey("card_titles")
@@ -390,10 +397,10 @@ class FurRepository(private val context: Context) {
         val mutedWordsRaw = prefs[MUTED_WORDS_KEY] ?: ""
         val nsfwEnabled = prefs[NSFW_ENABLED_KEY] ?: true
 
-        val mutedWords = if (mutedWordsRaw.isNotEmpty()) mutedWordsRaw.split("|||").map { it.lowercase() } else emptyList()
+        val mutedWords = parseMutedWords(mutedWordsRaw)
 
         return submissions.filter { sub ->
-            val titleLower = sub.title.lowercase()
+            val titleLower = sub.title.lowercase(java.util.Locale.ROOT)
             val rating = sub.rating
 
             val isMutedWord = mutedWords.any { titleLower.contains(it) }
@@ -402,6 +409,15 @@ class FurRepository(private val context: Context) {
             !isMutedWord && !isNsfwBlocked
         }
     }
+
+    private fun parseMutedWords(raw: String): List<String> =
+        if (raw.isNotEmpty()) {
+            raw.split("|||")
+                .map { it.trim().lowercase(java.util.Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
 
     suspend fun getBrowse(page: Int = 1, filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters()): List<Submission> {
         return filterSubmissions(FurAffinityScraper.getBrowsePage(page, filters))
@@ -413,6 +429,379 @@ class FurRepository(private val context: Context) {
     ): com.furflix.app.data.model.GalleryPagePayload {
         val raw = FurAffinityScraper.getBrowsePageWithPagination(page, filters)
         return raw.copy(submissions = filterSubmissions(raw.submissions))
+    }
+
+    /** 推荐页单页回包：携带实际命中的时间范围与是否降级回默认浏览。 */
+    data class RecommendedBrowsePage(
+        val payload: com.furflix.app.data.model.GalleryPagePayload,
+        val usedFallbackBrowse: Boolean,
+        val effectiveRange: String,
+        val recallQuery: String
+    )
+
+    /** 一次本地推荐会话或画像页共用的完整只读上下文快照。 */
+    data class RecommendationContext(
+        val storeState: com.furflix.app.data.model.RecommendationStoreState,
+        val allSeeds: List<com.furflix.app.data.model.RecommendationSeed>,
+        val profile: com.furflix.app.data.model.LocalTagProfile,
+        val recallPlan: com.furflix.app.data.model.RecallQueryPlan,
+        val mutedWords: List<String>,
+        val blockedArtists: List<String>,
+        val seedsById: Map<String, com.furflix.app.data.model.RecommendationSeed>
+    )
+
+    /** 汇总全部本地行为信号（零额外网络请求），供 [com.furflix.app.data.model.LocalRecommendationEngine] 构建画像。 */
+    suspend fun collectRecommendationSeeds(
+        nsfwEnabled: Boolean,
+        preloadedStored: List<com.furflix.app.data.model.RecommendationSeed>? = null
+    ): List<com.furflix.app.data.model.RecommendationSeed> {
+        val seeds = ArrayList<com.furflix.app.data.model.RecommendationSeed>()
+        val seenStoreIds = HashSet<String>()
+
+        val stored = preloadedStored ?: try {
+            com.furflix.app.data.local.RecommendationSignalStore.getInstance(context).snapshot()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.furflix.app.data.log.AppLog.debug("Recommendation", "signal store read skipped: ${e.javaClass.simpleName}")
+            emptyList()
+        }
+        for (item in stored) {
+            seeds.add(item)
+            item.submissionId?.takeIf { it.isNotEmpty() }?.let { seenStoreIds.add(it) }
+        }
+
+        // 兼容升级老用户：从既有本地到访/收藏统计快照补充（绝不纳入未到访的列表预热条目）
+        try {
+            val statsMap = com.furflix.app.data.local.CardStatsCache.getInstance(context).snapshot()
+            for ((id, stats) in statsMap.entries.reversed().take(160)) {
+                if (id in seenStoreIds) continue
+                val source = when {
+                    stats.favorited -> com.furflix.app.data.model.RecommendationSignalSource.FAVORITED
+                    stats.visited -> com.furflix.app.data.model.RecommendationSignalSource.HISTORY
+                    else -> null
+                } ?: continue
+                seeds.add(
+                    com.furflix.app.data.model.RecommendationSeed(
+                        source = source,
+                        artist = stats.authorUsername.ifBlank { stats.author },
+                        title = stats.title,
+                        submissionId = id,
+                        interactedAtMs = stats.fetchedAt.takeIf { it > 0L },
+                        engaged = stats.favorited,
+                        fileType = com.furflix.app.data.model.LocalRecommendationEngine.normalizeFileType(
+                            stats.fileType, stats.fileExt
+                        ),
+                        rating = stats.rating
+                    )
+                )
+                seenStoreIds.add(id)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.furflix.app.data.log.AppLog.debug("Recommendation", "card stats read skipped: ${e.javaClass.simpleName}")
+        }
+
+        // 最近缓存的「最新（关注动态）」列表补充已关注画师信号
+        try {
+            val latest = com.furflix.app.data.local.ListCacheStore.getInstance(context)
+                .loadSnapshot(com.furflix.app.data.local.ListCacheStore.KEY_LATEST, nsfwEnabled)
+            if (latest != null) {
+                for (sub in latest.items.take(40)) {
+                    if (sub.id in seenStoreIds) continue
+                    seeds.add(
+                        com.furflix.app.data.model.RecommendationSeed(
+                            source = com.furflix.app.data.model.RecommendationSignalSource.WATCHED,
+                            artist = sub.authorUsername.ifBlank { sub.author },
+                            title = sub.title,
+                            submissionId = sub.id.takeIf { it.isNotBlank() },
+                            fileType = com.furflix.app.data.model.LocalRecommendationEngine.normalizeFileType(
+                                sub.fileType, sub.fileExt, sub.category
+                            ),
+                            rating = sub.rating
+                        )
+                    )
+                    if (sub.id.isNotBlank()) seenStoreIds.add(sub.id)
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.furflix.app.data.log.AppLog.debug("Recommendation", "latest cache read skipped: ${e.javaClass.simpleName}")
+        }
+
+        // 最近访问的画师主页（低权重历史信号）
+        try {
+            val visitedUsers = com.furflix.app.data.local.UserVisitCache.getInstance(context).flow.first()
+            for (user in visitedUsers.take(30)) {
+                seeds.add(
+                    com.furflix.app.data.model.RecommendationSeed(
+                        source = com.furflix.app.data.model.RecommendationSignalSource.HISTORY,
+                        artist = user.username,
+                        interactedAtMs = user.visitedAt.takeIf { it > 0L }
+                    )
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.furflix.app.data.log.AppLog.debug("Recommendation", "user visit read skipped: ${e.javaClass.simpleName}")
+        }
+
+        // 最近搜索词（剥离 URL、纯 ID、@用户直达与排除符）
+        try {
+            val searches = loadRecentSearches()
+            for (query in searches.take(15)) {
+                val tokens = com.furflix.app.data.model.LocalRecommendationEngine.extractSearchTokens(query)
+                if (tokens.isEmpty()) continue
+                seeds.add(
+                    com.furflix.app.data.model.RecommendationSeed(
+                        source = com.furflix.app.data.model.RecommendationSignalSource.SEARCH,
+                        tags = tokens
+                    )
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.furflix.app.data.log.AppLog.debug("Recommendation", "recent search read skipped: ${e.javaClass.simpleName}")
+        }
+
+        return seeds
+    }
+
+    suspend fun loadDenylist(): Pair<List<String>, List<String>> {
+        val prefs = context.dataStore.data.first()
+        val muted = (prefs[MUTED_WORDS_KEY] ?: "")
+            .split("|||")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val blocked = (prefs[BLOCKED_ARTISTS_KEY] ?: "")
+            .split("|||")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return muted to blocked
+    }
+
+    suspend fun buildRecommendationContext(
+        nsfwEnabled: Boolean,
+        sessionSalt: Int = 0
+    ): RecommendationContext {
+        val storeState = try {
+            com.furflix.app.data.local.RecommendationSignalStore.getInstance(context).snapshotState()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.furflix.app.data.log.AppLog.debug("Recommendation", "store state read skipped: ${e.javaClass.simpleName}")
+            com.furflix.app.data.model.RecommendationStoreState()
+        }
+        val allSeeds = collectRecommendationSeeds(nsfwEnabled, preloadedStored = storeState.seeds)
+        val (mutedWords, blockedArtists) = loadDenylist()
+        val exploration = com.furflix.app.data.model.ExplorationLevel.fromKey(storeState.explorationLevel)
+        val profile = com.furflix.app.data.model.LocalRecommendationEngine.buildProfile(
+            seeds = allSeeds,
+            mutedWords = mutedWords,
+            blockedArtists = blockedArtists,
+            impressions = storeState.impressions,
+            suppressedTags = storeState.suppressedTags,
+            suppressedArtists = storeState.suppressedArtists,
+            ignoredBounceTags = storeState.ignoredBounceTags,
+            ignoredBounceArtists = storeState.ignoredBounceArtists
+        )
+        val recallPlan = com.furflix.app.data.model.LocalRecommendationEngine.buildRecallQuery(
+            profile = profile,
+            mutedWords = mutedWords,
+            blockedArtists = blockedArtists,
+            suppressedTags = storeState.suppressedTags,
+            suppressedArtists = storeState.suppressedArtists,
+            sessionSalt = sessionSalt,
+            explorationLevel = exploration
+        )
+        val seedsById = HashMap<String, com.furflix.app.data.model.RecommendationSeed>(allSeeds.size)
+        for (seed in allSeeds) {
+            val id = seed.submissionId?.takeIf { it.isNotEmpty() } ?: continue
+            if (id !in seedsById) seedsById[id] = seed
+        }
+        return RecommendationContext(
+            storeState = storeState,
+            allSeeds = allSeeds,
+            profile = profile,
+            recallPlan = recallPlan,
+            mutedWords = mutedWords,
+            blockedArtists = blockedArtists,
+            seedsById = seedsById
+        )
+    }
+
+    suspend fun getRecommendationProfileInsight(
+        nsfwEnabled: Boolean,
+        sessionSalt: Int = 0
+    ): com.furflix.app.data.model.RecommendationProfileInsight {
+        val ctx = buildRecommendationContext(nsfwEnabled, sessionSalt)
+        return com.furflix.app.data.model.RecommendationInsights.build(
+            storeState = ctx.storeState,
+            allSeeds = ctx.allSeeds,
+            profile = ctx.profile,
+            recallPlan = ctx.recallPlan,
+            mutedWordCount = ctx.mutedWords.size,
+            blockedArtistCount = ctx.blockedArtists.size,
+            maxStoreCapacity = com.furflix.app.data.local.RecommendationSignalStore.MAX_RECORDS
+        )
+    }
+
+    /**
+     * 纯本地「猜你喜欢」多路召回与重排：
+     * - 冷启动或无可用召回词时回退标准 `/browse/`；
+     * - 主通道走 FA 原生 `/search/` extended OR 语法（支持 `sessionSalt` 轮换），第 1 页无结果时放宽至全时段，再空回退 `/browse/`；
+     * - 第 1 页命中时最多追加 1 次副通道（近期热趣 / 偏好画师 / `/browse/` 探索池），失败静默忽略绝不拖垮主列表；
+     * - 在设备端完成正负向量精排、秒退/曝光疲劳惩罚、黑名单过滤、滑动窗口打散与探索交错插入。
+     */
+    suspend fun getRecommendedBrowseWithPagination(
+        page: Int = 1,
+        filters: com.furflix.app.data.model.SearchFilters = com.furflix.app.data.model.SearchFilters(),
+        profile: com.furflix.app.data.model.LocalTagProfile,
+        preferredRange: String? = null,
+        forceFallbackBrowse: Boolean = false,
+        extraDetails: Map<String, Submission> = emptyMap(),
+        cardStatsSnapshot: Map<String, com.furflix.app.data.model.CardStats> = emptyMap(),
+        storedSeedsById: Map<String, com.furflix.app.data.model.RecommendationSeed> = emptyMap(),
+        storeState: com.furflix.app.data.model.RecommendationStoreState = com.furflix.app.data.model.RecommendationStoreState(),
+        sessionSalt: Int = 0
+    ): RecommendedBrowsePage {
+        val (mutedWords, blockedArtists) = loadDenylist()
+        val effectivePage = page.coerceAtLeast(1)
+        val exploration = com.furflix.app.data.model.ExplorationLevel.fromKey(storeState.explorationLevel)
+
+        if (profile.isColdStart || forceFallbackBrowse) {
+            val fallback = getBrowseWithPagination(effectivePage, filters)
+            return RecommendedBrowsePage(
+                payload = fallback,
+                usedFallbackBrowse = true,
+                effectiveRange = preferredRange ?: "30days",
+                recallQuery = ""
+            )
+        }
+
+        val plan = com.furflix.app.data.model.LocalRecommendationEngine.buildRecallQuery(
+            profile = profile,
+            mutedWords = mutedWords,
+            blockedArtists = blockedArtists,
+            defaultRange = preferredRange ?: "30days",
+            suppressedTags = storeState.suppressedTags,
+            suppressedArtists = storeState.suppressedArtists,
+            sessionSalt = sessionSalt,
+            explorationLevel = exploration
+        )
+        if (plan.query.isBlank()) {
+            val fallback = getBrowseWithPagination(effectivePage, filters)
+            return RecommendedBrowsePage(
+                payload = fallback,
+                usedFallbackBrowse = true,
+                effectiveRange = plan.range,
+                recallQuery = ""
+            )
+        }
+
+        var activeRange = preferredRange ?: plan.range
+        var usedFallback = false
+        val recallFilters = filters.copy(
+            orderBy = "popularity",
+            orderDirection = "desc",
+            range = activeRange,
+            rangeFrom = "",
+            rangeTo = "",
+            mode = plan.mode,
+            keywords = emptyList(),
+            genders = emptyList()
+        ).normalized()
+
+        var raw = FurAffinityScraper.searchWithPagination(plan.query, effectivePage, recallFilters)
+        if (effectivePage == 1 && raw.submissions.isEmpty() && recallFilters.range != "all") {
+            activeRange = "all"
+            raw = FurAffinityScraper.searchWithPagination(
+                plan.query,
+                effectivePage,
+                recallFilters.copy(range = "all")
+            )
+        }
+        if (effectivePage == 1 && raw.submissions.isEmpty()) {
+            usedFallback = true
+            raw = FurAffinityScraper.getBrowsePageWithPagination(effectivePage, filters)
+        }
+
+        val filtered = filterSubmissions(raw.submissions)
+        val metadataProvider: (Submission) -> com.furflix.app.data.model.CandidateMetadata? = { sub ->
+            val detail = extraDetails[sub.id]
+            val stats = cardStatsSnapshot[sub.id]
+            val seed = storedSeedsById[sub.id]
+            if (detail == null && stats == null && seed == null) {
+                null
+            } else {
+                com.furflix.app.data.model.CandidateMetadata(
+                    tags = detail?.tags?.takeIf { it.isNotEmpty() } ?: seed?.tags.orEmpty(),
+                    species = detail?.species?.ifBlank { seed?.species.orEmpty() } ?: seed?.species.orEmpty(),
+                    theme = detail?.theme?.ifBlank { seed?.theme.orEmpty() } ?: seed?.theme.orEmpty(),
+                    category = detail?.category?.ifBlank { seed?.category.orEmpty() } ?: seed?.category.orEmpty(),
+                    favorites = maxOf(detail?.favorites ?: 0, stats?.favorites ?: 0),
+                    fileType = detail?.fileType?.ifBlank { seed?.fileType.orEmpty() } ?: seed?.fileType.orEmpty()
+                )
+            }
+        }
+
+        fun rank(pool: List<Submission>, excludeSeen: Boolean): List<Submission> =
+            com.furflix.app.data.model.LocalRecommendationEngine.rankCandidates(
+                candidates = pool,
+                profile = profile,
+                mutedWords = mutedWords,
+                blockedArtists = blockedArtists,
+                excludeSeen = excludeSeen,
+                metadataProvider = metadataProvider,
+                suppressedTags = storeState.suppressedTags,
+                suppressedArtists = storeState.suppressedArtists,
+                explorationLevel = exploration,
+                sessionSalt = sessionSalt
+            )
+
+        var ranked = rank(filtered, excludeSeen = true)
+        if (ranked.isEmpty() && filtered.isNotEmpty()) {
+            ranked = rank(filtered, excludeSeen = false)
+        }
+
+        // 第 1 页命中时最多追加 1 路副通道/探索池（破除信息茧房；失败或 CF 拦截时静默降级）
+        if (effectivePage == 1 && !usedFallback && ranked.size >= 4 && plan.explorationRatio > 0.0) {
+            val secondaryRaw = try {
+                if (plan.secondaryQuery.isNotBlank()) {
+                    FurAffinityScraper.searchWithPagination(
+                        plan.secondaryQuery,
+                        1,
+                        recallFilters.copy(range = plan.secondaryRange)
+                    ).submissions
+                } else {
+                    FurAffinityScraper.getBrowsePageWithPagination(1, filters).submissions
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.furflix.app.data.log.AppLog.debug("Recommendation", "secondary channel skipped: ${e.javaClass.simpleName}")
+                emptyList()
+            }
+            if (secondaryRaw.isNotEmpty()) {
+                val explorationPool = rank(filterSubmissions(secondaryRaw), excludeSeen = true)
+                ranked = com.furflix.app.data.model.LocalRecommendationEngine.interleaveExploration(
+                    primary = ranked,
+                    explorationPool = explorationPool,
+                    ratio = plan.explorationRatio
+                )
+            }
+        }
+
+        return RecommendedBrowsePage(
+            payload = raw.copy(submissions = ranked),
+            usedFallbackBrowse = usedFallback,
+            effectiveRange = activeRange,
+            recallQuery = plan.query
+        )
     }
 
     suspend fun getLatest(page: Int = 1): List<Submission> {
@@ -538,9 +927,9 @@ class FurRepository(private val context: Context) {
         val prefs = context.dataStore.data.first()
         val mutedWordsRaw = prefs[MUTED_WORDS_KEY] ?: ""
         val nsfwEnabled = prefs[NSFW_ENABLED_KEY] ?: true
-        val mutedWords = if (mutedWordsRaw.isNotEmpty()) mutedWordsRaw.split("|||").map { it.lowercase() } else emptyList()
+        val mutedWords = parseMutedWords(mutedWordsRaw)
         return FurAffinityScraper.getUserJournals(username, page).filter { journal ->
-            val titleLower = journal.title.lowercase()
+            val titleLower = journal.title.lowercase(java.util.Locale.ROOT)
             !mutedWords.any { titleLower.contains(it) } &&
                 (nsfwEnabled || (journal.rating != "Adult" && journal.rating != "Mature"))
         }
@@ -757,6 +1146,19 @@ class FurRepository(private val context: Context) {
     suspend fun saveFavoriteDownloadAll(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[FAVORITE_DOWNLOAD_ALL_KEY] = enabled
+        }
+    }
+
+    /** 个性化推荐「猜你喜欢」总开关（默认开）：纯本地在设备端计算，不上传任何偏好数据。 */
+    val personalizedRecommendationsFlow: kotlinx.coroutines.flow.Flow<Boolean> =
+        context.dataStore.data.map { prefs ->
+            prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true
+        }
+
+    suspend fun savePersonalizedRecommendations(enabled: Boolean) {
+        _personalizedRecommendationsState.value = enabled
+        context.dataStore.edit { prefs ->
+            prefs[PERSONALIZED_RECOMMENDATIONS_KEY] = enabled
         }
     }
 

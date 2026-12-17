@@ -107,6 +107,7 @@ class ListCacheStore private constructor(private val context: Context) {
         const val MAX_ITEMS_PER_LIST = 96
 
         const val KEY_BROWSE = "browse"
+        const val KEY_BROWSE_FOR_YOU = "browse_for_you"
         const val KEY_LATEST = "latest"
 
         fun userGallery(username: String, scraps: Boolean) =

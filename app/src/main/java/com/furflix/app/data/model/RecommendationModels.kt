@@ -1,0 +1,293 @@
+package com.furflix.app.data.model
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Browse tab feed presentation mode when personalized recommendations are enabled.
+ */
+enum class BrowseFeedMode {
+    FOR_YOU,
+    ALL
+}
+
+/**
+ * User-selectable exploration strength controlling how aggressively the engine injects
+ * fresh, under-explored works to avoid filter bubbles.
+ */
+enum class ExplorationLevel(val ratio: Double, val key: String) {
+    FOCUSED(0.10, "focused"),
+    BALANCED(0.20, "balanced"),
+    EXPLORE(0.35, "explore");
+
+    companion object {
+        fun fromKey(key: String?): ExplorationLevel =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: BALANCED
+    }
+}
+
+/**
+ * Origin of a local on-device user-interest signal.
+ *
+ * Explicit saves rank highest, followed by watched artists, deep dwell (engaged reading,
+ * listening, or zooming), search intent, normal visits, and [BOUNCE] (fast exit after
+ * content loaded without engaging, feeding the decaying negative profile rather than positive).
+ */
+@Serializable
+enum class RecommendationSignalSource(
+    val baseWeight: Double,
+    val priority: Int
+) {
+    DOWNLOADED(3.0, 6),
+    FAVORITED(2.4, 5),
+    WATCHED(2.2, 4),
+    DEEP_DWELL(1.8, 3),
+    SEARCH(1.2, 2),
+    HISTORY(0.8, 1),
+    BOUNCE(0.0, 0)
+}
+
+/**
+ * Metadata category weight for FurAffinity submission signals.
+ */
+enum class RecommendationCategory(val weight: Double) {
+    ARTIST(2.0),
+    SPECIES(1.3),
+    THEME(1.2),
+    TAG(1.0),
+    CATEGORY(0.9),
+    TITLE(0.5)
+}
+
+/**
+ * A single local interaction item used to build the user's on-device interest profile.
+ * Stored inside `com.furflix.app.data.model` so R8 keeps its generated serializer.
+ * All fields added in v2 carry defaults for seamless migration from v1 snapshots.
+ */
+@Serializable
+data class RecommendationSeed(
+    val source: RecommendationSignalSource,
+    val tags: List<String> = emptyList(),
+    val artist: String = "",
+    val species: String = "",
+    val theme: String = "",
+    val category: String = "",
+    val title: String = "",
+    val submissionId: String? = null,
+    val interactedAtMs: Long? = null,
+    val dwellMs: Long = 0L,
+    val revisitCount: Int = 1,
+    val bounceCount: Int = 0,
+    val engaged: Boolean = false,
+    val fileType: String = "",
+    val rating: String = ""
+)
+
+/**
+ * Compact viewport impression entry tracking how many times a recommended submission was
+ * settled on screen without being opened (powers impression fatigue and mild skip decay).
+ */
+@Serializable
+data class ImpressionRecord(
+    val submissionId: String,
+    val tags: List<String> = emptyList(),
+    val artist: String = "",
+    val count: Int = 1,
+    val lastSeenAtMs: Long = 0L,
+    val clicked: Boolean = false
+)
+
+/**
+ * Versioned on-device container persisted in `recommendation_signals_v1.json`.
+ */
+@Serializable
+data class RecommendationStoreState(
+    val version: Int = 2,
+    val seeds: List<RecommendationSeed> = emptyList(),
+    val impressions: List<ImpressionRecord> = emptyList(),
+    val suppressedTags: List<String> = emptyList(),
+    val suppressedArtists: List<String> = emptyList(),
+    val ignoredBounceTags: List<String> = emptyList(),
+    val ignoredBounceArtists: List<String> = emptyList(),
+    val explorationLevel: String = ExplorationLevel.BALANCED.key
+)
+
+/**
+ * Dual-horizon weighted local tag, artist, co-occurrence, and negative-feedback profile
+ * computed entirely on-device.
+ */
+data class LocalTagProfile(
+    val tagWeights: Map<String, Double>,
+    val artistWeights: Map<String, Double>,
+    val cooccurrence: Map<String, Map<String, Double>>,
+    val signalCount: Int,
+    val seenSubmissionIds: Set<String>,
+    val isColdStart: Boolean,
+    val shortTermTagWeights: Map<String, Double> = emptyMap(),
+    val longTermTagWeights: Map<String, Double> = emptyMap(),
+    val negativeTagWeights: Map<String, Double> = emptyMap(),
+    val negativeArtistWeights: Map<String, Double> = emptyMap(),
+    val contentTypeWeights: Map<String, Double> = emptyMap(),
+    val ratingWeights: Map<String, Double> = emptyMap(),
+    val speciesWeights: Map<String, Double> = emptyMap(),
+    val themeWeights: Map<String, Double> = emptyMap(),
+    val impressionFatigueIds: Map<String, Int> = emptyMap(),
+    val bouncedSubmissionIds: Set<String> = emptySet()
+) {
+    /**
+     * Top-N non-blocked blended seed tags ordered by descending weight, preferring specific
+     * tags over high-frequency generic structural tags unless no specific tags remain.
+     */
+    fun topSeedTags(limit: Int = 10, preferSpecific: Boolean = true): List<String> =
+        selectTopTags(tagWeights, limit, preferSpecific)
+
+    /** Top-N short-term (5-day half-life) trending tags. */
+    fun topShortTermTags(limit: Int = 10, preferSpecific: Boolean = true): List<String> =
+        selectTopTags(shortTermTagWeights, limit, preferSpecific)
+
+    /** Top-N long-term (60-day half-life) stable tags. */
+    fun topLongTermTags(limit: Int = 10, preferSpecific: Boolean = true): List<String> =
+        selectTopTags(longTermTagWeights, limit, preferSpecific)
+
+    /** Top-N canonical lowercase artist slugs ordered by descending weight. */
+    fun topSeedArtists(limit: Int = 6): List<String> {
+        if (limit <= 0 || artistWeights.isEmpty()) return emptyList()
+        return artistWeights.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .take(limit)
+            .map { it.key }
+    }
+
+    private fun selectTopTags(
+        weights: Map<String, Double>,
+        limit: Int,
+        preferSpecific: Boolean
+    ): List<String> {
+        if (limit <= 0 || weights.isEmpty()) return emptyList()
+        val sorted = weights.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }
+        )
+        if (!preferSpecific) return sorted.take(limit).map { it.key }
+        val specific = sorted
+            .filterNot { LocalRecommendationEngine.isGenericTag(it.key) }
+            .take(limit)
+            .map { it.key }
+        if (specific.size >= limit) return specific
+        val remaining = sorted
+            .asSequence()
+            .map { it.key }
+            .filter { it !in specific }
+            .take(limit - specific.size)
+            .toList()
+        return specific + remaining
+    }
+
+    companion object {
+        const val DEFAULT_COLD_START_THRESHOLD = 5
+    }
+}
+
+/**
+ * Multi-channel candidate recall query plan targeting FurAffinity's `/search/` GET endpoint
+ * (and optional `/browse/` exploration pool).
+ */
+data class RecallQueryPlan(
+    val query: String,
+    val range: String = "30days",
+    val mode: String = "extended",
+    val usesArtists: Boolean = false,
+    val secondaryQuery: String = "",
+    val secondaryRange: String = "90days",
+    val secondaryChannel: String = "",
+    val explorationRatio: Double = ExplorationLevel.BALANCED.ratio
+)
+
+/**
+ * Optional local metadata enrichment (e.g. from cached detail pages or [CardStats])
+ * for FurAffinity listing items, whose HTML figures omit tags, species, and fav counts.
+ */
+data class CandidateMetadata(
+    val tags: List<String> = emptyList(),
+    val species: String = "",
+    val theme: String = "",
+    val category: String = "",
+    val favorites: Int = 0,
+    val fileType: String = ""
+)
+
+/**
+ * Immutable UI summary of the current on-device "For you" feed session.
+ */
+data class RecommendationFeedStatus(
+    val isActive: Boolean = false,
+    val isColdStart: Boolean = true,
+    val signalCount: Int = 0,
+    val coldStartThreshold: Int = LocalTagProfile.DEFAULT_COLD_START_THRESHOLD,
+    val topTags: List<String> = emptyList(),
+    val usingFallbackBrowse: Boolean = false,
+    val explorationRatio: Double = ExplorationLevel.BALANCED.ratio
+)
+
+/** Single weighted entry rendered in the transparent user-profile screen. */
+data class WeightedTerm(
+    val key: String,
+    val score: Double,
+    val normalized: Float,
+    val secondaryNormalized: Float = 0f,
+    val isShortTermHot: Boolean = false
+)
+
+/** Aggregated count and multiplier for one signal source. */
+data class SignalSourceCount(
+    val source: RecommendationSignalSource,
+    val count: Int,
+    val weightMultiplier: Double
+)
+
+/**
+ * Full transparent snapshot consumed by the Material You 3 "User Profile" dashboard
+ * and its drill-down detail sub-pages.
+ */
+data class RecommendationProfileInsight(
+    val isColdStart: Boolean = true,
+    val maturityPercent: Int = 0,
+    val signalCount: Int = 0,
+    val positiveSignalCount: Int = 0,
+    val storedSeedCount: Int = 0,
+    val maxStoreCapacity: Int = 300,
+    val coldStartThreshold: Int = LocalTagProfile.DEFAULT_COLD_START_THRESHOLD,
+    val diversityScore: Float = 0f,
+    val avgDwellMs: Long = 0L,
+    val deepDwellCount: Int = 0,
+    val bounceCount: Int = 0,
+    val viewedCount: Int = 0,
+    val bounceRate: Float = 0f,
+    val recentPositiveCount: Int = 0,
+    val recentDeepCount: Int = 0,
+    val shortTermSharePercent: Int = 0,
+    val recentNewTagCount: Int = 0,
+    val totalUniqueTagCount: Int = 0,
+    val trackedImpressionCount: Int = 0,
+    val fatiguedPostCount: Int = 0,
+    val activityBuckets: List<Float> = List(16) { 0f },
+    val activityCounts: List<Int> = List(16) { 0 },
+    val shortTermSparkline: List<Float> = List(12) { 0f },
+    val bounceSparkline: List<Float> = List(12) { 0f },
+    val dwellHistogram: List<Int> = List(5) { 0 },
+    val sourceCounts: List<SignalSourceCount> = emptyList(),
+    val topTags: List<WeightedTerm> = emptyList(),
+    val shortTermTags: List<WeightedTerm> = emptyList(),
+    val longTermTags: List<WeightedTerm> = emptyList(),
+    val topArtists: List<WeightedTerm> = emptyList(),
+    val topSpecies: List<WeightedTerm> = emptyList(),
+    val topThemes: List<WeightedTerm> = emptyList(),
+    val contentTypes: List<WeightedTerm> = emptyList(),
+    val negativeTags: List<WeightedTerm> = emptyList(),
+    val suppressedTags: List<String> = emptyList(),
+    val negativeArtists: List<WeightedTerm> = emptyList(),
+    val suppressedArtists: List<String> = emptyList(),
+    val mutedWordCount: Int = 0,
+    val blockedArtistCount: Int = 0,
+    val recallPlan: RecallQueryPlan = RecallQueryPlan(query = ""),
+    val explorationLevel: ExplorationLevel = ExplorationLevel.BALANCED,
+    val hasAnyStoredData: Boolean = false
+)
