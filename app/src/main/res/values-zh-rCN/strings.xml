@@ -953,4 +953,146 @@
     <string name="liquid_glass_tier_blur">Android 12 · RenderEffect 模糊模式</string>
     <string name="liquid_glass_tier_compat">轻量玻璃兼容模式</string>
 
+    <!-- 个性化推荐 -->
+    <!-- ctx: 浏览页分段开关左项，纯本地推荐流 -->
+    <string name="browse_mode_for_you">猜你喜欢</string>
+    <!-- ctx: 浏览页分段开关右项，标准 /browse/ 列表 -->
+    <string name="browse_mode_all">全部浏览</string>
+    <!-- ctx: 本地偏好信号不足冷启动阈值时显示；%1$d 为已采集信号数，%2$d 为阈值 -->
+    <string name="browse_rec_cold_start">正在学习偏好（%1$d/%2$d）· 暂按全部浏览展示</string>
+    <!-- ctx: 推荐生效时展示的前置核心兴趣标签摘要；%1$s 为以间隔号拼接的标签 -->
+    <string name="browse_rec_active_tags">本地推荐 · %1$s</string>
+    <!-- ctx: 仅按画师或画像快照尚未返回标签摘要时的提示 -->
+    <string name="browse_rec_active_local">已按本地偏好推荐 · 仅在设备端计算</string>
+    <!-- ctx: 标签召回结果为空、自动回退到标准浏览列表时的提示 -->
+    <string name="browse_rec_fallback_browse">暂无匹配标签 · 暂按全部浏览展示</string>
+    <!-- ctx: 推荐状态栏右侧刷新按钮的无障碍描述 -->
+    <string name="cd_refresh_recommendations">换一批推荐</string>
+    <!-- ctx: 设置页总开关标题 -->
+    <string name="settings_personalized_recommendations">个性化推荐「猜你喜欢」</string>
+    <!-- ctx: 设置页总开关副标题，强调仅在设备端计算 -->
+    <string name="settings_personalized_recommendations_desc">在「浏览」页启用纯本地推荐，仅根据关注、收藏、下载与浏览历史在设备端排序</string>
+    <!-- ctx: 设置页入口标题，打开透明的用户画像与推荐引擎数据页 -->
+    <string name="settings_user_profile_taste">用户画像</string>
+    <!-- ctx: 设置页「用户画像」入口副标题 -->
+    <string name="settings_user_profile_taste_desc">查看本地兴趣画像、推荐信号构成、秒退过滤与实时召回条件</string>
+
+    <!-- 用户画像（推荐算法透明化） -->
+    <string name="user_profile_title">用户画像</string>
+    <string name="user_profile_refresh">刷新画像</string>
+    <string name="user_profile_sub_engine">引擎与召回</string>
+    <string name="user_profile_sub_signals">信号与维度</string>
+    <string name="user_profile_sub_behavior">停留与秒退</string>
+    <string name="user_profile_sub_tags">兴趣标签</string>
+    <string name="user_profile_sub_artists">偏好画师</string>
+    <string name="user_profile_sub_negative">负反馈与避雷</string>
+    <!-- ctx: 画像顶部状态胶囊 -->
+    <string name="user_profile_status_ready">已就绪</string>
+    <string name="user_profile_status_learning">学习中</string>
+    <string name="user_profile_status_paused">已暂停</string>
+    <!-- ctx: 探索强度三档 -->
+    <string name="user_profile_explore_focused">精准</string>
+    <string name="user_profile_explore_balanced">均衡</string>
+    <string name="user_profile_explore_discover">发现</string>
+    <string name="user_profile_explore_title">探索强度</string>
+    <!-- ctx: %1$d 为探索注入百分比 -->
+    <string name="user_profile_explore_desc">按约 %1$d%% 的比例混入新鲜或相邻领域作品，避免陷入信息茧房</string>
+    <string name="user_profile_paused_notice">「个性化推荐」当前在设置中处于关闭状态，开启后才会按此画像排序「浏览」页。</string>
+    <string name="user_profile_card_overview">画像概览</string>
+    <string name="user_profile_card_mode">推荐模式</string>
+    <string name="user_profile_card_diversity">口味多样性</string>
+    <string name="user_profile_card_behavior">互动行为</string>
+    <string name="user_profile_card_short_term">短期热度</string>
+    <string name="user_profile_card_bounce_rate">秒退率</string>
+    <string name="user_profile_card_preferences">兴趣偏好</string>
+    <string name="user_profile_cd_line_chart">切换为折线趋势图</string>
+    <string name="user_profile_cd_bar_chart">切换为柱状活跃图</string>
+    <string name="user_profile_measuring">正在学习</string>
+    <!-- ctx: %1$s 为探索模式短名（精准/均衡/发现） -->
+    <string name="user_profile_mode_headline">%1$s探索</string>
+    <string name="user_profile_entropy_hint">熵值估算</string>
+    <string name="user_profile_recent_7d">近 7 日正向</string>
+    <!-- ctx: %1$d 为深度停留次数 -->
+    <string name="user_profile_deep_count_inline">%1$d 次深度</string>
+    <string name="user_profile_avg_dwell">平均停留</string>
+    <string name="user_profile_positive_signals">正向有效</string>
+    <string name="user_profile_bounces">秒退拦截</string>
+    <string name="user_profile_new_tags_short">新词 %1$d</string>
+    <string name="user_profile_total_tags_short">标签 %1$d</string>
+    <string name="user_profile_bounce_count_short">秒退 %1$d 次</string>
+    <string name="user_profile_fatigue_count_short">疲劳 %1$d 件</string>
+    <string name="user_profile_tab_tags">标签</string>
+    <string name="user_profile_tab_artists">画师</string>
+    <string name="user_profile_unit_tags">个标签</string>
+    <string name="user_profile_unit_artists">位画师</string>
+    <string name="user_profile_empty_hint">多浏览、收藏或下载几件作品，即可在本地生成你的专属画像。</string>
+    <string name="user_profile_local_only">所有数据仅在本机存储与计算，绝不上传</string>
+    <string name="user_profile_clear_action">清空画像</string>
+    <string name="user_profile_clear_title">清空推荐画像？</string>
+    <string name="user_profile_clear_message">将清除本地行为信号、停留与秒退记录、曝光疲劳及手动降权项。你的收藏、下载文件与屏蔽词不会被删除。</string>
+    <string name="user_profile_clear_confirm">清空</string>
+    <string name="user_profile_recall_title">当前实时召回条件</string>
+    <string name="user_profile_recall_fallback_browse">冷启动阶段 — 暂使用标准 /browse/</string>
+    <string name="user_profile_recall_range">时间窗：%1$s</string>
+    <string name="user_profile_channel_secondary">副通道：%1$s</string>
+    <string name="user_profile_channel_short_term">近期热趣</string>
+    <string name="user_profile_channel_artist">偏好画师</string>
+    <string name="user_profile_channel_explore">全站探索池</string>
+    <string name="user_profile_pipeline_title">推荐流水线说明</string>
+    <string name="user_profile_stage_1_title">双时间窗衰减</string>
+    <string name="user_profile_stage_1_desc">融合 5 天短期兴趣（38%）与 60 天长期偏好（62%），并叠加停留时长与回访加成。</string>
+    <string name="user_profile_stage_2_title">多路召回与轮换</string>
+    <string name="user_profile_stage_2_desc">保留核心锚点标签并随刷新轮换次级标签，同时按需补充近期热趣、画师或全站探索池。</string>
+    <string name="user_profile_stage_3_title">正负向量精排</string>
+    <string name="user_profile_stage_3_desc">综合标签相似度、共现关系、画师亲和与新鲜度，扣除秒退、曝光疲劳与手动降权惩罚。</string>
+    <string name="user_profile_stage_4_title">滑动窗口打散</string>
+    <string name="user_profile_stage_4_desc">在重排阶段惩罚连续相同画师与高重叠标签，避免相邻卡片扎堆雷同。</string>
+    <string name="user_profile_stage_5_title">探索内容注入</string>
+    <string name="user_profile_stage_5_desc">前 3 个席位严格保留高匹配作品，随后按你选择的探索强度交错插入新鲜作品。</string>
+    <string name="user_profile_total_records">条信号</string>
+    <string name="user_profile_store_capacity">本地容量 %1$d / %2$d</string>
+    <string name="user_profile_sources_title">信号来源与权重系数</string>
+    <string name="user_profile_src_downloaded">下载</string>
+    <string name="user_profile_src_favorited">收藏</string>
+    <string name="user_profile_src_watched">关注画师</string>
+    <string name="user_profile_src_deep_dwell">深度停留</string>
+    <string name="user_profile_src_search">搜索</string>
+    <string name="user_profile_src_history">普通浏览</string>
+    <string name="user_profile_src_bounce">秒退</string>
+    <string name="user_profile_facet_types">内容类型</string>
+    <string name="user_profile_facet_species">偏好物种</string>
+    <string name="user_profile_facet_themes">偏好主题</string>
+    <string name="user_profile_type_art">插画</string>
+    <string name="user_profile_type_music">音乐</string>
+    <string name="user_profile_type_story">文学</string>
+    <string name="user_profile_type_photo">摄影</string>
+    <string name="user_profile_type_video">视频</string>
+    <string name="user_profile_bounce_of_views">%1$d / %2$d 次浏览</string>
+    <string name="user_profile_deep_total">深度停留：%1$d 次</string>
+    <string name="user_profile_impressions_total">曝光追踪：%1$d 件</string>
+    <string name="user_profile_dwell_hist_title">停留时长分布</string>
+    <string name="user_profile_dwell_curve_title">停留权重响应曲线</string>
+    <string name="user_profile_curve_bounce">秒退 &lt;2.8秒</string>
+    <string name="user_profile_curve_deep">深度 15秒</string>
+    <string name="user_profile_behavior_note">计时仅在作品详情加载完成后开始，应用切至后台时自动暂停，且忽略 0.4 秒以内的横滑路过。只要产生收藏、下载、放大查看、阅读文档或播放音频，就不会被判定为秒退。曝光 2 次及以上仍未点击的作品会自动降温。</string>
+    <string name="user_profile_horizon_blended">综合</string>
+    <string name="user_profile_horizon_short">近期（5天）</string>
+    <string name="user_profile_horizon_long">长期偏好</string>
+    <string name="user_profile_tags_tip">点击标签可直接搜索，点击 × 可降低该标签在推荐中的权重。</string>
+    <string name="user_profile_artists_tip">点击画师可进入主页，点击 × 可降低该画师在推荐中的权重。</string>
+    <!-- ctx: 短期热度明显高于长期的标签徽章 -->
+    <string name="user_profile_badge_hot">热</string>
+    <string name="user_profile_suppress_item">降低权重</string>
+    <string name="user_profile_neg_summary_title">当前生效的降权</string>
+    <string name="user_profile_neg_summary_desc">已记录 %1$d 次秒退、%2$d 件疲劳降温作品、%3$d 项手动降权</string>
+    <string name="user_profile_neg_auto_title">从秒退与跳过中学习</string>
+    <string name="user_profile_neg_empty">暂未记录任何负反馈信号。</string>
+    <string name="user_profile_neg_manual_title">手动降低权重</string>
+    <string name="user_profile_restore">恢复</string>
+    <string name="user_profile_hard_filter_title">内容筛选硬屏蔽</string>
+    <string name="user_profile_hard_filter_desc">已设 %1$d 个屏蔽词、%2$d 位拉黑画师（始终最高优先级排除）</string>
+    <string name="user_profile_open_filters">去管理</string>
+    <string name="user_profile_dwell_sec">%1$s 秒</string>
+    <string name="user_profile_dwell_min_sec">%1$d 分 %2$d 秒</string>
+
 </resources>
