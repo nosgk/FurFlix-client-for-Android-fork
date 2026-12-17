@@ -56,7 +56,16 @@ object GalleryThumbnailPreheater {
         val failedCount: Int = 0
     )
 
+    private const val MAX_WARMED_KEYS = 4096
+
     private val warmedUrlKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private fun rememberWarmedKey(keys: MutableSet<String>, dedupeKey: String) {
+        if (keys.size >= MAX_WARMED_KEYS) {
+            keys.clear()
+        }
+        keys.add(dedupeKey)
+    }
 
     /** 计算与 SubmissionCard 完全一致的缩略图请求 URL 与尺寸。 */
     fun resolveThumbnailRequestSpec(
@@ -218,7 +227,7 @@ object GalleryThumbnailPreheater {
                             false
                         }
                         if (succeeded) {
-                            warmedKeys.add(resolved.dedupeKey)
+                            rememberWarmedKey(warmedKeys, resolved.dedupeKey)
                             warmedIds.add(submission.id)
                             onSubmissionWarmed(submission.id)
                         } else {
@@ -237,7 +246,7 @@ object GalleryThumbnailPreheater {
     fun recordWarmed(url: String, fidelity: Boolean) {
         val clean = url.substringBefore('#').trim()
         if (clean.isNotEmpty()) {
-            warmedUrlKeys.add("$clean|f=$fidelity")
+            rememberWarmedKey(warmedUrlKeys, "$clean|f=$fidelity")
         }
     }
 
@@ -256,7 +265,7 @@ object GalleryThumbnailPreheater {
         val inMemory = !spec.thumbnailFidelity &&
             loader.memoryCache?.get(coil3.memory.MemoryCache.Key(clean)) != null
         if (inMemory) {
-            warmedUrlKeys.add(dedupeKey)
+            rememberWarmedKey(warmedUrlKeys, dedupeKey)
             return true
         }
         val onDisk = runCatching {
@@ -269,7 +278,7 @@ object GalleryThumbnailPreheater {
             } == true
         }.getOrDefault(false)
         if (onDisk) {
-            warmedUrlKeys.add(dedupeKey)
+            rememberWarmedKey(warmedUrlKeys, dedupeKey)
             return true
         }
         return false

@@ -62,4 +62,19 @@ class SearchQueryStatsParserTest {
         assertEquals(9_999L, stats!!.totalResults)
         assertEquals(1_204_577L, stats.perTerm["fox"])
     }
+
+    @Test
+    fun `thousands separators in range bounds are handled`() {
+        val html = """
+            <html><body><div id="query-stats">
+              (1,009 - 1,056 of 12,346), 0.12 sec.
+            </div></body></html>
+        """.trimIndent()
+        val stats = SearchQueryStatsParser.parse(org.jsoup.Jsoup.parse(html).selectFirst("#query-stats"))
+        assertNotNull(stats)
+        assertEquals(1_009L, stats!!.shownFrom)
+        assertEquals(1_056L, stats.shownTo)
+        assertEquals(12_346L, stats.totalResults)
+        assertEquals("0.12", stats.elapsedSeconds)
+    }
 }

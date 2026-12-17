@@ -11,14 +11,26 @@ import com.furflix.app.data.model.GalleryPagePayload
 import com.furflix.app.data.model.Journal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 /**
  * FA 的“仅注册用户可见”门页：所有者把用户页/画廊/Scraps 设为登录可见，
@@ -71,31 +83,98 @@ object FurAffinityScraper {
 
     const val FA_BASE = "https://www.furaffinity.net"
 
+    @Volatile
     var latestNextUrl: String? = null
+    @Volatile
     var watchlistNextUrl: String? = null
+    @Volatile
     var browseNextUrl: String? = null
+    @Volatile
     var searchNextUrl: String? = null
-    
-    private val galleryNextUrls = mutableMapOf<String, String>()
-    private val scrapsNextUrls = mutableMapOf<String, String>()
-    private val favoritesNextUrls = mutableMapOf<String, String>()
 
-    /** 用户画廊文件夹缓存（/gallery/{user}/ 侧栏区块；键 = username） */
-    private val userFoldersCache = mutableMapOf<String, List<GalleryFolder>>()
-    private val journalsNextUrls = mutableMapOf<String, String>()
+    private const val MAX_USER_FOLDERS_CACHE = 200
+    private val galleryNextUrls = ConcurrentHashMap<String, String>()
+    private val scrapsNextUrls = ConcurrentHashMap<String, String>()
+    private val favoritesNextUrls = ConcurrentHashMap<String, String>()
 
-    private val httpClient = OkHttpClient.Builder()
-        // 超时统一收紧（2026-11-30）：单次连接 8s / 读取 10s；callTimeout 把
-        // "单次抓取（含 RetryInterceptor 的退避重试）"整体封顶在 25s 以内，
-        // 弱网下快速失败交给上层错误卡/重试，而不是长时间占着页面加载态。
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        // 页面抓取失败自动重试 3 次（指数退避）
-        .addInterceptor(com.furflix.app.data.remote.RetryInterceptor())
-        .build()
+    /** 用户画廊文件夹缓存（/gallery/{user}/ 侧栏区块；键 = 小写 username） */
+    private val userFoldersCache = ConcurrentHashMap<String, List<GalleryFolder>>()
+    private val journalsNextUrls = ConcurrentHashMap<String, String>()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            // 超时统一收紧（2026-11-30）：单次连接 8s / 读取 10s；callTimeout 把
+            // "单次抓取（含 RetryInterceptor 的退避重试）"整体封顶在 25s 以内，
+            // 弱网下快速失败交给上层错误卡/重试，而不是长时间占着页面加载态。
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            // 对齐并发槽位：避免视口统计预热（2 路）+ 相邻预取挤占默认 5 路 per-host 队列
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 8
+            })
+            .followRedirects(true)
+            .followSslRedirects(true)
+            // 页面抓取失败自动重试 3 次（指数退避）
+            .addInterceptor(com.furflix.app.data.remote.RetryInterceptor())
+            .build()
+    }
+
+    /**
+     * 共享连接池与调度器的大文件抓取客户端（用于 10MB+ PDF/GIF 原件），
+     * 避免大体积下载在页面抓取的 25s 总超时内被提前截断。
+     */
+    private val largeBinaryClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** 响应协程取消的异步 OkHttp 执行：切页/超时/滑走时立即 cancel 底层在途请求。 */
+    private suspend fun Call.awaitExecute(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { cancel() } }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response) { _, value, _ -> runCatching { value.close() } }
+                } else {
+                    runCatching { response.close() }
+                }
+            }
+        })
+    }
+
+    /** 有界读取流：超过 [maxBytes] 立即中止并返回 null，防止缺失 Content-Length 的 chunked 响应触发 OOM。 */
+    internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        if (maxBytes <= 0) return ByteArray(0)
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun cacheUserFolders(username: String, folders: List<GalleryFolder>) {
+        if (userFoldersCache.size >= MAX_USER_FOLDERS_CACHE) {
+            userFoldersCache.clear()
+        }
+        userFoldersCache[username.lowercase(Locale.ROOT)] = folders
+    }
 
     fun init(context: Context) {
         FurSession.init(context)
@@ -136,9 +215,19 @@ object FurAffinityScraper {
         FurSession.setCookiesFromWebView(cookiesString)
     }
 
-    /** 登出:清空会话与系统 cookie(实现见 FurSession)。 */
+    /** 登出:清空会话、系统 cookie 及进程内分页/文件夹缓存(实现见 FurSession)。 */
     fun clearSession() {
         FurSession.clearSession()
+        latestNextUrl = null
+        watchlistNextUrl = null
+        browseNextUrl = null
+        searchNextUrl = null
+        galleryNextUrls.clear()
+        scrapsNextUrls.clear()
+        favoritesNextUrls.clear()
+        folderNextUrls.clear()
+        userFoldersCache.clear()
+        journalsNextUrls.clear()
     }
 
     /** 8 位日期路径（//a.furaffinity.net/YYYYMMDD/<user>.gif）实测可能 404，改走规范 slug 直链；9 位以上 Unix 时间戳保留。 */
@@ -192,17 +281,18 @@ object FurAffinityScraper {
                         "Accept",
                         "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
                     )
-                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Referer", "$FA_BASE/")
                     .header("Connection", "keep-alive")
                 FurHeaders.applyDocumentHints(reqBuilder)
 
-                if (cookieHeader.isNotEmpty()) {
+                val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+                if (cookieHeader.isNotEmpty() && FaMediaClient.isFaHost(host)) {
                     reqBuilder.header("Cookie", cookieHeader)
                 }
 
                 val startedAt = System.currentTimeMillis()
-                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
                     val html = response.body.string()
                     val elapsedMs = System.currentTimeMillis() - startedAt
                     val finalUrl = response.request.url.toString()
@@ -316,6 +406,8 @@ object FurAffinityScraper {
                 }
             }
             FurSession.getUsername().ifEmpty { null }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "verifyLogin error: ${e.message}", e)
             null
@@ -324,15 +416,15 @@ object FurAffinityScraper {
 
     suspend fun login(user: String, pass: String): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val loginClient = OkHttpClient.Builder()
-                // 登录同样收紧：单次连接 8s / 读取 12s，整次调用（含重定向）≤25s
+            val loginClient = httpClient.newBuilder()
+                // 登录同样收紧：单次连接 8s / 读取 12s，整次调用（含重定向）≤25s，复用底层连接池
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
                 .callTimeout(25, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .build()
 
-            val getResp = loginClient.newCall(
+            val html = loginClient.newCall(
                 Request.Builder()
                     .url("$FA_BASE/login/")
                     .header("User-Agent", USER_AGENT)
@@ -340,11 +432,10 @@ object FurAffinityScraper {
                         "Accept",
                         "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
                     )
-                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .also { FurHeaders.applyDocumentHints(it) }
                     .build()
-            ).execute()
-            val html = getResp.body.string()
+            ).awaitExecute().use { it.body.string() }
             if (html.isEmpty()) return@withContext Result.failure(Exception("Empty response"))
 
             val doc = Jsoup.parse(html)
@@ -353,7 +444,7 @@ object FurAffinityScraper {
                 return@withContext Result.failure(Exception("Could not find login form."))
             }
 
-            val postResp = loginClient.newCall(
+            val (respHtml, respUrl) = loginClient.newCall(
                 Request.Builder()
                     .url("$FA_BASE/login/")
                     .post(
@@ -367,15 +458,12 @@ object FurAffinityScraper {
                     )
                     .header("User-Agent", USER_AGENT)
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Referer", "$FA_BASE/login/")
                     .header("Connection", "keep-alive")
                     .also { FurHeaders.applyFormHints(it) }
                     .build()
-            ).execute()
-
-            val respHtml = postResp.body.string()
-            val respUrl = postResp.request.url.toString()
+            ).awaitExecute().use { it.body.string() to it.request.url.toString() }
 
             if (respUrl.contains("login") &&
                 (respHtml.contains("Login to access") || respHtml.contains("Invalid username"))
@@ -582,6 +670,10 @@ object FurAffinityScraper {
                 } else {
                     parsed
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareBlockedException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("FurScraper", "getSubmissionDetails error: ${e.message}", e)
                 null
@@ -605,10 +697,13 @@ object FurAffinityScraper {
                         .header("User-Agent", USER_AGENT)
                         .header("Referer", "$FA_BASE/")
                     FurHeaders.applyMediaHints(reqBuilder, sameSite = FaMediaClient.isSameSiteFaHost(urlHost))
-                    val cookies = getCookiesString()
-                    if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+                    if (FaMediaClient.isFaHost(urlHost)) {
+                        val cookies = getCookiesString()
+                        if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+                    }
                     val startedAt = System.currentTimeMillis()
-                    httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    val binaryClient = if (maxBytes > 10_000_000) largeBinaryClient else httpClient
+                    binaryClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
                         val elapsedMs = System.currentTimeMillis() - startedAt
                         val hdrs = LogHttpSummary.formatResponseHeaders(response)
                         val mitigated = response.header("Cf-Mitigated")
@@ -637,9 +732,9 @@ object FurAffinityScraper {
                             AppLog.warning("HttpScraper", "fetchBinary skipped: contentLength=$declaredLen > $maxBytes ($url)")
                             return@withContext null
                         }
-                        val bytes = body.bytes()
-                        if (bytes.size > maxBytes) {
-                            AppLog.warning("HttpScraper", "fetchBinary dropped: bytes=${bytes.size} > $maxBytes ($url)")
+                        val bytes = body.byteStream().use { readBoundedBytes(it, maxBytes) }
+                        if (bytes == null) {
+                            AppLog.warning("HttpScraper", "fetchBinary dropped: streamed bytes > $maxBytes ($url)")
                             null
                         } else {
                             AppLog.debug(
@@ -677,6 +772,8 @@ object FurAffinityScraper {
             watchlistNextUrl = nextButton?.attr("href")?.let { "$FA_BASE$it" }
 
             parseMessageCenterSubmissions(doc)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getWatchlistPage error: ${e.message}", e)
             emptyList()
@@ -691,7 +788,7 @@ object FurAffinityScraper {
         folderNextUrls.keys.removeAll { it.startsWith("$username:") }
     }
 
-    private val folderNextUrls = mutableMapOf<String, String>()
+    private val folderNextUrls = ConcurrentHashMap<String, String>()
 
     /**
      * 文件夹内容分页：直接支持 `/gallery/{user}/folder/{id}/{slug}/{page}/` 跳页。
@@ -764,7 +861,7 @@ object FurAffinityScraper {
             // Gallery Folders 区块就在画廊页侧栏：page 1 顺手解析并缓存，
             // 用户页的文件夹栏目零额外请求取用
             if (effectivePage == 1) {
-                userFoldersCache[username.lowercase()] = parseGalleryFolders(doc)
+                cacheUserFolders(username, parseGalleryFolders(doc))
             }
 
             val items = parseSearchResults(doc)
@@ -801,8 +898,10 @@ object FurAffinityScraper {
             // 门页不得写入缓存：登录后（或下次会话）应重试真实页面
             if (isGuestGate(doc)) throw GuestBlockedException()
             val folders = parseGalleryFolders(doc)
-            userFoldersCache[username.lowercase()] = folders
+            cacheUserFolders(username, folders)
             folders
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getUserGalleryFolders error: ${e.message}", e)
             emptyList()
@@ -937,7 +1036,7 @@ object FurAffinityScraper {
             id = id,
             name = name,
             href = href,
-            thumbUrl = a.selectFirst("img")?.attr("src") ?: "",
+            thumbUrl = absoluteFaUrl(a.selectFirst("img")?.attr("src")?.trim().orEmpty()),
             count = count,
             group = group
         )
@@ -994,6 +1093,8 @@ object FurAffinityScraper {
                 ))
             }
             journals
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getUserJournals error: ${e.message}", e)
             emptyList()
@@ -1046,6 +1147,8 @@ object FurAffinityScraper {
                 footer = footer,
                 commentList = parseCommentsList(content)
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("FurScraper", "getJournalDetails error: ${e.message}", e)
             null
@@ -1166,10 +1269,10 @@ object FurAffinityScraper {
 
             // Thumbnail — iOS: "figure b u a img"
             val imgEl = figure.selectFirst("b u a img, a img, img")
-            var thumbnailUrl = imgEl?.attr("src") ?: ""
-            if (thumbnailUrl.isEmpty()) thumbnailUrl = imgEl?.attr("data-src") ?: ""
-            if (thumbnailUrl.isNotEmpty() && !thumbnailUrl.startsWith("http")) {
-                thumbnailUrl = "https:$thumbnailUrl"
+            var thumbnailUrl = imgEl?.attr("src")?.trim().orEmpty()
+            if (thumbnailUrl.isEmpty()) thumbnailUrl = imgEl?.attr("data-src")?.trim().orEmpty()
+            if (thumbnailUrl.isNotEmpty() && !thumbnailUrl.startsWith("data:", ignoreCase = true)) {
+                thumbnailUrl = absoluteFaUrl(thumbnailUrl)
             }
 
             // Listing thumbs carry display dimensions in data-width/data-height
@@ -1306,10 +1409,11 @@ object FurAffinityScraper {
             doc.selectFirst("img#submissionImg, img[data-fullview-src], .submission-image img, .submission-body img, .submission-writing img")
         if (mainImg != null) {
             // blocked-content 类是新版式的 JS 前占位标记,不影响属性读取
-            fullImageUrl = mainImg.attr("data-fullview-src").ifEmpty { mainImg.attr("src") }
-                .ifEmpty { mainImg.attr("data-src") }
-            if (fullImageUrl.isNotEmpty() && !fullImageUrl.startsWith("http")) {
-                fullImageUrl = "https:$fullImageUrl"
+            fullImageUrl = mainImg.attr("data-fullview-src").trim()
+                .ifEmpty { mainImg.attr("src").trim() }
+                .ifEmpty { mainImg.attr("data-src").trim() }
+            if (fullImageUrl.isNotEmpty() && !fullImageUrl.startsWith("data:", ignoreCase = true)) {
+                fullImageUrl = absoluteFaUrl(fullImageUrl)
             }
         }
         if (fullImageUrl.isEmpty() || fullImageUrl.startsWith("data:")) {
@@ -1383,9 +1487,12 @@ object FurAffinityScraper {
         doc.select("div.stats-container div.favorites, .favorites, .submission-page-stats div[title=\"Favorites\"], div[title=\"Favorites\"]").firstOrNull()?.text()?.replace(Regex("[^0-9]"), "")?.toIntOrNull()?.let { favorites = it }
         doc.select("div.stats-container div.comments, .comments, .submission-page-stats div[title=\"Comments\"], div[title=\"Comments\"]").firstOrNull()?.text()?.replace(Regex("[^0-9]"), "")?.toIntOrNull()?.let { comments = it }
 
-        val tags = doc.select("a[href*=\"/search/?q=\"], .tag a, .tags a")
+        val tagElements = doc.select("section.tags-row a, .tags-row .tags a, .submission-sidebar .tags a")
+            .ifEmpty { doc.select(".tag a, .tags a, a[href*=\"/search/?q=\"]") }
+        val tags = tagElements
             .map { it.text().trim() }
             .filter { it.isNotEmpty() && it.length < 50 }
+            .distinctBy { it.lowercase(Locale.ROOT) }
 
         // 新版式 Download 是 .submission-options 里文本链接直指 d.furaffinity.net;
         // 音乐页还自带 audio#c-musicPlayer_inner[src]，Flash 页自带 ruffle-object/object#flash_embed[data]
@@ -1400,9 +1507,14 @@ object FurAffinityScraper {
             "ruffle-object#flash_embed, object#flash_embed, object[type=\"application/x-shockwave-flash\"], ruffle-object[type=\"application/x-shockwave-flash\"]"
         )
         val flashDataSrc = flashEmbed?.attr("data")?.trim().orEmpty()
+        val dlHref = dlLink?.let { absoluteFaUrl(it.attr("href").trim()) }.orEmpty()
+        val dlExt = dlHref.substringBefore('?').substringBefore('#')
+            .substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val dlIsAudio = dlExt in com.furflix.app.player.AUDIO_EXTENSIONS
         var fileUrl = when {
-            dlLink != null -> absoluteFaUrl(dlLink.attr("href"))
+            dlIsAudio -> dlHref
             audioPlayerSrc.isNotEmpty() -> absoluteFaUrl(audioPlayerSrc)
+            dlHref.isNotEmpty() -> dlHref
             flashDataSrc.isNotEmpty() -> absoluteFaUrl(flashDataSrc)
             fullImageUrl.isNotEmpty() -> fullImageUrl
             else -> ""
@@ -1420,7 +1532,7 @@ object FurAffinityScraper {
         val fileName = fileUrl.substringBefore('?').substringBefore('#')
             .substringAfterLast('/')
             .takeIf { it.contains('.') }
-            ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+            ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
             ?: ""
 
         var resolution = ""
@@ -1908,9 +2020,12 @@ object FurAffinityScraper {
                 .header("User-Agent", USER_AGENT)
                 .header("Referer", "$FA_BASE/")
             FurHeaders.applyFormHints(reqBuilder)
-            val cookies = getCookiesString()
-            if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
-            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            val watchHost = runCatching { java.net.URI(watchUrl).host.orEmpty() }.getOrDefault("")
+            if (FaMediaClient.isFaHost(watchHost)) {
+                val cookies = getCookiesString()
+                if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+            }
+            httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
                 val body = response.body.string()
                 val finalUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)
@@ -1936,9 +2051,12 @@ object FurAffinityScraper {
                 .header("User-Agent", USER_AGENT)
                 .header("Referer", "$FA_BASE/")
             FurHeaders.applyFormHints(reqBuilder)
-            val cookies = getCookiesString()
-            if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
-            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            val favHost = runCatching { java.net.URI(favUrl).host.orEmpty() }.getOrDefault("")
+            if (FaMediaClient.isFaHost(favHost)) {
+                val cookies = getCookiesString()
+                if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
+            }
+            httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
                 val body = response.body.string()
                 val finalUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)

@@ -40,4 +40,21 @@ class RetryInterceptorBackoffTest {
         )
         assertEquals(1_250L, interceptor.backoffFor(0))
     }
+
+    @Test
+    fun `retryDelayMs honors bounded Retry-After seconds`() {
+        val defaultInterceptor = RetryInterceptor(jitterMs = { 0L })
+        assertEquals(3_000L, defaultInterceptor.retryDelayMs(0, "3"))
+        assertEquals(300L, defaultInterceptor.retryDelayMs(0, "10"))
+        assertEquals(300L, defaultInterceptor.retryDelayMs(0, "0"))
+        assertEquals(300L, defaultInterceptor.retryDelayMs(0, "not-a-number"))
+        assertEquals(300L, defaultInterceptor.retryDelayMs(0, null))
+
+        val slowerInterceptor = RetryInterceptor(
+            backoffScheduleMs = longArrayOf(1_500L),
+            jitterMs = { 0L }
+        )
+        assertEquals(1_500L, slowerInterceptor.retryDelayMs(0, "1"))
+        assertEquals(5_000L, slowerInterceptor.retryDelayMs(0, "5"))
+    }
 }

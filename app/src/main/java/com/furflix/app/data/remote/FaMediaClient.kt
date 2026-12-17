@@ -113,10 +113,15 @@ object FaMediaClient {
     fun newCall(url: String): Call = httpClient.newCall(Request.Builder().url(url).get().build())
 
     internal fun isFaHost(host: String): Boolean {
-        val h = host.lowercase()
-        return h.endsWith("furaffinity.net") || h.endsWith("facdn.net")
+        val h = host.trim().lowercase(java.util.Locale.ROOT)
+        return h == "furaffinity.net" ||
+            h.endsWith(".furaffinity.net") ||
+            h == "facdn.net" ||
+            h.endsWith(".facdn.net")
     }
 
-    internal fun isSameSiteFaHost(host: String): Boolean =
-        host.lowercase().endsWith("furaffinity.net")
+    internal fun isSameSiteFaHost(host: String): Boolean {
+        val h = host.trim().lowercase(java.util.Locale.ROOT)
+        return h == "furaffinity.net" || h.endsWith(".furaffinity.net")
+    }
 }

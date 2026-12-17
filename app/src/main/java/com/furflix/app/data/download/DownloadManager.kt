@@ -141,9 +141,11 @@ object DownloadManager {
             ext in AUDIO_EXTS || ext in VIDEO_EXTS -> FurHeaders.applyMediaHints(requestBuilder, sameSite)
             else -> requestBuilder.header("Accept", "*/*")
         }
-        val cookieHeader = FurAffinityScraper.getCookiesString()
-        if (cookieHeader.isNotEmpty()) {
-            requestBuilder.header("Cookie", cookieHeader)
+        if (FaMediaClient.isFaHost(host)) {
+            val cookieHeader = FurAffinityScraper.getCookiesString()
+            if (cookieHeader.isNotEmpty()) {
+                requestBuilder.header("Cookie", cookieHeader)
+            }
         }
         return requestBuilder.build()
     }

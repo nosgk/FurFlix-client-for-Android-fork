@@ -20,7 +20,7 @@ import org.jsoup.nodes.Element
  */
 object SearchQueryStatsParser {
 
-    private val RANGE_REGEX = Regex("""\((\d+)\s*-\s*(\d+)\s+of\s+([\d,]+)\)""")
+    private val RANGE_REGEX = Regex("""\(([\d,]+)\s*-\s*([\d,]+)\s+of\s+([\d,]+)\)""")
     private val TIME_REGEX = Regex(""",\s*([\d.]+)\s*sec""")
 
     fun parse(statsEl: Element?): SearchQueryStats? {
@@ -43,8 +43,8 @@ object SearchQueryStatsParser {
         if (perTerm.isEmpty() && range == null) return null
         return SearchQueryStats(
             perTerm = perTerm,
-            shownFrom = range?.get(1)?.toLongOrNull(),
-            shownTo = range?.get(2)?.toLongOrNull(),
+            shownFrom = range?.get(1)?.replace(",", "")?.toLongOrNull(),
+            shownTo = range?.get(2)?.replace(",", "")?.toLongOrNull(),
             totalResults = range?.get(3)?.replace(",", "")?.toLongOrNull(),
             elapsedSeconds = time
         )

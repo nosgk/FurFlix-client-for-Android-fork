@@ -194,12 +194,27 @@ object ImageLoaderFactory {
             })
             .addInterceptor { chain ->
                 // 前后台联动闸门（必须最先挂）：退到后台时一切图片网络请求在
-                // 此阻塞等待回前台，杜绝后台预加载的隐性流量；内存/磁盘命中
-                // 不经过网络层，离线秒开与回滚复用完全不受影响。
-                com.furflix.app.data.lifecycle.AppLifecycleTracker.blockUntilForeground()
+                // 此阻塞等待回前台，杜绝后台预加载的隐性流量；已取消调用立即释放线程。
+                // 内存/磁盘命中不经过网络层，离线秒开与回滚复用完全不受影响。
+                val call = chain.call()
+                com.furflix.app.data.lifecycle.AppLifecycleTracker.blockUntilForeground { call.isCanceled() }
+                if (call.isCanceled()) throw java.io.IOException("Canceled")
                 chain.proceed(chain.request())
             }
+            // 重试拦截器置于多档缩略图降级外层：单档超时（如 @600 卡死 5s）立即
+            // 切往 @300/@200 边缘命中，避免在坏档位上先耗尽 20s 重试预算；
+            // 全部档位均瞬断时再按 ThumbnailRetryPolicy（1.5s + 抖动）补试一次。
+            // 5xx/429 与 513 交给内层 CDN 降档与 UI 重试，避免叠加重试风暴。
+            .addInterceptor(
+                RetryInterceptor(
+                    maxRetries = 1,
+                    retry5xxAnd429 = false,
+                    backoffScheduleMs = com.furflix.app.data.local.ThumbnailRetryPolicy.AUTO_RETRY_DELAYS_MS,
+                    jitterMs = { com.furflix.app.data.local.ThumbnailRetryPolicy.jitterMs() }
+                )
+            )
             .addInterceptor { chain ->
+                val call = chain.call()
                 val original = chain.request()
                 val nativeThumbHint = original.header(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
                 val faHost = FaMediaClient.isFaHost(original.url.host)
@@ -222,6 +237,7 @@ object ImageLoaderFactory {
                         "Image CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
                     )
                     response.close()
+                    if (call.isCanceled()) throw java.io.IOException("Canceled")
                     val passed = runBlocking {
                         CloudflareGate.acquireAndAwait(
                             url = original.url.toString(),
@@ -229,10 +245,15 @@ object ImageLoaderFactory {
                             allowInteractive = false
                         )
                     }
+                    if (call.isCanceled()) throw java.io.IOException("Canceled")
                     if (passed) {
                         evictConnectionPool()
                         val retryStart = System.currentTimeMillis()
-                        val retryResp = chain.proceed(buildFaImageRequest(original))
+                        val retryResp = proceedWithThumbFallback(
+                            chain,
+                            buildFaImageRequest(original),
+                            nativeThumbHint
+                        )
                         val retryMs = System.currentTimeMillis() - retryStart
                         AppLog.info(
                             "HttpImage",
@@ -263,18 +284,6 @@ object ImageLoaderFactory {
                 }
                 response
             }
-            // 网络层瞬断/连接重置的重试也走缩略图统一节奏（1.5s / 3.5s + 抖动），
-            // 与卡片 RetryEffect、预热补拉共用 ThumbnailRetryPolicy；缩略图单档
-            // read 5s，3 次尝试约 20s，仍在 callTimeout 25s 预算内。
-            // 5xx/429 与 513 交给上层 CDN 降档与 UI 重试，避免叠加重试风暴
-            .addInterceptor(
-                RetryInterceptor(
-                    maxRetries = 2,
-                    retry5xxAnd429 = false,
-                    backoffScheduleMs = com.furflix.app.data.local.ThumbnailRetryPolicy.AUTO_RETRY_DELAYS_MS,
-                    jitterMs = { com.furflix.app.data.local.ThumbnailRetryPolicy.jitterMs() }
-                )
-            )
             .addInterceptor(ImageLoadProgressInterceptor())
             .build()
         okHttpClient = client

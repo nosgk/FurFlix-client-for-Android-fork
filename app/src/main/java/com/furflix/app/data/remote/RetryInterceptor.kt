@@ -30,6 +30,14 @@ class RetryInterceptor(
         }
     }
 
+    /** 结合服务端 `Retry-After`（1..5s）计算实际退避时长，避免早于服务端要求重撞。 */
+    internal fun retryDelayMs(attempt: Int, retryAfterHeader: String?): Long {
+        val base = backoffFor(attempt)
+        val retryAfterSec = retryAfterHeader?.trim()?.toLongOrNull() ?: return base
+        if (retryAfterSec !in 1L..MAX_RETRY_AFTER_SEC) return base
+        return maxOf(base, retryAfterSec * 1_000L)
+    }
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val call = chain.call()
@@ -57,14 +65,15 @@ class RetryInterceptor(
                     response = candidate
                     return candidate
                 }
-                val retryAfterSec = candidate.header("Retry-After")?.trim()?.toLongOrNull()
+                val retryAfterHeader = candidate.header("Retry-After")
+                val retryAfterSec = retryAfterHeader?.trim()?.toLongOrNull()
                 val shouldRetryStatus = retry5xxAnd429 &&
                     (candidate.code >= 500 || candidate.code == 429) &&
                     candidate.code != 513 &&
-                    (retryAfterSec == null || retryAfterSec <= 5L)
+                    (retryAfterSec == null || retryAfterSec <= MAX_RETRY_AFTER_SEC)
                 if (attempt < attempts - 1 && shouldRetryStatus) {
                     // 可重试状态：丢掉本次响应，退避后再来（513 与长 Retry-After 交由上层或降档处理）
-                    val backoffMs = backoffFor(attempt)
+                    val backoffMs = retryDelayMs(attempt, retryAfterHeader)
                     AppLog.warning(
                         "HttpRetry",
                         "HTTP ${candidate.code} retry ${attempt + 1}/$maxRetries in ${backoffMs}ms: $url"
@@ -123,5 +132,6 @@ class RetryInterceptor(
 
     private companion object {
         const val BACKOFF_MS = 300L
+        const val MAX_RETRY_AFTER_SEC = 5L
     }
 }

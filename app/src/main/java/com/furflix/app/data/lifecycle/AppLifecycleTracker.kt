@@ -76,16 +76,17 @@ object AppLifecycleTracker {
     }
 
     /**
-     * OkHttp 线程用的阻塞等待：后台时在此挂起直至回前台（30s 周期醒检兜底，
-     * 防 notify 丢失永久驻留）。仅网络层调用——缓存命中的请求不会走到这里。
+     * OkHttp 线程用的阻塞等待：后台时在此挂起直至回前台或 [isCanceled] 为真
+     * （短切片醒检避免已取消请求在后台长占调度线程）。仅网络层调用——缓存命中的请求不会走到这里。
      */
-    fun blockUntilForeground() {
-        if (_isForeground.value) return
-        while (!_isForeground.value) {
+    fun blockUntilForeground(isCanceled: (() -> Boolean)? = null) {
+        if (_isForeground.value || isCanceled?.invoke() == true) return
+        val sliceMs = if (isCanceled != null) 250L else 30_000L
+        while (!_isForeground.value && isCanceled?.invoke() != true) {
             synchronized(foregroundLock) {
-                if (!_isForeground.value) {
+                if (!_isForeground.value && isCanceled?.invoke() != true) {
                     try {
-                        foregroundLock.wait(30_000)
+                        foregroundLock.wait(sliceMs)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return
