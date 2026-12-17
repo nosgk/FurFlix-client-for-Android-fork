@@ -63,12 +63,12 @@ import com.furflix.app.translate.ui.TranslatableText
 import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.rememberTranslationEntry
-
-private val CardPlaceholderPainter = ColorPainter(DarkSurfaceVariant)
 import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.theme.*
+
+private val CardPlaceholderPainter = ColorPainter(DarkSurfaceVariant)
 
 /**
  * 卡片标题自动翻译：延迟 500ms 再送翻，快速滑动时卡片离开组合即取消

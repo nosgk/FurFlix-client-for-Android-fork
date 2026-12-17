@@ -165,12 +165,12 @@ import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.translate.ui.rememberViewportVisibility
 import com.furflix.app.translate.ui.trackViewportVisibility
 import kotlinx.coroutines.coroutineScope
-
-private val DetailTilePlaceholder = ColorPainter(DarkSurfaceVariant)
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.furflix.app.translate.ui.translationErrorBase
 import com.furflix.app.translate.ui.translationErrorText
+
+private val DetailTilePlaceholder = ColorPainter(DarkSurfaceVariant)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

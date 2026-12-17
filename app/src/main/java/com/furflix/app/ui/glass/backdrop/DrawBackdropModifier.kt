@@ -55,7 +55,7 @@ fun Modifier.drawBackdrop(
         .then(if (highlight != null) HighlightElement(shapeProvider, highlight) else Modifier)
         .graphicsLayer {
             clip = true
-            shape = shapeProvider.shape
+            this.shape = shapeProvider.shape
             compositingStrategy = CompositingStrategy.Offscreen
         }
         .then(
