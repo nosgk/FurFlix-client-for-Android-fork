@@ -12,14 +12,11 @@
 
 ## 构建与验证
 
-- **禁止本地构建**。所有验证一律走 GitHub Actions 手动 dispatch(工作流已改为
-  仅 `workflow_dispatch` 触发,推送不再自动构建;构建时机由维护者批准后发起:
-  Build workflow = `lintDebug` + `testDebugUnitTest` + APK 构建与自动创建 GitHub
-  Release;提供中文选择菜单支持 `release_type`(预发布默认 / 正式发布)、`build_type`
-  (v8a 正式包默认 / debug 调试包)、`version_bump`(patch 默认 / minor / major)及
-  `dry_run`,语义化版本号由 `.github/workflows/next_version.py` 从 `v1.1.2` 起随构建递增;
-  Quality workflow 为质量门禁,同批运行)。
-- 提交前最低自检:XML 改动用解析器验良构;Kotlin 改动靠 CI 把关。
+- **推送前必须本地检查**：在将更改推送到 GitHub 仓库（`git push`）前，必须在本地完成相关静态检查与必要验证并确认通过，不要把本应在本地完成的质量检查推迟到远程 CI：
+  - Android Lint（含 i18n 翻译审计）与单元测试：`./gradlew :app:lintDebug :app:testDebugUnitTest`（或对应变更范围的检查任务）；
+  - XML 改动用解析器验良构；静态基线可用 `python scripts/lint-baseline.py --root app/src/main` 自检。
+- **禁止在 GitHub Actions 构建脚本中塞入 Lint 检查**：`.github/workflows/build.yml` 仅负责编译构建、单元测试验证、签名校验与打包发布，不得添加 `lintDebug`、`ktlint`、`detekt` 等 Lint 步骤。
+- 远程发布构建仍走 GitHub Actions 手动 `workflow_dispatch` 触发（推送不再自动构建，构建时机由维护者批准后发起：Build workflow = `testDebugUnitTest` + APK 构建与自动创建 GitHub Release；提供中文选择菜单支持 `release_type`（预发布默认 / 正式发布）、`build_type`（v8a 正式包默认 / debug 调试包）、`version_bump`（patch 默认 / minor / major）及 `dry_run`，语义化版本号由 `.github/workflows/next_version.py` 从 `v1.1.2` 起随构建递增；Quality workflow 为质量门禁，可按需运行）。
 
 ## i18n 规范(中文本地化)
 
