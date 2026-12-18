@@ -75,7 +75,7 @@ import com.furflix.app.ui.theme.SubtleGray
 
 enum class SubmissionSortOrder { TIME_DESC, TIME_ASC, TITLE_ASC }
 
-enum class SubmissionTypeGroup { ALL, IMAGE, TEXT, MUSIC, FLASH, DOCUMENT, OTHER }
+enum class SubmissionTypeGroup { ALL, IMAGE, VIDEO, TEXT, MUSIC, FLASH, DOCUMENT, OTHER }
 
 data class SubmissionFilterState(
     val query: String = "",
@@ -93,6 +93,7 @@ fun typeGroupOf(sub: Submission): SubmissionTypeGroup {
     val type = sub.fileType.lowercase()
     val ext = sub.fileExt.lowercase()
     return when {
+        type == "video" || sub.embedUrl.isNotBlank() -> SubmissionTypeGroup.VIDEO
         type == "music" || ext in AUDIO_EXTS -> SubmissionTypeGroup.MUSIC
         type == "flash" || ext == "swf" -> SubmissionTypeGroup.FLASH
         type == "story" || type == "poetry" || type == "text" || ext == "txt" ->
@@ -144,6 +145,7 @@ fun applySubmissionFilter(
 private fun typeLabelRes(group: SubmissionTypeGroup): Int = when (group) {
     SubmissionTypeGroup.ALL -> R.string.list_filter_type_all
     SubmissionTypeGroup.IMAGE -> R.string.list_filter_type_image
+    SubmissionTypeGroup.VIDEO -> R.string.list_filter_type_video
     SubmissionTypeGroup.TEXT -> R.string.list_filter_type_text
     SubmissionTypeGroup.MUSIC -> R.string.list_filter_type_music
     SubmissionTypeGroup.FLASH -> R.string.list_filter_type_flash

@@ -109,11 +109,11 @@ object FurAffinityScraper {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(25, TimeUnit.SECONDS)
-            // 对齐并发槽位：避免视口统计预热（2 路）+ 相邻预取挤占默认 5 路 per-host 队列
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            // 对齐并发槽位：避免视口统计预热（4 路）+ 相邻预取挤占默认 5 路 per-host 队列
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 8
+                maxRequests = 40
+                maxRequestsPerHost = 12
             })
             .followRedirects(true)
             .followSslRedirects(true)
@@ -814,7 +814,8 @@ object FurAffinityScraper {
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
 
-            val items = parseSearchResults(doc)
+            val ownerName = extractGalleryOwnerDisplayName(doc, username)
+            val items = parseSearchResults(doc, defaultAuthor = ownerName, defaultAuthorUsername = username)
             val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
             val key = "$username:${folder.id}"
             if (meta.nextUrl != null) {
@@ -864,7 +865,8 @@ object FurAffinityScraper {
                 cacheUserFolders(username, parseGalleryFolders(doc))
             }
 
-            val items = parseSearchResults(doc)
+            val ownerName = extractGalleryOwnerDisplayName(doc, username)
+            val items = parseSearchResults(doc, defaultAuthor = ownerName, defaultAuthorUsername = username)
             val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/gallery/", effectivePage, items.size)
             if (meta.nextUrl != null) {
                 galleryNextUrls[username] = meta.nextUrl
@@ -929,7 +931,8 @@ object FurAffinityScraper {
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
 
-            val items = parseSearchResults(doc)
+            val ownerName = extractGalleryOwnerDisplayName(doc, username)
+            val items = parseSearchResults(doc, defaultAuthor = ownerName, defaultAuthorUsername = username)
             val meta = FaGalleryPaginationParser.parsePathPagination(doc, "/scraps/", effectivePage, items.size)
             if (meta.nextUrl != null) {
                 scrapsNextUrls[username] = meta.nextUrl
@@ -1235,11 +1238,32 @@ object FurAffinityScraper {
         return figures.mapNotNull { parseFigure(it, sidPrefix = "sid-") }
     }
 
+    private val figUserClassRegex = Regex("(?:^|\\s)u-([a-zA-Z0-9._~-]+)(?=\\s|$)")
+
+    private fun extractGalleryOwnerDisplayName(
+        doc: org.jsoup.nodes.Document,
+        fallbackUsername: String
+    ): String {
+        val nameEl = doc.select(
+            "userpage-nav-user-details .c-usernameBlock__displayName, " +
+                ".userpage-flex-container .c-usernameBlock__displayName, " +
+                ".username-in-nav-bar .c-usernameBlock__displayName, " +
+                "userpage-nav-header .c-usernameBlock__displayName"
+        ).firstOrNull { el -> el.parents().none { p -> p.id() == "header" } }
+        val name = nameEl?.text()?.trim()
+            ?.removePrefix("~")?.removePrefix("!")?.removePrefix("@")?.trim()
+        return if (!name.isNullOrEmpty()) name else fallbackUsername
+    }
+
     /**
      * Parses search results page.
      * iOS: doc.select("section#gallery-search-results figure")
      */
-    private fun parseSearchResults(doc: org.jsoup.nodes.Document): List<Submission> {
+    private fun parseSearchResults(
+        doc: org.jsoup.nodes.Document,
+        defaultAuthor: String = "",
+        defaultAuthorUsername: String = ""
+    ): List<Submission> {
         val figures = doc.select("section#gallery-search-results figure")
         Log.d("FurScraper", "parseSearch: found ${figures.size} figures")
 
@@ -1249,11 +1273,23 @@ object FurAffinityScraper {
             Log.d("FurScraper", "parseSearch fallback: ${fallback.size} figures")
             return fallback.mapNotNull {
                 val prefix = if (it.attr("id").startsWith("sid-")) "sid-" else "id-"
-                parseFigure(it, sidPrefix = prefix)
+                parseFigure(
+                    it,
+                    sidPrefix = prefix,
+                    defaultAuthor = defaultAuthor,
+                    defaultAuthorUsername = defaultAuthorUsername
+                )
             }
         }
 
-        return figures.mapNotNull { parseFigure(it, sidPrefix = "sid-") }
+        return figures.mapNotNull {
+            parseFigure(
+                it,
+                sidPrefix = "sid-",
+                defaultAuthor = defaultAuthor,
+                defaultAuthorUsername = defaultAuthorUsername
+            )
+        }
     }
 
     /**
@@ -1261,7 +1297,12 @@ object FurAffinityScraper {
      * iOS: figure b u a img for thumbnail; figcaption p a for title/author.
      * Figure ID is "sid-XXXXXX".
      */
-    private fun parseFigure(figure: Element, sidPrefix: String): Submission? {
+    private fun parseFigure(
+        figure: Element,
+        sidPrefix: String,
+        defaultAuthor: String = "",
+        defaultAuthorUsername: String = ""
+    ): Submission? {
         return try {
             val rawId = figure.attr("id")
             val id = rawId.removePrefix(sidPrefix)
@@ -1283,32 +1324,43 @@ object FurAffinityScraper {
             val thumbHeight = imgEl?.attr("data-height")?.toFloatOrNull() ?: 0f
             val thumbRatio = if (thumbWidth > 0f && thumbHeight > 0f) thumbWidth / thumbHeight else 0f
 
-            // Title and author — iOS: "figcaption p a" (index 0 = title, 1 = author link)
+            // Title and author — prefer explicit /view/ and /user/ links, falling back to
+            // figure's `u-<username>` class and page-level gallery owner when FA omits author links.
             val captionLinks = figure.select("figcaption p a")
-            val title = captionLinks.getOrNull(0)?.text()?.trim()
-                ?: figure.selectFirst("a[href*=\"/view/\"]")?.attr("title")?.trim()
+            val title = figure.selectFirst("figcaption a[href*=\"/view/\"]")?.text()?.trim()?.ifEmpty { null }
+                ?: captionLinks.getOrNull(0)?.text()?.trim()?.ifEmpty { null }
+                ?: figure.selectFirst("a[href*=\"/view/\"]")?.attr("title")?.trim()?.ifEmpty { null }
                 ?: "Untitled"
-            val author = captionLinks.getOrNull(1)?.text()?.trim()
-                ?: figure.selectFirst("a[href*=\"/user/\"]")?.text()?.trim()
-                ?: ""
-
-            val authorUrl = captionLinks.getOrNull(1)?.attr("href")
-                ?: figure.selectFirst("a[href*=\"/user/\"]")?.attr("href") ?: ""
-            val authorUsername = if (authorUrl.contains("/user/")) {
+            val authorLink = figure.selectFirst("figcaption a[href*=\"/user/\"]")
+                ?: captionLinks.getOrNull(1)?.takeIf { it.attr("href").contains("/user/") }
+                ?: figure.selectFirst("a[href*=\"/user/\"]")
+            val authorUrl = authorLink?.attr("href").orEmpty()
+            val parsedUsername = if (authorUrl.contains("/user/")) {
                 authorUrl.substringAfter("/user/").substringBefore("/")
             } else ""
 
             // Rating from figure class — iOS: Rating(submissionFigureClass: node.attr("class"))
             val figClass = figure.attr("class")
+            val classUsername = if (parsedUsername.isEmpty()) {
+                figUserClassRegex.find(figClass)?.groupValues?.getOrNull(1).orEmpty()
+            } else ""
+            val authorUsername = parsedUsername.ifEmpty { classUsername }.ifEmpty { defaultAuthorUsername }
+            val author = authorLink?.text()?.trim().orEmpty()
+                .ifEmpty { authorLink?.attr("title")?.trim().orEmpty() }
+                .ifEmpty { if (authorUsername.isNotEmpty() && authorUsername.equals(defaultAuthorUsername, true)) defaultAuthor else "" }
+                .ifEmpty { classUsername }
+                .ifEmpty { defaultAuthor }
+
             val rating = when {
                 figClass.contains("r-adult") || figClass.contains("rating-adult") -> "Adult"
                 figClass.contains("r-mature") || figClass.contains("rating-mature") -> "Mature"
                 else -> "General"
             }
 
-            // 类型 class 直填（2026-10-07 实测词表：t-image/t-text/t-audio/t-flash），
+            // 类型 class 直填（实测词表：t-image/t-video/t-text/t-audio/t-flash），
             // 卡片浮层的类型徽标零请求即时点亮，统计预热后再被详情侧 fileExt 精化
             val fileType = when {
+                figClass.contains("t-video") || figClass.contains("t-embed") -> "Video"
                 figClass.contains("t-audio") -> "Music"
                 figClass.contains("t-flash") -> "Flash"
                 figClass.contains("t-story") -> "Story"
@@ -1507,6 +1559,21 @@ object FurAffinityScraper {
             "ruffle-object#flash_embed, object#flash_embed, object[type=\"application/x-shockwave-flash\"], ruffle-object[type=\"application/x-shockwave-flash\"]"
         )
         val flashDataSrc = flashEmbed?.attr("data")?.trim().orEmpty()
+        // 外链嵌入视频（FA Video Embeds: YouTube / Vimeo / Backblaze / Google Drive）
+        val isEmbedPage = doc.selectFirst(".page-content-type-embed, div.submission-video") != null
+        val rawEmbedSrc = doc.selectFirst(
+            "div.submission-video iframe[src], .page-content-type-embed .submission-area iframe[src]"
+        )?.attr("src")?.trim().orEmpty()
+            .ifEmpty {
+                doc.selectFirst("div.submission-video video[src], div.submission-video video source[src]")
+                    ?.attr("src")?.trim().orEmpty()
+            }
+        val embedUrl = VideoEmbedHelper.normalizeUrl(rawEmbedSrc)
+        val openButton = if (isEmbedPage || embedUrl.isNotEmpty()) {
+            doc.select("div#submission-options a.button, .submission-controls-upper a.button, div.submission-content-inner a.button")
+                .firstOrNull { it.text().trim().equals("Open", ignoreCase = true) }
+        } else null
+        val externalUrl = VideoEmbedHelper.normalizeUrl(openButton?.attr("href").orEmpty())
         val dlHref = dlLink?.let { absoluteFaUrl(it.attr("href").trim()) }.orEmpty()
         val dlExt = dlHref.substringBefore('?').substringBefore('#')
             .substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -1552,6 +1619,7 @@ object FurAffinityScraper {
         val statsLabels = doc.select("div.submission-content-stats span.highlight span")
         val statsValues = doc.select("div.submission-content-stats > span:not(.highlight) span")
         var theme = ""
+        var embedPlatform = ""
         if (statsLabels.size == statsValues.size) {
             for (i in statsLabels.indices) {
                 val label = statsLabels[i].text().trim().lowercase()
@@ -1559,6 +1627,7 @@ object FurAffinityScraper {
                 when {
                     label.contains("resolution") -> resolution = value
                     label.contains("file size") -> fileSize = value
+                    label.contains("platform") -> if (embedPlatform.isEmpty()) embedPlatform = value
                     // 现代版式的 Category/Theme/Species 只在这里出现（旧侧栏选择器拿不到）
                     label.contains("theme") -> if (theme.isEmpty()) theme = value
                     label.contains("species") -> if (species.isEmpty()) species = value
@@ -1568,6 +1637,13 @@ object FurAffinityScraper {
                     }
                 }
             }
+        }
+        if (embedPlatform.isEmpty() && (embedUrl.isNotEmpty() || externalUrl.isNotEmpty())) {
+            embedPlatform = VideoEmbedHelper.inferPlatform(embedUrl, externalUrl)
+        }
+        if ((embedUrl.isNotEmpty() || isEmbedPage) && !fileType.equals("Video", ignoreCase = true)) {
+            if (category.isEmpty()) category = fileType
+            fileType = "Video"
         }
 
         val commentList = parseCommentsList(doc)
@@ -1645,6 +1721,9 @@ object FurAffinityScraper {
             resolution = resolution,
             fileSize = fileSize,
             fileType = fileType,
+            embedUrl = embedUrl,
+            embedPlatform = embedPlatform,
+            externalUrl = externalUrl,
             folders = folders,
             galleryHref = miniGalleryHref,
             galleryTotal = miniTotal,

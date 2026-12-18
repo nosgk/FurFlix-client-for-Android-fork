@@ -54,7 +54,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +72,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -81,6 +81,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +89,7 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.furflix.app.ui.components.GlassBarTab
+import com.furflix.app.ui.components.LocalHideBottomBarLabels
 import com.furflix.app.ui.glass.backdrop.Backdrop
 import com.furflix.app.ui.glass.backdrop.Highlight
 import com.furflix.app.ui.glass.backdrop.InnerShadow
@@ -100,6 +102,7 @@ import com.furflix.app.ui.glass.backdrop.rememberCombinedBackdrop
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.glass.backdrop.vibrancy
 import com.furflix.app.ui.screens.GlassActionItem
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -358,8 +361,8 @@ fun LiquidGlassBottomBar(
         if (hasSelection && isPillActive) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
+                    .padding(vertical = 4.dp)
+                    .fillMaxSize()
                     .alpha(0f)
                     .layerBackdrop(tabsBackdrop)
                     .graphicsLayer { translationX = panelOffset }
@@ -383,14 +386,14 @@ fun LiquidGlassBottomBar(
             val pillBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
             Box(
                 modifier = Modifier
-                    .padding(horizontal = 4.dp)
+                    .padding(4.dp)
                     .graphicsLayer {
                         val offset = dampedDrag.value * tabWidthPx
                         translationX = (if (isLtr) offset else -offset) + panelOffset
                     }
                     .then(interactiveHighlight.gestureModifier)
                     .then(dampedDrag.modifier)
-                    .height(56.dp)
+                    .fillMaxHeight()
                     .layout { measurable, constraints ->
                         val w = tabWidthPx.fastRoundToInt().coerceAtLeast(1)
                         val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
@@ -490,6 +493,7 @@ private fun RowScope.LiquidBottomTabsContent(
     iconScale: () -> Float,
     onTabTap: ((Int) -> Unit)?
 ) {
+    val hideLabels = LocalHideBottomBarLabels.current
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(
             fontSize = 11.sp,
@@ -533,19 +537,21 @@ private fun RowScope.LiquidBottomTabsContent(
                     contentDescription = tab.title,
                     tint = tint,
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(if (hideLabels) 24.dp else 22.dp)
                         .graphicsLayer {
                             val s = iconScale()
                             scaleX = s
                             scaleY = s
                         }
                 )
-                Text(
-                    text = tab.title,
-                    color = tint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!hideLabels) {
+                    Text(
+                        text = tab.title,
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -629,48 +635,51 @@ fun LiquidGlassActionBar(
     }
 }
 
+private val LiquidActionBounceSpec = keyframes<Float> {
+    durationMillis = 420
+    0.86f at 60
+    1.12f at 210
+    1f at 420
+}
+
+private class LiquidActionMotionState(
+    val scale: Float,
+    val iconColor: Color,
+    val burstProgress: Float,
+    val sparks: List<Triple<Float, Float, Float>>,
+    val triggerTap: () -> Unit
+)
+
 @Composable
-private fun LiquidActionToolbarButton(
-    item: GlassActionItem,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
+private fun rememberLiquidActionMotion(
+    accentColor: Color,
+    isActive: Boolean,
+    inactiveColor: Color = Color.White.copy(alpha = 0.94f)
+): LiquidActionMotionState {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
-    var tapTick by remember { mutableIntStateOf(0) }
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = if (tapTick > 0) {
-            keyframes {
-                durationMillis = 420
-                0.86f at 60
-                1.12f at 210
-                1f at 420
-            }
-        } else {
-            spring(stiffness = Spring.StiffnessMedium)
-        },
-        label = "liquidActionScale"
-    )
-
-    val restingColor = if (item.isActive) item.color else Color.White.copy(alpha = 0.94f)
+    val scaleAnim = remember { Animatable(1f) }
+    var scaleJob by remember { mutableStateOf<Job?>(null) }
     var isFlashing by remember { mutableStateOf(false) }
+    var flashJob by remember { mutableStateOf<Job?>(null) }
+
+    val restingColor = if (isActive) accentColor else inactiveColor
     val iconColor by animateColorAsState(
-        targetValue = if (isFlashing) item.color else restingColor,
+        targetValue = if (isFlashing) accentColor else restingColor,
         animationSpec = if (isFlashing) snap() else tween(durationMillis = 720),
         label = "liquidActionIconColor"
     )
 
-    var wasActive by remember { mutableStateOf(item.isActive) }
+    var wasActive by remember { mutableStateOf(isActive) }
     var burstTrigger by remember { mutableStateOf(false) }
-    LaunchedEffect(item.isActive) {
-        if (item.isActive && !wasActive) {
+    LaunchedEffect(isActive) {
+        if (isActive && !wasActive) {
             performGlassConfirm(view)
             burstTrigger = true
             delay(1200)
             burstTrigger = false
         }
-        wasActive = item.isActive
+        wasActive = isActive
     }
 
     val burstProgress by animateFloatAsState(
@@ -692,51 +701,92 @@ private fun LiquidActionToolbarButton(
         }
     }
 
+    return LiquidActionMotionState(
+        scale = scaleAnim.value,
+        iconColor = iconColor,
+        burstProgress = burstProgress,
+        sparks = sparks,
+        triggerTap = {
+            performGlassClick(view)
+            scaleJob?.cancel()
+            scaleJob = scope.launch {
+                scaleAnim.snapTo(1f)
+                scaleAnim.animateTo(1f, LiquidActionBounceSpec)
+            }
+            flashJob?.cancel()
+            flashJob = scope.launch {
+                isFlashing = true
+                delay(180)
+                isFlashing = false
+            }
+        }
+    )
+}
+
+@Composable
+private fun LiquidActionBurstCanvas(
+    color: Color,
+    burstProgress: Float,
+    sparks: List<Triple<Float, Float, Float>>,
+    maxRadius: Dp,
+    modifier: Modifier = Modifier
+) {
+    if (burstProgress <= 0f || burstProgress >= 1f) return
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val ringAlpha = 1f - burstProgress
+        val p = 1f - (1f - burstProgress) * (1f - burstProgress)
+        drawCircle(
+            color = color.copy(alpha = ringAlpha * 0.6f),
+            radius = p * maxRadius.toPx(),
+            center = center,
+            style = Stroke(width = 3.dp.toPx() * (1f - burstProgress))
+        )
+        sparks.forEach { (angle, speed, sparkLen) ->
+            val dist = speed * p.dp.toPx()
+            val currentLen = sparkLen.dp.toPx() * (1f - burstProgress)
+            drawLine(
+                color = color.copy(alpha = ringAlpha),
+                start = Offset(center.x + cos(angle) * dist, center.y + sin(angle) * dist),
+                end = Offset(
+                    center.x + cos(angle) * (dist + currentLen),
+                    center.y + sin(angle) * (dist + currentLen)
+                ),
+                strokeWidth = 2.dp.toPx() * (1f - burstProgress),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiquidActionToolbarButton(
+    item: GlassActionItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hideLabels = LocalHideBottomBarLabels.current
+    val motion = rememberLiquidActionMotion(accentColor = item.color, isActive = item.isActive)
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentTriggerTap by rememberUpdatedState(motion.triggerTap)
     Column(
         modifier = modifier.pointerInput(Unit) {
             detectTapGestures {
-                performGlassClick(view)
-                tapTick++
+                currentTriggerTap()
                 currentOnClick()
-                scope.launch {
-                    isFlashing = true
-                    delay(180)
-                    isFlashing = false
-                }
             }
         },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(contentAlignment = Alignment.Center) {
-            if (burstProgress > 0f && burstProgress < 1f) {
-                Canvas(modifier = Modifier.size(64.dp)) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val ringAlpha = 1f - burstProgress
-                    val p = 1f - (1f - burstProgress) * (1f - burstProgress)
-                    drawCircle(
-                        color = item.color.copy(alpha = ringAlpha * 0.6f),
-                        radius = p * 30.dp.toPx(),
-                        center = center,
-                        style = Stroke(width = 3.dp.toPx() * (1f - burstProgress))
-                    )
-                    sparks.forEach { (angle, speed, sparkLen) ->
-                        val dist = speed * p.dp.toPx()
-                        val currentLen = sparkLen.dp.toPx() * (1f - burstProgress)
-                        drawLine(
-                            color = item.color.copy(alpha = ringAlpha),
-                            start = Offset(center.x + cos(angle) * dist, center.y + sin(angle) * dist),
-                            end = Offset(
-                                center.x + cos(angle) * (dist + currentLen),
-                                center.y + sin(angle) * (dist + currentLen)
-                            ),
-                            strokeWidth = 2.dp.toPx() * (1f - burstProgress),
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-            }
+            LiquidActionBurstCanvas(
+                color = item.color,
+                burstProgress = motion.burstProgress,
+                sparks = motion.sparks,
+                maxRadius = 30.dp,
+                modifier = Modifier.matchParentSize()
+            )
             AnimatedContent(
                 targetState = item.icon,
                 transitionSpec = {
@@ -747,14 +797,166 @@ private fun LiquidActionToolbarButton(
                 Icon(
                     imageVector = targetIcon,
                     contentDescription = item.title,
-                    tint = iconColor,
-                    modifier = Modifier.scale(scale)
+                    tint = motion.iconColor,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .scale(motion.scale)
                 )
             }
         }
+        if (!hideLabels) {
+            Text(
+                text = item.title,
+                color = Color.White.copy(alpha = 0.80f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** Single entry in [LiquidGlassStatsBar] (views, favorites, comments). */
+data class LiquidGlassStatItem(
+    val icon: ImageVector,
+    val value: String,
+    val contentDescription: String,
+    val color: Color,
+    val isActive: Boolean = false,
+    val onClick: (() -> Unit)? = null
+)
+
+/**
+ * Liquid Glass stats capsule matching [LiquidGlassActionBar] physics and motion:
+ * press-scaled refracting capsule with [InteractiveHighlight], hairline dividers,
+ * tap bounce keyframes, accent flash, icon swap animation, and active-state spark burst.
+ */
+@Composable
+fun LiquidGlassStatsBar(
+    items: List<LiquidGlassStatItem>,
+    backdrop: Backdrop = LocalGlassBackdrop.current,
+    modifier: Modifier = Modifier
+) {
+    val style = LocalLiquidGlassStyle.current
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(
+            animationScope = animationScope,
+            enabled = { style.interactiveDeform }
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .liquidGlass(
+                backdrop = backdrop,
+                shape = { CircleShape },
+                blurRadius = 10.dp,
+                refractionHeight = 16.dp,
+                refractionAmount = 26.dp,
+                depthEffect = false,
+                shadow = true,
+                layerBlock = {
+                    val progress = interactiveHighlight.pressProgress
+                    val s = lerp(1f, 1.025f, progress)
+                    scaleX = s
+                    scaleY = s
+                }
+            )
+            .then(interactiveHighlight.modifier)
+            .then(interactiveHighlight.gestureModifier)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEachIndexed { index, item ->
+                LiquidGlassStatButton(
+                    item = item,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+                if (index != items.lastIndex) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.75.dp)
+                            .fillMaxHeight(0.38f)
+                            .background(Color.White.copy(alpha = 0.14f))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassStatButton(
+    item: LiquidGlassStatItem,
+    modifier: Modifier = Modifier
+) {
+    val interactive = item.onClick != null
+    val motion = rememberLiquidActionMotion(
+        accentColor = item.color,
+        isActive = item.isActive,
+        inactiveColor = Color.White.copy(alpha = if (interactive) 0.94f else 0.78f)
+    )
+    val currentOnClick by rememberUpdatedState(item.onClick)
+    val currentTriggerTap by rememberUpdatedState(motion.triggerTap)
+    Row(
+        modifier = modifier
+            .then(
+                if (interactive) {
+                    Modifier.pointerInput(Unit) {
+                        detectTapGestures {
+                            val click = currentOnClick ?: return@detectTapGestures
+                            currentTriggerTap()
+                            click()
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            LiquidActionBurstCanvas(
+                color = item.color,
+                burstProgress = motion.burstProgress,
+                sparks = motion.sparks,
+                maxRadius = 26.dp,
+                modifier = Modifier.matchParentSize()
+            )
+            AnimatedContent(
+                targetState = item.icon,
+                transitionSpec = {
+                    (scaleIn(tween(420)) + fadeIn(tween(420))) togetherWith (scaleOut(tween(420)) + fadeOut(tween(420)))
+                },
+                label = "liquidStatIconSwap"
+            ) { targetIcon ->
+                Icon(
+                    imageVector = targetIcon,
+                    contentDescription = item.contentDescription,
+                    tint = motion.iconColor,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .scale(motion.scale)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(7.dp))
         Text(
-            text = item.title,
-            color = Color.White.copy(alpha = 0.80f),
+            text = item.value,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = if (interactive) 0.96f else 0.86f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

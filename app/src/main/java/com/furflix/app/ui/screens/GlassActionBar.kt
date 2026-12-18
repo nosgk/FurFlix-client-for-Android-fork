@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 
 import androidx.compose.animation.animateColorAsState
@@ -61,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furflix.app.ui.components.LocalHideBottomBarLabels
 import com.furflix.app.ui.glass.LiquidGlassActionBar
 import com.furflix.app.ui.glass.LocalGlassBackdrop
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
@@ -215,6 +215,7 @@ private fun ActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hideLabels = LocalHideBottomBarLabels.current
     val scope = rememberCoroutineScope()
 
     // Bumped on every tap; drives a quick, contained bounce on the icon
@@ -306,7 +307,7 @@ private fun ActionButton(
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (burstProgress > 0f && burstProgress < 1f) {
-                Canvas(modifier = Modifier.size(64.dp)) {
+                Canvas(modifier = Modifier.matchParentSize()) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val ringAlpha = 1f - burstProgress
                     val p = 1f - (1f - burstProgress) * (1f - burstProgress)
@@ -351,10 +352,14 @@ private fun ActionButton(
                     imageVector = targetIcon,
                     contentDescription = item.title,
                     tint = iconColor,
-                    modifier = Modifier.scale(scale)
+                    modifier = Modifier
+                        .size(24.dp)
+                        .scale(scale)
                 )
             }
         }
-        Text(text = item.title, color = Color.White.copy(alpha = 0.75f))
+        if (!hideLabels) {
+            Text(text = item.title, color = Color.White.copy(alpha = 0.75f))
+        }
     }
 }

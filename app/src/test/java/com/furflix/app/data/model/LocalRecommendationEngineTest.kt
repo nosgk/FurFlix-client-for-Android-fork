@@ -443,4 +443,89 @@ class LocalRecommendationEngineTest {
         assertEquals(1, insight.dwellHistogram[3])
         assertTrue(insight.hasAnyStoredData)
     }
+
+    @Test
+    fun `favorited submission fast exit is never bounced and later engagement clears bounce count`() {
+        val sub = Submission(id = "77", authorUsername = "maker", tags = listOf("kitsune"), title = "Art")
+        val initial = listOf(LocalRecommendationEngine.seedFromSubmission(sub, RecommendationSignalSource.HISTORY, nowMs))
+
+        // Submission already/optimistically favorited with engaged=false must still become FAVORITED.
+        val afterFavFastExit = LocalRecommendationEngine.mergeDwellRecord(
+            existing = initial,
+            submission = sub.copy(isFavorited = true),
+            sessionDwellMs = 900L,
+            engaged = false,
+            nowMs = nowMs + 900L
+        )
+        assertEquals(RecommendationSignalSource.FAVORITED, afterFavFastExit.first().source)
+        assertEquals(0, afterFavFastExit.first().bounceCount)
+        assertTrue(afterFavFastExit.first().engaged)
+
+        // Previously bounced post cleared once user engages or merges a favorite.
+        val bounced = LocalRecommendationEngine.mergeDwellRecord(initial, sub, sessionDwellMs = 1_100L, engaged = false, nowMs = nowMs)
+        assertEquals(RecommendationSignalSource.BOUNCE, bounced.first().source)
+        val recovered = LocalRecommendationEngine.mergeRecord(
+            bounced,
+            LocalRecommendationEngine.seedFromSubmission(sub, RecommendationSignalSource.FAVORITED, nowMs + 5_000L)
+        )
+        assertEquals(RecommendationSignalSource.FAVORITED, recovered.first().source)
+        assertEquals(0, recovered.first().bounceCount)
+        assertTrue(recovered.first().engaged)
+    }
+
+    @Test
+    fun `leaderboard tags are shielded from bounce penalties and forgiven by newer saves`() {
+        val lovedSeeds = (1..8).map { i ->
+            RecommendationSeed(
+                source = RecommendationSignalSource.FAVORITED,
+                tags = listOf("dragon"),
+                artist = "favartist",
+                submissionId = "fav-$i",
+                interactedAtMs = nowMs - 2L * dayMs
+            )
+        }
+        val mixedBounce = RecommendationSeed(
+            source = RecommendationSignalSource.BOUNCE,
+            tags = listOf("dragon", "unwanted_outlier"),
+            artist = "favartist",
+            submissionId = "b-mix",
+            interactedAtMs = nowMs - dayMs
+        )
+        val profile = LocalRecommendationEngine.buildProfile(lovedSeeds + mixedBounce, nowMs = nowMs)
+        val dragonNeg = profile.negativeTagWeights["dragon"] ?: 0.0
+        val outlierNeg = profile.negativeTagWeights["unwanted_outlier"] ?: 0.0
+        assertTrue("Expected outlier ($outlierNeg) >> shielded top tag ($dragonNeg)", outlierNeg > dragonNeg * 5.0)
+        assertTrue("dragon" in profile.protectedBounceTags)
+
+        // Two newer favorites containing the outlier completely forgive the older bounce.
+        val forgivenSeeds = lovedSeeds + mixedBounce + listOf(
+            RecommendationSeed(RecommendationSignalSource.FAVORITED, tags = listOf("unwanted_outlier"), submissionId = "f1", interactedAtMs = nowMs - 1_000L),
+            RecommendationSeed(RecommendationSignalSource.FAVORITED, tags = listOf("unwanted_outlier"), submissionId = "f2", interactedAtMs = nowMs)
+        )
+        val forgivenProfile = LocalRecommendationEngine.buildProfile(forgivenSeeds, nowMs = nowMs)
+        assertFalse(forgivenProfile.negativeTagWeights.containsKey("unwanted_outlier"))
+    }
+
+    @Test
+    fun `focused exploration keeps index 0 and retains tighter recall anchors`() {
+        assertEquals(0, ExplorationLevel.entries.indexOf(ExplorationLevel.FOCUSED))
+        val weights = (1..14).associate { i -> "tag_${i.toString().padStart(2, '0')}" to (100.0 - i) }
+        val profile = LocalTagProfile(
+            tagWeights = weights,
+            artistWeights = emptyMap(),
+            cooccurrence = emptyMap(),
+            signalCount = 20,
+            seenSubmissionIds = emptySet(),
+            isColdStart = false
+        )
+        val focusedSalt1 = LocalRecommendationEngine.buildRecallQuery(
+            profile, maxTags = 8, sessionSalt = 1, explorationLevel = ExplorationLevel.FOCUSED
+        )
+        val exploreSalt1 = LocalRecommendationEngine.buildRecallQuery(
+            profile, maxTags = 8, sessionSalt = 1, explorationLevel = ExplorationLevel.EXPLORE
+        )
+        // Focused anchors top 6 tags even when rotated; explore only anchors top 2.
+        assertTrue(focusedSalt1.query.contains("tag_06"))
+        assertFalse(exploreSalt1.query.contains("tag_03"))
+    }
 }

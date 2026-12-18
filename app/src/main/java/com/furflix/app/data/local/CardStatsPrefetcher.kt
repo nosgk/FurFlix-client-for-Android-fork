@@ -3,6 +3,8 @@ package com.furflix.app.data.local
 import android.content.Context
 import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.model.Submission
+import com.furflix.app.data.remote.CloudflareBlockedException
+import com.furflix.app.data.remote.CloudflareChallengeException
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +17,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -28,20 +32,26 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object CardStatsPrefetcher {
 
-    /** 并发详情抓取槽位上限：收紧到 2 路，绝不与首屏图片/翻页争抢连接池 */
-    private const val CONCURRENCY = 2
+    /** 并发详情抓取槽位上限（缩略图位于 t.furaffinity.net，与 www 主站连接池隔离） */
+    private const val CONCURRENCY = 4
 
     /** 单工作协程两次抓取之间的礼貌间隔 */
-    private const val PACING_MS = 250L
+    private const val PACING_MS = 80L
 
-    /** 单次视口批次上限（超出丢弃，只处理当前可见区） */
-    private const val MAX_VIEWPORT_BATCH = 16
+    /** 单次视口批次上限（超出丢弃，只处理当前可见区及紧邻预读） */
+    private const val MAX_VIEWPORT_BATCH = 24
 
     /** 攒批下限 */
-    private const val FLUSH_MIN_BATCH = 4
+    private const val FLUSH_MIN_BATCH = 2
 
     /** 攒批时限 */
-    private const val FLUSH_INTERVAL_MS = 900L
+    private const val FLUSH_INTERVAL_MS = 250L
+
+    /** 瞬时网络失败冷却期：过期后滑回视口允许重试，避免永久空心 */
+    private const val FAILURE_COOLDOWN_MS = 90_000L
+
+    /** CF 拦截/限流短冷却 */
+    private const val RATE_LIMIT_COOLDOWN_MS = 30_000L
 
     /** 未到访预热条目的新鲜期：期内重投喂不再重抓（internal 供单测对照） */
     internal const val PREFETCH_TTL_MS = 6L * 60 * 60 * 1000
@@ -49,6 +59,7 @@ object CardStatsPrefetcher {
     private const val MAX_ATTEMPTED = 4096
 
     private val attempted = LinkedHashSet<String>()
+    private val failedCooldown = ConcurrentHashMap<String, Long>()
     private val slots = Semaphore(CONCURRENCY)
 
     /**
@@ -72,10 +83,17 @@ object CardStatsPrefetcher {
         ids: List<String>,
         onBatchResolved: suspend (List<Pair<String, Submission>>) -> Unit = { _ -> }
     ) = withContext(Dispatchers.IO) {
+        val nowStart = System.currentTimeMillis()
         val uniqueCandidates = synchronized(attempted) {
             if (attempted.size > MAX_ATTEMPTED) attempted.clear()
+            if (failedCooldown.size > MAX_ATTEMPTED) failedCooldown.clear()
             ids.asSequence()
-                .filter { it.isNotEmpty() && it !in attempted }
+                .filter { id ->
+                    if (id.isEmpty() || id in attempted) return@filter false
+                    val retryAfter = failedCooldown[id]
+                    if (retryAfter != null && retryAfter > nowStart) return@filter false
+                    true
+                }
                 .distinct()
                 .take(MAX_VIEWPORT_BATCH)
                 .toList()
@@ -114,6 +132,10 @@ object CardStatsPrefetcher {
                 lastFlushAt.set(System.currentTimeMillis())
                 try {
                     onBatchResolved(batch)
+                    if (repository.isLoggedIn()) {
+                        KnownFavoritesStore.getInstance(appContext)
+                            .applyObservedStates(batch.map { (id, sub) -> id to sub.isFavorited })
+                    }
                     cache.putAll(
                         batch.associate { (id, sub) -> id to CardStats.of(sub, visited = false) },
                         preserveVisited = true
@@ -131,34 +153,56 @@ object CardStatsPrefetcher {
         }
 
         try {
+            // 按视觉顺序固定 worker 池消费，确保屏幕上方优先点亮
+            val nextIndex = AtomicInteger(0)
+            val workerCount = minOf(CONCURRENCY, pendingIds.size)
             coroutineScope {
-                for (id in pendingIds) {
+                repeat(workerCount) {
                     launch {
-                        slots.withPermit {
-                            if (synchronized(attempted) { id in attempted }) return@withPermit
-                            com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
-                            val sub = try {
-                                repository.getSubmission(id, loadStoryText = false)
-                            } catch (e: CancellationException) {
-                                // 取消时不记录 attempted：卡片滑回视口仍可重新补抓
-                                throw e
-                            } catch (_: Exception) {
-                                // 网络/解析失败本轮记 attempted，避免死循环重撞
-                                synchronized(attempted) { attempted.add(id) }
-                                null
-                            }
-                            if (sub != null) {
-                                synchronized(attempted) { attempted.add(id) }
-                                pending[id] = sub
-                                if (pending.size >= FLUSH_MIN_BATCH ||
-                                    System.currentTimeMillis() - lastFlushAt.get() >= FLUSH_INTERVAL_MS
-                                ) {
-                                    flush()
+                        while (true) {
+                            val idx = nextIndex.getAndIncrement()
+                            if (idx >= pendingIds.size) break
+                            val id = pendingIds[idx]
+                            var backedOff = false
+                            slots.withPermit {
+                                if (synchronized(attempted) { id in attempted }) return@withPermit
+                                com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
+                                val sub = try {
+                                    repository.getSubmission(id, loadStoryText = false)
+                                } catch (e: CancellationException) {
+                                    // 取消时不记录 attempted：卡片滑回视口仍可重新补抓
+                                    throw e
+                                } catch (_: CloudflareChallengeException) {
+                                    failedCooldown[id] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                                    backedOff = true
+                                    null
+                                } catch (_: CloudflareBlockedException) {
+                                    failedCooldown[id] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                                    backedOff = true
+                                    null
+                                } catch (_: IOException) {
+                                    failedCooldown[id] = System.currentTimeMillis() + FAILURE_COOLDOWN_MS
+                                    null
+                                } catch (_: Exception) {
+                                    // 解析失败本轮记 attempted，避免死循环重撞
+                                    synchronized(attempted) { attempted.add(id) }
+                                    null
                                 }
-                            } else {
-                                synchronized(attempted) { attempted.add(id) }
+                                if (sub != null) {
+                                    failedCooldown.remove(id)
+                                    synchronized(attempted) { attempted.add(id) }
+                                    pending[id] = sub
+                                    if (pending.size >= FLUSH_MIN_BATCH ||
+                                        System.currentTimeMillis() - lastFlushAt.get() >= FLUSH_INTERVAL_MS
+                                    ) {
+                                        flush()
+                                    }
+                                } else if (!failedCooldown.containsKey(id)) {
+                                    synchronized(attempted) { attempted.add(id) }
+                                }
+                                delay(if (backedOff) 800L else PACING_MS)
                             }
-                            delay(PACING_MS)
+                            if (backedOff) break
                         }
                     }
                 }

@@ -121,6 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // 已看帖子的统计缓存（列表卡片浮层的数据源），随详情页加载与收藏动作保持新鲜
     private val cardStatsCache by lazy { com.furflix.app.data.local.CardStatsCache.getInstance(getApplication()) }
+    private val knownFavoritesStore by lazy { com.furflix.app.data.local.KnownFavoritesStore.getInstance(getApplication()) }
     private val _cardStats = MutableStateFlow<Map<String, com.furflix.app.data.model.CardStats>>(emptyMap())
     val cardStats: StateFlow<Map<String, com.furflix.app.data.model.CardStats>> = _cardStats.asStateFlow()
 
@@ -186,6 +187,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _browseErrorMessage.value = null
                 _errorMessage.value = null
             },
+            onPageAppended = { payload ->
+                _browseSubmissions.update { existing -> (existing + payload.submissions).distinctBy { it.id } }
+            },
             onLoadingChanged = { loading ->
                 _browseLoading.value = loading
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -226,6 +230,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _latestErrorMessage.value = null
                 _errorMessage.value = null
             },
+            onPageAppended = { payload ->
+                _latestSubmissions.update { existing -> (existing + payload.submissions).distinctBy { it.id } }
+            },
             onLoadingChanged = { loading ->
                 _latestLoading.value = loading
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -264,6 +271,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _searchErrorMessage.value = null
                 _errorMessage.value = null
             },
+            onPageAppended = { payload ->
+                _searchSubmissions.update { existing -> (existing + payload.submissions).distinctBy { it.id } }
+            },
             onLoadingChanged = { loading ->
                 _searchLoading.value = loading
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -295,6 +305,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             TAB_BROWSE -> browsePager.nextPage()
             TAB_LATEST -> latestPager.nextPage()
             TAB_SEARCH -> searchPager.nextPage()
+        }
+    }
+
+    fun appendNextPageForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> browsePager.appendNextPage()
+            TAB_LATEST -> latestPager.appendNextPage()
+            TAB_SEARCH -> searchPager.appendNextPage()
         }
     }
 
@@ -477,12 +495,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             newMap
         }
+        knownFavoritesStore.setFavorited(postId, addToFavorites)
         viewModelScope.launch {
             // 卡片浮层的数据源与详情页同步更新：乐观写新值，失败回滚后写回原值
             cardStatsCache.put(
                 postId,
                 cardStatsOf(details, favorited = addToFavorites, favorites = details.favorites + if (addToFavorites) 1 else -1, visited = wasVisited)
             )
+            // 乐观写入推荐收藏信号，防止用户点收藏后立刻秒退时 dwell 先于网络响应落盘
+            if (addToFavorites) {
+                recommendationStore.recordSubmission(
+                    details.copy(isFavorited = true),
+                    RecommendationSignalSource.FAVORITED
+                )
+            }
             // 「收藏下载全都要」：收藏动作成功提交时自动附带下载（取消收藏不回滚文件）。
             // 下载入队是幂等的（已入队/已下载的作品会被登记表与去重逻辑拦下），不会重复落盘。
             if (addToFavorites) {
@@ -500,13 +526,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val success = repository.toggleFavorite(currentFavUrl)
                 if (success) {
-                    if (addToFavorites) {
-                        recommendationStore.recordSubmission(details, RecommendationSignalSource.FAVORITED)
-                    } else {
+                    if (!addToFavorites) {
                         recommendationStore.recordUnfavorite(postId)
                     }
                 } else {
+                    if (addToFavorites) {
+                        recommendationStore.recordUnfavorite(postId)
+                    }
                     // Revert on failure
+                    knownFavoritesStore.setFavorited(postId, details.isFavorited)
                     _submissionDetails.update { current ->
                         val newMap = current.toMutableMap()
                         newMap[postId] = details
@@ -515,6 +543,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cardStatsCache.put(postId, cardStatsOf(details, visited = wasVisited))
                 }
             } catch (_: Exception) {
+                if (addToFavorites) {
+                    recommendationStore.recordUnfavorite(postId)
+                }
+                knownFavoritesStore.setFavorited(postId, details.isFavorited)
                 _submissionDetails.update { current ->
                     val newMap = current.toMutableMap()
                     newMap[postId] = details
@@ -549,6 +581,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } ?: return@launch
             // 正在切换收藏时不回写，避免把乐观状态顶回旧值
             if (synchronized(favoritesLock) { postId in favoritesInFlight }) return@launch
+            if (repository.isLoggedIn()) {
+                knownFavoritesStore.setFavorited(postId, fresh.isFavorited)
+            }
             _submissionDetails.update { current ->
                 val existing = current[postId] ?: return@update current + (postId to fresh)
                 current + (postId to existing.copy(
@@ -805,6 +840,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         TAB_BROWSE -> if (_browseSubmissions.value.isEmpty()) loadBrowse()
                         else -> if (_browseSubmissions.value.isEmpty()) loadBrowse(allowCacheRestore = true)
                     }
+                    warmKnownFavoritesIfStale(_username.value)
                 } else {
                     com.furflix.app.data.log.AppLog.info("Session", "No active saved session; browsing as guest")
                     if (_selectedTab.value == TAB_BROWSE && _browseSubmissions.value.isEmpty()) {
@@ -849,6 +885,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 TAB_SEARCH -> loadSearch(_searchQuery.value)
                 TAB_WATCHLIST -> { /* Profile handles its own refresh */ }
                 else -> loadBrowse()
+            }
+            warmKnownFavoritesIfStale(name, force = true)
+        }
+    }
+
+    /** 登录后静默预热一次个人收藏第 1 页（仅 1 次请求），让画廊卡片立即可见最近收藏状态。 */
+    private fun warmKnownFavoritesIfStale(user: String, force: Boolean = false) {
+        if (user.isBlank() || user == "Logged in") return
+        if (!force && !knownFavoritesStore.isStale()) return
+        viewModelScope.launch {
+            try {
+                com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
+                delay(400L)
+                repository.getUserFavoritesWithPagination(user, page = 1)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.furflix.app.data.log.AppLog.debug(
+                    "KnownFavorites",
+                    "warm skipped: ${e.javaClass.simpleName}"
+                )
             }
         }
     }
@@ -895,8 +952,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recordSubmissionDwell(submission: Submission, dwellMs: Long, engaged: Boolean) {
         if (submission.id.isBlank() || dwellMs < LocalRecommendationEngine.MIN_VALID_DWELL_MS) return
+        val id = submission.id
+        val cachedFav = _submissionDetails.value[id]?.isFavorited
+        val inFlight = synchronized(favoritesLock) { id in favoritesInFlight }
+        val isFavoritedOrPending = submission.isFavorited ||
+            cachedFav == true ||
+            (id in knownFavoritesStore.flow.value) ||
+            (inFlight && cachedFav != false)
+        val effectiveEngaged = engaged || isFavoritedOrPending
+        val effectiveSub = if (isFavoritedOrPending && !submission.isFavorited) {
+            submission.copy(isFavorited = true)
+        } else {
+            submission
+        }
         viewModelScope.launch {
-            recommendationStore.recordDwell(submission, dwellMs, engaged)
+            recommendationStore.recordDwell(effectiveSub, dwellMs, effectiveEngaged)
         }
     }
 
@@ -926,6 +996,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setRecommendationExploration(level: ExplorationLevel) {
+        // 乐观更新探索档位，确保点击「精准/均衡/发现」立即有选中与文案反馈
+        _profileInsight.update { current ->
+            current?.copy(
+                explorationLevel = level,
+                recallPlan = current.recallPlan.copy(explorationRatio = level.ratio)
+            )
+        }
         viewModelScope.launch {
             recommendationStore.setExplorationLevel(level)
             invalidateForYouAfterPreferenceEdit()
@@ -960,6 +1037,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreBouncedArtist(artist: String) {
         viewModelScope.launch {
             recommendationStore.ignoreBounceArtist(artist)
+            invalidateForYouAfterPreferenceEdit()
+            refreshProfileInsight()
+        }
+    }
+
+    fun restoreAllBounced() {
+        viewModelScope.launch {
+            recommendationStore.clearAllBounces()
             invalidateForYouAfterPreferenceEdit()
             refreshProfileInsight()
         }
@@ -1200,6 +1285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 favorites = current.favorites + if (targetFavorited) 1 else -1
                             )
                             _submissionDetails.update { it + (id to updated) }
+                            knownFavoritesStore.setFavorited(id, targetFavorited)
                             cardStatsCache.put(id, cardStatsOf(updated, visited = wasVisited))
                         } else {
                             failed++
@@ -1755,6 +1841,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val newMap = currentMap.toMutableMap()
                         newMap[postId] = result
                         newMap
+                    }
+                    if (repository.isLoggedIn()) {
+                        knownFavoritesStore.setFavorited(postId, result.isFavorited)
                     }
                     cardStatsCache.put(postId, cardStatsOf(result, visited = true))
                     val signalSource = if (result.isFavorited) {

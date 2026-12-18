@@ -4,6 +4,7 @@ import android.content.Context
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.ExplorationLevel
 import com.furflix.app.data.model.LocalRecommendationEngine
+import com.furflix.app.data.model.RecommendationRecordOps
 import com.furflix.app.data.model.RecommendationSeed
 import com.furflix.app.data.model.RecommendationSignalSource
 import com.furflix.app.data.model.RecommendationStoreState
@@ -67,7 +68,8 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             s.suppressedArtists.isEmpty() &&
             s.ignoredBounceTags.isEmpty() &&
             s.ignoredBounceArtists.isEmpty() &&
-            s.explorationLevel == ExplorationLevel.BALANCED.key
+            s.explorationLevel == ExplorationLevel.BALANCED.key &&
+            s.activityLog.isEmpty()
 
     private fun persistLocked(next: RecommendationStoreState) {
         val target = storageFile()
@@ -119,9 +121,19 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         if (submission.id.isBlank()) return
         val incoming = LocalRecommendationEngine.seedFromSubmission(submission, source, nowMs)
         updateState { cur ->
+            val nextLog = if (source == RecommendationSignalSource.FAVORITED || source == RecommendationSignalSource.DOWNLOADED) {
+                RecommendationRecordOps.appendActivityEvent(
+                    existing = cur.activityLog,
+                    event = RecommendationRecordOps.eventFromSubmission(submission, source, dwellMs = 0L, tsMs = nowMs),
+                    nowMs = nowMs
+                )
+            } else {
+                cur.activityLog
+            }
             cur.copy(
                 seeds = LocalRecommendationEngine.mergeRecord(cur.seeds, incoming, MAX_RECORDS),
-                impressions = LocalRecommendationEngine.markImpressionClicked(cur.impressions, submission.id)
+                impressions = LocalRecommendationEngine.markImpressionClicked(cur.impressions, submission.id),
+                activityLog = nextLog
             )
         }
     }
@@ -134,16 +146,22 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     ) {
         if (submission.id.isBlank() || dwellMs < LocalRecommendationEngine.MIN_VALID_DWELL_MS) return
         updateState { cur ->
-            cur.copy(
-                seeds = LocalRecommendationEngine.mergeDwellRecord(
-                    existing = cur.seeds,
-                    submission = submission,
-                    sessionDwellMs = dwellMs,
-                    engaged = engaged,
-                    nowMs = nowMs,
-                    limit = MAX_RECORDS
-                )
+            val nextSeeds = LocalRecommendationEngine.mergeDwellRecord(
+                existing = cur.seeds,
+                submission = submission,
+                sessionDwellMs = dwellMs,
+                engaged = engaged,
+                nowMs = nowMs,
+                limit = MAX_RECORDS
             )
+            val resolvedSource = nextSeeds.firstOrNull { it.submissionId == submission.id.trim() }?.source
+                ?: RecommendationSignalSource.HISTORY
+            val nextLog = RecommendationRecordOps.appendActivityEvent(
+                existing = cur.activityLog,
+                event = RecommendationRecordOps.eventFromSubmission(submission, resolvedSource, dwellMs = dwellMs, tsMs = nowMs),
+                nowMs = nowMs
+            )
+            cur.copy(seeds = nextSeeds, activityLog = nextLog)
         }
     }
 
@@ -166,8 +184,19 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
 
     suspend fun recordUnfavorite(submissionId: String) {
         if (submissionId.isBlank()) return
+        val cleanId = submissionId.trim()
         updateState { cur ->
-            cur.copy(seeds = LocalRecommendationEngine.applyUnfavorite(cur.seeds, submissionId))
+            val cleanedLog = cur.activityLog.mapNotNull { ev ->
+                if (ev.submissionId == cleanId && ev.source == RecommendationSignalSource.FAVORITED) {
+                    if (ev.dwellMs > 0L) ev.copy(source = RecommendationSignalSource.HISTORY) else null
+                } else {
+                    ev
+                }
+            }
+            cur.copy(
+                seeds = LocalRecommendationEngine.applyUnfavorite(cur.seeds, submissionId),
+                activityLog = cleanedLog
+            )
         }
     }
 
@@ -230,6 +259,10 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         updateState { cur ->
             cur.copy(ignoredBounceArtists = (cur.ignoredBounceArtists + clean).distinct().take(MAX_SUPPRESSED))
         }
+    }
+
+    suspend fun clearAllBounces() {
+        updateState { cur -> RecommendationRecordOps.clearAllBounces(cur) }
     }
 
     suspend fun setExplorationLevel(level: ExplorationLevel) {

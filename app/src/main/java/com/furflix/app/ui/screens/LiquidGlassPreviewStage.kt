@@ -1,5 +1,6 @@
 package com.furflix.app.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.R
 import com.furflix.app.ui.components.GlassBarTab
+import com.furflix.app.ui.components.LocalHideBottomBarLabels
 import com.furflix.app.ui.glass.LiquidGlassBottomBar
 import com.furflix.app.ui.glass.LiquidGlassButton
 import com.furflix.app.ui.glass.LiquidGlassIconButton
@@ -192,10 +194,14 @@ internal fun LiquidGlassLivePreviewStage(
                 }
             }
 
+            val previewBarHeight by animateDpAsState(
+                targetValue = if (LocalHideBottomBarLabels.current) 52.dp else 60.dp,
+                label = "previewBottomBarHeight"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(previewBarHeight)
             ) {
                 LiquidGlassBottomBar(
                     tabs = previewTabs,

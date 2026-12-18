@@ -212,6 +212,8 @@ data class BrowsingSettingsBackup(
     val gridColumns: Int = 2,
     val cardTitles: Boolean = true,
     val hideBarsOnScroll: Boolean = true,
+    val hideBottomBarLabels: Boolean = false,
+    val autoAppendNextPage: Boolean = false,
     val rememberTimelinePosition: Boolean = true,
     val detailLayout: String = "auto",
     val detailSplitPercent: Int = 65,

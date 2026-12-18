@@ -118,6 +118,12 @@ class FurRepository(private val context: Context) {
     private val _cardTitlesState = MutableStateFlow(true)
     val cardTitlesState: StateFlow<Boolean> = _cardTitlesState.asStateFlow()
 
+    private val _hideBottomBarLabelsState = MutableStateFlow(false)
+    val hideBottomBarLabelsState: StateFlow<Boolean> = _hideBottomBarLabelsState.asStateFlow()
+
+    private val _autoAppendNextPageState = MutableStateFlow(false)
+    val autoAppendNextPageState: StateFlow<Boolean> = _autoAppendNextPageState.asStateFlow()
+
     private val _rememberTimelinePositionState = MutableStateFlow(true)
     val rememberTimelinePositionState: StateFlow<Boolean> = _rememberTimelinePositionState.asStateFlow()
 
@@ -176,6 +182,8 @@ class FurRepository(private val context: Context) {
         _searchViewModeState.value = com.furflix.app.data.model.SearchResultView.fromId(prefs[SEARCH_VIEW_MODE_KEY])
         _gridColumnsState.value = prefs[GRID_COLUMNS_KEY] ?: 2
         _cardTitlesState.value = prefs[CARD_TITLES_KEY] ?: true
+        _hideBottomBarLabelsState.value = prefs[HIDE_BOTTOM_BAR_LABELS_KEY] ?: false
+        _autoAppendNextPageState.value = prefs[AUTO_APPEND_NEXT_PAGE_KEY] ?: false
         _rememberTimelinePositionState.value = prefs[REMEMBER_TIMELINE_KEY] ?: true
         val scrollRaw = prefs[SCROLL_POSITIONS_KEY]
         if (!hasCachedScrollRaw || scrollRaw != lastScrollPositionsRaw) {
@@ -267,6 +275,8 @@ class FurRepository(private val context: Context) {
     private val REMEMBER_TIMELINE_KEY = booleanPreferencesKey("remember_timeline_position")
     private val TEXT_SCALE_KEY = floatPreferencesKey("text_scale")
     private val HIDE_BARS_KEY = booleanPreferencesKey("hide_bars_on_scroll")
+    private val HIDE_BOTTOM_BAR_LABELS_KEY = booleanPreferencesKey("hide_bottom_bar_labels")
+    private val AUTO_APPEND_NEXT_PAGE_KEY = booleanPreferencesKey("auto_append_next_page")
     private val CLIPBOARD_LINK_KEY = booleanPreferencesKey("clipboard_link_enabled")
     private val FAVORITE_DOWNLOAD_ALL_KEY = booleanPreferencesKey("favorite_download_all_enabled")
     private val PERSONALIZED_RECOMMENDATIONS_KEY = booleanPreferencesKey("personalized_recommendations")
@@ -376,6 +386,7 @@ class FurRepository(private val context: Context) {
             prefs.remove(USERNAME_KEY)
         }
         FurAffinityScraper.clearSession()
+        com.furflix.app.data.local.KnownFavoritesStore.getInstance(context).clear()
     }
 
     fun isLoggedIn(): Boolean = FurAffinityScraper.isLoggedIn()
@@ -498,6 +509,7 @@ class FurRepository(private val context: Context) {
                     com.furflix.app.data.model.RecommendationSeed(
                         source = source,
                         artist = stats.authorUsername.ifBlank { stats.author },
+                        artistDisplay = stats.author.ifBlank { stats.authorUsername },
                         title = stats.title,
                         submissionId = id,
                         interactedAtMs = stats.fetchedAt.takeIf { it > 0L },
@@ -527,6 +539,7 @@ class FurRepository(private val context: Context) {
                         com.furflix.app.data.model.RecommendationSeed(
                             source = com.furflix.app.data.model.RecommendationSignalSource.WATCHED,
                             artist = sub.authorUsername.ifBlank { sub.author },
+                            artistDisplay = sub.author.ifBlank { sub.authorUsername },
                             title = sub.title,
                             submissionId = sub.id.takeIf { it.isNotBlank() },
                             fileType = com.furflix.app.data.model.LocalRecommendationEngine.normalizeFileType(
@@ -832,9 +845,16 @@ class FurRepository(private val context: Context) {
 
 
     suspend fun getSubmission(id: String, loadStoryText: Boolean = true): Submission? {
-        return inFlightRequests.run("submission:$id:story=$loadStoryText") {
-            FurAffinityScraper.getSubmissionDetails(id, loadStoryText)
+        val base = inFlightRequests.run("submission:$id") {
+            FurAffinityScraper.getSubmissionDetails(id, loadStoryText = false)
+        } ?: return null
+        if (loadStoryText && base.fileExt == "txt" && base.storyText.isBlank() && base.fileUrl.isNotEmpty()) {
+            val text = inFlightRequests.run("submission_story:$id") {
+                FurAffinityScraper.fetchText(base.fileUrl)
+            }
+            return base.copy(storyText = text)
         }
+        return base
     }
 
     /** 拉取作品文件原件（PDF 等），走会话 cookie 与 PC UA；超限返回 null。 */
@@ -928,6 +948,11 @@ class FurRepository(private val context: Context) {
     ): com.furflix.app.data.model.GalleryPagePayload {
         val nsfwEnabled = nsfwEnabledFlow.first()
         val raw = FurAffinityScraper.getUserFavoritesWithPagination(username, page, cursorUrl, nsfwEnabled)
+        val currentUser = getUsername()
+        if (currentUser.isNotBlank() && username.equals(currentUser, ignoreCase = true) && raw.submissions.isNotEmpty()) {
+            com.furflix.app.data.local.KnownFavoritesStore.getInstance(context)
+                .markAll(raw.submissions.map { it.id }, markSynced = page <= 1)
+        }
         return raw.copy(submissions = filterSubmissions(raw.submissions))
     }
 
@@ -1099,6 +1124,30 @@ class FurRepository(private val context: Context) {
     suspend fun saveHideBarsOnScroll(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[HIDE_BARS_KEY] = enabled
+        }
+    }
+
+    /** 隐藏悬浮底栏的文字说明，仅保留图标（默认关）。 */
+    val hideBottomBarLabelsFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[HIDE_BOTTOM_BAR_LABELS_KEY] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun saveHideBottomBarLabels(enabled: Boolean) {
+        _hideBottomBarLabelsState.value = enabled
+        context.dataStore.edit { prefs ->
+            prefs[HIDE_BOTTOM_BAR_LABELS_KEY] = enabled
+        }
+    }
+
+    /** 画廊翻至页面底部时自动无缝衔接下一页（默认关）。 */
+    val autoAppendNextPageFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AUTO_APPEND_NEXT_PAGE_KEY] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun saveAutoAppendNextPage(enabled: Boolean) {
+        _autoAppendNextPageState.value = enabled
+        context.dataStore.edit { prefs ->
+            prefs[AUTO_APPEND_NEXT_PAGE_KEY] = enabled
         }
     }
 
@@ -1703,6 +1752,8 @@ class FurRepository(private val context: Context) {
                 gridColumns = prefs[GRID_COLUMNS_KEY] ?: 2,
                 cardTitles = prefs[CARD_TITLES_KEY] ?: true,
                 hideBarsOnScroll = prefs[HIDE_BARS_KEY] ?: true,
+                hideBottomBarLabels = prefs[HIDE_BOTTOM_BAR_LABELS_KEY] ?: false,
+                autoAppendNextPage = prefs[AUTO_APPEND_NEXT_PAGE_KEY] ?: false,
                 rememberTimelinePosition = prefs[REMEMBER_TIMELINE_KEY] ?: true,
                 detailLayout = prefs[DETAIL_LAYOUT_KEY] ?: DETAIL_LAYOUT_AUTO,
                 detailSplitPercent = prefs[DETAIL_SPLIT_KEY] ?: DETAIL_SPLIT_DEFAULT,
@@ -1771,6 +1822,8 @@ class FurRepository(private val context: Context) {
                 prefs[GRID_COLUMNS_KEY] = b.gridColumns
                 prefs[CARD_TITLES_KEY] = b.cardTitles
                 prefs[HIDE_BARS_KEY] = b.hideBarsOnScroll
+                prefs[HIDE_BOTTOM_BAR_LABELS_KEY] = b.hideBottomBarLabels
+                prefs[AUTO_APPEND_NEXT_PAGE_KEY] = b.autoAppendNextPage
                 prefs[REMEMBER_TIMELINE_KEY] = b.rememberTimelinePosition
                 prefs[DETAIL_LAYOUT_KEY] = b.detailLayout
                 prefs[DETAIL_SPLIT_KEY] = b.detailSplitPercent
@@ -1825,6 +1878,8 @@ class FurRepository(private val context: Context) {
             _searchViewModeState.value = com.furflix.app.data.model.SearchResultView.fromId(b.searchViewMode)
             _gridColumnsState.value = b.gridColumns
             _cardTitlesState.value = b.cardTitles
+            _hideBottomBarLabelsState.value = b.hideBottomBarLabels
+            _autoAppendNextPageState.value = b.autoAppendNextPage
             _rememberTimelinePositionState.value = b.rememberTimelinePosition
         }
         clean.behavior?.let { _personalizedRecommendationsState.value = it.personalizedRecommendations }

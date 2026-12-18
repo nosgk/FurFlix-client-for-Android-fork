@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.data.model.WeightedTerm
+import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.ui.theme.FA_Accent
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -54,12 +55,19 @@ data class ExpressiveProfilePalette(
     val cardSoft: Color,
     val cardNeutral: Color,
     val cardError: Color,
+    val cardRibbon: Color,
+    val cardBanner: Color,
+    val onCardBanner: Color,
+    val cardBannerButton: Color,
+    val onCardBannerButton: Color,
     val accent: Color,
     val accentStrong: Color,
     val onAccentStrong: Color,
     val secondary: Color,
     val tertiary: Color,
     val error: Color,
+    val reserveDrain: Color,
+    val activeCardBorder: Color,
     val pillAccentBg: Color,
     val pillAccentFg: Color,
     val pillSoftBg: Color,
@@ -95,9 +103,13 @@ fun rememberExpressiveProfilePalette(): ExpressiveProfilePalette {
             Triple(base.primary, base.secondary, base.tertiary)
         }
         val err = if (isDark) Color(0xFFF28B82) else Color(0xFFBA1A1A)
+        val drain = if (isDark) Color(0xFFFF6B93) else Color(0xFFE11D48)
         if (isDark) {
             val ink = Color(0xFF0D110E)
             val white = Color(0xFFF0F4F0)
+            val pillBg = lerp(seedPrimary, Color(0xFF00E676), 0.32f)
+            val pillFg = if (pillBg.luminance() > 0.36f) Color(0xFF04210E) else Color(0xFFF4FFF7)
+            val banner = lerp(Color(0xFF103429), seedSecondary, 0.36f)
             ExpressiveProfilePalette(
                 isDark = true,
                 canvas = lerp(ink, seedPrimary, 0.04f),
@@ -106,14 +118,21 @@ fun rememberExpressiveProfilePalette(): ExpressiveProfilePalette {
                 cardSoft = lerp(Color(0xFF141C16), seedPrimary, 0.11f),
                 cardNeutral = lerp(Color(0xFF141815), seedPrimary, 0.06f),
                 cardError = lerp(Color(0xFF1E1414), err, 0.14f),
+                cardRibbon = lerp(Color(0xFF11261E), seedSecondary, 0.24f),
+                cardBanner = banner,
+                onCardBanner = Color(0xFFE8FFF5),
+                cardBannerButton = lerp(seedSecondary, Color(0xFF69F0AE), 0.35f),
+                onCardBannerButton = Color(0xFF032316),
                 accent = lerp(seedPrimary, white, 0.18f),
                 accentStrong = lerp(seedPrimary, Color(0xFF0B3D24), 0.28f),
                 onAccentStrong = Color(0xFFF4FFF7),
                 secondary = lerp(seedSecondary, white, 0.15f),
                 tertiary = lerp(seedTertiary, white, 0.15f),
                 error = err,
-                pillAccentBg = lerp(seedPrimary, Color(0xFF00C853), 0.30f),
-                pillAccentFg = Color(0xFF04210E),
+                reserveDrain = drain,
+                activeCardBorder = lerp(seedPrimary, white, 0.22f).copy(alpha = 0.72f),
+                pillAccentBg = pillBg,
+                pillAccentFg = pillFg,
                 pillSoftBg = lerp(Color(0xFF1A2A24), seedSecondary, 0.28f),
                 pillSoftFg = lerp(white, seedSecondary, 0.25f),
                 pillMutedBg = lerp(Color(0xFF212B23), seedPrimary, 0.14f),
@@ -137,6 +156,9 @@ fun rememberExpressiveProfilePalette(): ExpressiveProfilePalette {
         } else {
             val paper = Color(0xFFF4F7F2)
             val ink = Color(0xFF141E16)
+            val pillBg = lerp(seedPrimary, Color(0xFF52F76C), 0.52f)
+            val pillFg = if (pillBg.luminance() > 0.34f) Color(0xFF002B14) else Color.White
+            val banner = lerp(Color(0xFFA7F0D1), seedSecondary, 0.16f)
             ExpressiveProfilePalette(
                 isDark = false,
                 canvas = lerp(paper, seedPrimary, 0.03f),
@@ -145,14 +167,21 @@ fun rememberExpressiveProfilePalette(): ExpressiveProfilePalette {
                 cardSoft = lerp(Color(0xFFE3EEE0), seedPrimary, 0.11f),
                 cardNeutral = lerp(Color(0xFFEDF2EB), seedPrimary, 0.05f),
                 cardError = lerp(Color(0xFFF7E5E4), err, 0.10f),
+                cardRibbon = lerp(Color(0xFFC5EED9), seedSecondary, 0.14f),
+                cardBanner = banner,
+                onCardBanner = Color(0xFF052E20),
+                cardBannerButton = lerp(seedPrimary, Color(0xFF004D36), 0.45f),
+                onCardBannerButton = Color(0xFFEFFFF7),
                 accent = lerp(seedPrimary, ink, 0.18f),
                 accentStrong = lerp(seedPrimary, Color(0xFF004D25), 0.22f),
                 onAccentStrong = Color.White,
                 secondary = lerp(seedSecondary, ink, 0.12f),
                 tertiary = lerp(seedTertiary, ink, 0.12f),
                 error = err,
-                pillAccentBg = lerp(seedPrimary, Color(0xFF00D67D), 0.45f),
-                pillAccentFg = Color(0xFF002B14),
+                reserveDrain = drain,
+                activeCardBorder = lerp(seedPrimary, Color(0xFF005C2E), 0.25f).copy(alpha = 0.65f),
+                pillAccentBg = pillBg,
+                pillAccentFg = pillFg,
                 pillSoftBg = lerp(Color(0xFFBFE6DB), seedSecondary, 0.18f),
                 pillSoftFg = Color(0xFF063029),
                 pillMutedBg = lerp(Color(0xFFC3D1C0), seedPrimary, 0.12f),
@@ -269,7 +298,11 @@ fun PreferencePreviewRow(
     badgeColor: Color,
     prefix: String,
     palette: ExpressiveProfilePalette,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    displayName: String = term.key,
+    trailingText: String? = null,
+    avatarUsername: String? = null,
+    rankBadge: Int? = null
 ) {
     Row(
         modifier = Modifier
@@ -278,24 +311,33 @@ fun PreferencePreviewRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(badgeColor.copy(alpha = if (palette.isDark) 0.24f else 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = term.key.firstOrNull()?.uppercaseChar()?.toString() ?: prefix,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = badgeColor
+        if (!avatarUsername.isNullOrBlank()) {
+            val avatarUrl = remember(avatarUsername) { FurAffinityScraper.resolveAvatarUrl("", avatarUsername) }
+            UserAvatar(
+                url = avatarUrl,
+                contentDescription = displayName,
+                size = 36.dp
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(badgeColor.copy(alpha = if (palette.isDark) 0.24f else 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (rankBadge != null) "#$rankBadge" else (displayName.firstOrNull()?.uppercaseChar()?.toString() ?: prefix),
+                    fontSize = if (rankBadge != null) 12.sp else 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeColor
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = term.key,
+                    text = displayName,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
@@ -304,9 +346,10 @@ fun PreferencePreviewRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = String.format(Locale.US, "%.1f · %d%%", term.score, (term.normalized * 100f).roundToInt()),
+                    text = trailingText ?: String.format(Locale.US, "%.1f · %d%%", term.score, (term.normalized * 100f).roundToInt()),
                     fontSize = 11.sp,
                     color = palette.textSecondary,
+                    maxLines = 1,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                 )
             }

@@ -68,6 +68,7 @@ data class RecommendationSeed(
     val source: RecommendationSignalSource,
     val tags: List<String> = emptyList(),
     val artist: String = "",
+    val artistDisplay: String = "",
     val species: String = "",
     val theme: String = "",
     val category: String = "",
@@ -97,6 +98,24 @@ data class ImpressionRecord(
 )
 
 /**
+ * Compact timestamped interaction event used for daily/weekly/custom-range briefs,
+ * hourly heatmaps, reading-time totals, and the playful local reserve gauge.
+ */
+@Serializable
+data class ActivitySessionEvent(
+    val tsMs: Long,
+    val dwellMs: Long = 0L,
+    val source: RecommendationSignalSource = RecommendationSignalSource.HISTORY,
+    val artist: String = "",
+    val artistDisplay: String = "",
+    val tags: List<String> = emptyList(),
+    val species: String = "",
+    val rating: String = "",
+    val submissionId: String = "",
+    val title: String = ""
+)
+
+/**
  * Versioned on-device container persisted in `recommendation_signals_v1.json`.
  */
 @Serializable
@@ -108,7 +127,8 @@ data class RecommendationStoreState(
     val suppressedArtists: List<String> = emptyList(),
     val ignoredBounceTags: List<String> = emptyList(),
     val ignoredBounceArtists: List<String> = emptyList(),
-    val explorationLevel: String = ExplorationLevel.BALANCED.key
+    val explorationLevel: String = ExplorationLevel.BALANCED.key,
+    val activityLog: List<ActivitySessionEvent> = emptyList()
 )
 
 /**
@@ -131,7 +151,9 @@ data class LocalTagProfile(
     val speciesWeights: Map<String, Double> = emptyMap(),
     val themeWeights: Map<String, Double> = emptyMap(),
     val impressionFatigueIds: Map<String, Int> = emptyMap(),
-    val bouncedSubmissionIds: Set<String> = emptySet()
+    val bouncedSubmissionIds: Set<String> = emptySet(),
+    val protectedBounceTags: Set<String> = emptySet(),
+    val activeShortTermBlend: Double = LocalRecommendationEngine.SHORT_TERM_BLEND
 ) {
     /**
      * Top-N non-blocked blended seed tags ordered by descending weight, preferring specific
@@ -243,6 +265,92 @@ data class SignalSourceCount(
     val weightMultiplier: Double
 )
 
+/** Playful local stamina/reserve gauge tier. */
+enum class ReserveTier { FULL, HIGH, MEDIUM, LOW, SAGE }
+
+/** Deterministic local estimate powering the Battery-Guru-style reserve telemetry card. */
+data class ReserveStatus(
+    val percent: Int = 100,
+    val currentMl: Int = CAPACITY_ML,
+    val capacityMl: Int = CAPACITY_ML,
+    val isDraining: Boolean = false,
+    val hoursToFull: Float = 0f,
+    val todayDrainCount: Int = 0,
+    val todayDrainPercent: Int = 0,
+    val todayDwellMs: Long = 0L,
+    val hourlyLevels: List<Float> = List(24) { 1f },
+    val hourlyDrains: List<Float> = List(24) { 0f },
+    val tier: ReserveTier = ReserveTier.FULL
+) {
+    companion object {
+        const val CAPACITY_ML = 450
+    }
+}
+
+/** Grade badge shown in daily/weekly/custom-range profile briefs. */
+enum class BriefGrade { S, A, B, C, IDLE }
+
+/** Preset date range selectors for the Brief sub-page. */
+enum class BriefRangePreset { TODAY, WEEK, MONTH, CUSTOM }
+
+/** Single day bar for the 10-day history chart and brief breakdowns. */
+data class DailyActivityBar(
+    val dayEpoch: Long,
+    val dayOfWeekIso: Int,
+    val views: Int = 0,
+    val saved: Int = 0,
+    val dwellMs: Long = 0L,
+    val drainPercent: Int = 0
+)
+
+/** Per-artist aggregated engagement stats (supports real display name & avatar lookup). */
+data class RankedArtistStat(
+    val slug: String,
+    val displayName: String,
+    val count: Int,
+    val favCount: Int,
+    val dwellMs: Long,
+    val sharePercent: Int,
+    val normalized: Float
+)
+
+/** Per-tag aggregated engagement stats. */
+data class RankedTagStat(
+    val tag: String,
+    val count: Int,
+    val dwellMs: Long,
+    val sharePercent: Int,
+    val normalized: Float
+)
+
+/** Aggregated report computed on demand for Today / Week / Month / Custom date ranges. */
+data class ProfileBriefReport(
+    val startDayEpoch: Long,
+    val endDayEpoch: Long,
+    val score: Int = 0,
+    val grade: BriefGrade = BriefGrade.IDLE,
+    val totalDwellMs: Long = 0L,
+    val avgDwellMs: Long = 0L,
+    val sessionCount: Int = 0,
+    val activeDays: Int = 0,
+    val totalDays: Int = 1,
+    val favoritesCount: Int = 0,
+    val downloadsCount: Int = 0,
+    val viewsCount: Int = 0,
+    val bounceCount: Int = 0,
+    val adultCount: Int = 0,
+    val matureCount: Int = 0,
+    val generalCount: Int = 0,
+    val heatmap: List<List<Float>> = emptyList(),
+    val heatmapDayEpochs: List<Long> = emptyList(),
+    val peakHour: Int = -1,
+    val peakHourSharePercent: Int = 0,
+    val topArtists: List<RankedArtistStat> = emptyList(),
+    val topTags: List<RankedTagStat> = emptyList(),
+    val topSpecies: List<Pair<String, Int>> = emptyList(),
+    val dailyBars: List<DailyActivityBar> = emptyList()
+)
+
 /**
  * Full transparent snapshot consumed by the Material You 3 "User Profile" dashboard
  * and its drill-down detail sub-pages.
@@ -289,5 +397,22 @@ data class RecommendationProfileInsight(
     val blockedArtistCount: Int = 0,
     val recallPlan: RecallQueryPlan = RecallQueryPlan(query = ""),
     val explorationLevel: ExplorationLevel = ExplorationLevel.BALANCED,
-    val hasAnyStoredData: Boolean = false
+    val hasAnyStoredData: Boolean = false,
+    val totalDwellMs: Long = 0L,
+    val todayDwellMs: Long = 0L,
+    val weekDwellMs: Long = 0L,
+    val todayPositiveCount: Int = 0,
+    val streakDays: Int = 0,
+    val peakHour: Int = -1,
+    val adultSharePercent: Int = 0,
+    val activeShortTermBlendPercent: Int = 38,
+    val protectedBounceCount: Int = 0,
+    val ignoredBounceCount: Int = 0,
+    val reserve: ReserveStatus = ReserveStatus(),
+    val tenDayBars: List<DailyActivityBar> = emptyList(),
+    val weekBriefScore: Int = 0,
+    val weekBriefGrade: BriefGrade = BriefGrade.IDLE,
+    val artistStats: Map<String, RankedArtistStat> = emptyMap(),
+    val tagStats: Map<String, RankedTagStat> = emptyMap(),
+    val allEvents: List<ActivitySessionEvent> = emptyList()
 )

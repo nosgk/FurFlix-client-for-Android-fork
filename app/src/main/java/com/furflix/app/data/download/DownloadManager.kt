@@ -298,6 +298,9 @@ object DownloadManager {
 
             // 3. 选择真实媒体下载直链：非图片作品（音乐/文学/Flash/视频等）强制取原件 fileUrl，
             //    彻底修复 COPY 模式下下载音乐只保存缩略图的问题。
+            if (sub != null && sub.embedUrl.isNotBlank() && sub.fileUrl.isBlank()) {
+                throw Exception(ctx.getString(R.string.video_embed_download_unsupported))
+            }
             val workUrl = selectMediaDownloadUrl(sub, task.url, method)
             if (workUrl.isEmpty()) throw Exception("No downloadable media URL")
 

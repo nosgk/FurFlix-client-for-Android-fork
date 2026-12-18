@@ -169,6 +169,7 @@ fun UserProfileScreen(
     val collectedFavorites by collectedFavStore.flow.collectAsState(initial = emptyList())
     val isFavCollected = collectedFavorites.any { it.username.equals(username, ignoreCase = true) }
     val repository = remember { FurRepository.getInstance(context) }
+    val autoAppendNextPage by repository.autoAppendNextPageState.collectAsState()
     val bannerStore = remember { UserBannerStore.getInstance(repository) }
     val userBanners by bannerStore.banners.collectAsState()
     // 画廊卡片的统计浮层与首页同源（由下文 ViewportStatsWarmEffect 仅对可视卡片按需补抓）
@@ -303,6 +304,15 @@ fun UserProfileScreen(
         indexOffset = contentFirstIndex(userProfile),
         active = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
         onWarmVisibleIds = mainViewModel::warmVisibleStats
+    )
+    AutoAppendNextPageEffect(
+        enabled = autoAppendNextPage,
+        active = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES) && !favSearchActive,
+        state = paginationState,
+        handle = timelineHandle,
+        itemCount = displayedSubmissions.size,
+        indexOffset = contentFirstIndex(userProfile),
+        onAppendNextPage = { viewModel.appendNextGalleryPage() }
     )
 
     // Infinite scroll
@@ -498,18 +508,18 @@ fun UserProfileScreen(
             ) { mode ->
                 val isListMode = mode == GalleryViewMode.LIST
                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isListMode)
-                var lastGalleryPage by remember { mutableIntStateOf(paginationState.currentPage) }
-                LaunchedEffect(paginationState.currentPage, selectedTab) {
+                var lastGalleryReplaceEpoch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                LaunchedEffect(paginationState.replaceEpoch, selectedTab) {
                     val isRemoteGalleryTab = selectedTab == UserViewModel.TAB_GALLERY ||
                         selectedTab == UserViewModel.TAB_FAVORITES
-                    if (isRemoteGalleryTab && lastGalleryPage != paginationState.currentPage) {
-                        lastGalleryPage = paginationState.currentPage
+                    if (isRemoteGalleryTab && lastGalleryReplaceEpoch != paginationState.replaceEpoch) {
+                        lastGalleryReplaceEpoch = paginationState.replaceEpoch
                         val total = listState.layoutInfo.totalItemsCount
                         if (total > 0) {
                             listState.scrollToItem(contentFirstIndex(userProfile).coerceIn(0, total - 1))
                         }
                     } else {
-                        lastGalleryPage = paginationState.currentPage
+                        lastGalleryReplaceEpoch = paginationState.replaceEpoch
                     }
                 }
                 PawPullRefreshBox(
@@ -539,7 +549,7 @@ fun UserProfileScreen(
                     handle = timelineHandle,
                     nodes = galleryTimelineNodes,
                     enabled = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
-                    page = paginationState.currentPage,
+                    page = paginationState.loadedStartPage,
                     submissions = displayedSubmissions,
                     indexOffset = contentFirstIndex(userProfile),
                     resetEpoch = scrollResetEpoch,
@@ -787,7 +797,7 @@ fun UserProfileScreen(
                                                 isSelected = selectionActive && selection.ids.contains(submission.id),
                                                 onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
                                                 onAuthorClick = { onNavigateToUser(it) },
-                                                stats = cardStats[submission.id]
+                                                stats = rememberCardStats(cardStats, submission.id)
                                             )
                                         }
                                     }
@@ -811,9 +821,9 @@ fun UserProfileScreen(
                                             isSelected = selectionActive && selection.ids.contains(submission.id),
                                             onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
                                             showTitle = mode == GalleryViewMode.GRID,
-                                            compact = mode == GalleryViewMode.GRID,
+                                            compact = true,
                                             ratio = if (mode == GalleryViewMode.MASONRY) submission.thumbnailWidthOnHeightRatio else 0f,
-                                            stats = cardStats[submission.id],
+                                            stats = rememberCardStats(cardStats, submission.id),
                                             onAuthorClick = { onNavigateToUser(it) }
                                         )
                                     }
@@ -824,7 +834,9 @@ fun UserProfileScreen(
                                     GalleryPageFooter(
                                         state = paginationState,
                                         onPrevPage = { viewModel.prevGalleryPage() },
-                                        onNextPage = { viewModel.nextGalleryPage() }
+                                        onNextPage = { viewModel.nextGalleryPage() },
+                                        autoAppendEnabled = autoAppendNextPage,
+                                        onRetryAppend = { viewModel.appendNextGalleryPage() }
                                     )
                                 }
                             }
@@ -1023,13 +1035,17 @@ fun UserProfileScreen(
             animationSpec = tween(250),
             label = "profileBottomBarOffset"
         )
+        val profileBottomBarHeight by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (LocalHideBottomBarLabels.current) 56.dp else 64.dp,
+            label = "profileBottomBarHeight"
+        )
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .offset { IntOffset(0, bottomBarOffset.roundToPx()) }
                 .padding(horizontal = 24.dp, vertical = 24.dp)
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(profileBottomBarHeight)
         ) {
             GlassmorphicBottomBar(
                 tabs = bottomBarItems,

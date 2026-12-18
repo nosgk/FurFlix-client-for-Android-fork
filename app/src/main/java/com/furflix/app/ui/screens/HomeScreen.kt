@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
@@ -88,6 +89,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import com.furflix.app.ui.components.AutoAppendNextPageEffect
 import com.furflix.app.ui.components.BrowseRecommendationHeader
 import com.furflix.app.ui.components.SubmissionCard
 import com.furflix.app.ui.components.galleryGridCells
@@ -95,6 +97,7 @@ import com.furflix.app.ui.components.masonryGridCells
 import com.furflix.app.ui.components.EmptyState
 import com.furflix.app.ui.components.ImageLoaderFactory
 import com.furflix.app.ui.components.LocalEstimatedCardWidthPx
+import com.furflix.app.ui.components.LocalHideBottomBarLabels
 import com.furflix.app.ui.components.LocalThumbnailQuality
 import com.furflix.app.ui.components.applyFidelity
 import com.furflix.app.ui.components.GlassmorphicBottomBar
@@ -243,6 +246,13 @@ fun HomeScreen(
     LaunchedEffect(persistedShowTitles) {
         if (pendingShowTitles == persistedShowTitles) pendingShowTitles = null
     }
+    // 画廊自动衔接下一页开关（顶栏标题旁按钮，乐观覆盖避免闪烁）
+    val persistedAutoAppend by repository.autoAppendNextPageState.collectAsState()
+    var pendingAutoAppend by remember { mutableStateOf<Boolean?>(null) }
+    val autoAppendNextPage = pendingAutoAppend ?: persistedAutoAppend
+    LaunchedEffect(persistedAutoAppend) {
+        if (pendingAutoAppend == persistedAutoAppend) pendingAutoAppend = null
+    }
     val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
     )
@@ -349,12 +359,38 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         } else {
-                            Text(
-                                text = "FurFlix",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                            val autoAppendOnToast = stringResource(R.string.toast_auto_append_on)
+                            val autoAppendOffToast = stringResource(R.string.toast_auto_append_off)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "FurFlix",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                AutoAppendToggleChip(
+                                    enabled = autoAppendNextPage,
+                                    showLabel = screenWidthDp >= 400,
+                                    onToggle = {
+                                        val next = !autoAppendNextPage
+                                        pendingAutoAppend = next
+                                        coroutineScope.launch { repository.saveAutoAppendNextPage(next) }
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            if (next) autoAppendOnToast else autoAppendOffToast,
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                )
+                            }
                         }
                     },
                     hazeState = hazeState,
@@ -386,8 +422,8 @@ fun HomeScreen(
                                 Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             }
                         } else {
-                            IconButton(onClick = onNavigateToDownloads) {
-                                Icon(Icons.Default.Download, contentDescription = stringResource(R.string.nav_tab_downloads), tint = MaterialTheme.colorScheme.primary)
+                            IconButton(onClick = onNavigateToDownloads, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Download, contentDescription = stringResource(R.string.nav_tab_downloads), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             }
                             // NSFW toggle pill
                             NsfwTogglePill(
@@ -819,10 +855,10 @@ fun HomeScreen(
                         } else {
                             if (viewMode == GalleryViewMode.MASONRY) {
                                 val staggeredState = rememberLazyStaggeredGridState()
-                                var lastPageInBranch by remember(page) { mutableIntStateOf(pagePagination.currentPage) }
-                                LaunchedEffect(pagePagination.currentPage) {
-                                    if (lastPageInBranch != pagePagination.currentPage) {
-                                        lastPageInBranch = pagePagination.currentPage
+                                var lastReplaceEpochInBranch by remember(page) { mutableIntStateOf(pagePagination.replaceEpoch) }
+                                LaunchedEffect(pagePagination.replaceEpoch) {
+                                    if (lastReplaceEpochInBranch != pagePagination.replaceEpoch) {
+                                        lastReplaceEpochInBranch = pagePagination.replaceEpoch
                                         staggeredState.scrollToItem(0)
                                     }
                                 }
@@ -854,7 +890,7 @@ fun HomeScreen(
                                     galleryKey = galleryKey,
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    page = pagePagination.currentPage,
+                                    page = pagePagination.loadedStartPage,
                                     submissions = submissions,
                                     indexOffset = headerOffset,
                                     resetEpoch = tabResetEpoch,
@@ -927,7 +963,9 @@ fun HomeScreen(
                                         GalleryPageFooter(
                                             state = pagePagination,
                                             onPrevPage = { viewModel.prevPageForTab(page) },
-                                            onNextPage = { viewModel.nextPageForTab(page) }
+                                            onNextPage = { viewModel.nextPageForTab(page) },
+                                            autoAppendEnabled = autoAppendNextPage,
+                                            onRetryAppend = { viewModel.appendNextPageForTab(page) }
                                         )
                                     }
                                 }
@@ -939,6 +977,15 @@ fun HomeScreen(
                                     indexOffset = headerOffset,
                                     active = (selectedTab == page),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                AutoAppendNextPageEffect(
+                                    enabled = autoAppendNextPage,
+                                    active = (selectedTab == page),
+                                    state = pagePagination,
+                                    handle = timelineHandle,
+                                    itemCount = submissions.size,
+                                    indexOffset = headerOffset,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) }
                                 )
                                 BrowseImpressionEffect(
                                     submissions = submissions,
@@ -957,10 +1004,10 @@ fun HomeScreen(
                                 )
                             } else {
                                 val gridState = rememberLazyGridState()
-                                var lastPageInBranch by remember(page) { mutableIntStateOf(pagePagination.currentPage) }
-                                LaunchedEffect(pagePagination.currentPage) {
-                                    if (lastPageInBranch != pagePagination.currentPage) {
-                                        lastPageInBranch = pagePagination.currentPage
+                                var lastReplaceEpochInBranch by remember(page) { mutableIntStateOf(pagePagination.replaceEpoch) }
+                                LaunchedEffect(pagePagination.replaceEpoch) {
+                                    if (lastReplaceEpochInBranch != pagePagination.replaceEpoch) {
+                                        lastReplaceEpochInBranch = pagePagination.replaceEpoch
                                         gridState.scrollToItem(0)
                                     }
                                 }
@@ -992,7 +1039,7 @@ fun HomeScreen(
                                     galleryKey = galleryKey,
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    page = pagePagination.currentPage,
+                                    page = pagePagination.loadedStartPage,
                                     submissions = submissions,
                                     indexOffset = headerOffset,
                                     resetEpoch = tabResetEpoch,
@@ -1064,7 +1111,9 @@ fun HomeScreen(
                                         GalleryPageFooter(
                                             state = pagePagination,
                                             onPrevPage = { viewModel.prevPageForTab(page) },
-                                            onNextPage = { viewModel.nextPageForTab(page) }
+                                            onNextPage = { viewModel.nextPageForTab(page) },
+                                            autoAppendEnabled = autoAppendNextPage,
+                                            onRetryAppend = { viewModel.appendNextPageForTab(page) }
                                         )
                                     }
                                 }
@@ -1076,6 +1125,15 @@ fun HomeScreen(
                                     indexOffset = headerOffset,
                                     active = (selectedTab == page),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                AutoAppendNextPageEffect(
+                                    enabled = autoAppendNextPage,
+                                    active = (selectedTab == page),
+                                    state = pagePagination,
+                                    handle = timelineHandle,
+                                    itemCount = submissions.size,
+                                    indexOffset = headerOffset,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) }
                                 )
                                 BrowseImpressionEffect(
                                     submissions = submissions,
@@ -1526,10 +1584,10 @@ fun HomeScreen(
                             )
                         } else {
                             if (isMasonry) {
-                                var lastPageInBranch by remember { mutableIntStateOf(searchPagination.currentPage) }
-                                LaunchedEffect(searchPagination.currentPage) {
-                                    if (lastPageInBranch != searchPagination.currentPage) {
-                                        lastPageInBranch = searchPagination.currentPage
+                                var lastReplaceEpochInBranch by remember { mutableIntStateOf(searchPagination.replaceEpoch) }
+                                LaunchedEffect(searchPagination.replaceEpoch) {
+                                    if (lastReplaceEpochInBranch != searchPagination.replaceEpoch) {
+                                        lastReplaceEpochInBranch = searchPagination.replaceEpoch
                                         searchStaggeredState.scrollToItem(0)
                                     }
                                 }
@@ -1558,7 +1616,7 @@ fun HomeScreen(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    page = searchPagination.currentPage,
+                                    page = searchPagination.loadedStartPage,
                                     submissions = searchSubmissions,
                                     resetEpoch = searchResetEpoch,
                                     detailSourceKey = "main_tab_2",
@@ -1613,7 +1671,9 @@ fun HomeScreen(
                                         GalleryPageFooter(
                                             state = searchPagination,
                                             onPrevPage = { viewModel.prevPageForTab(2) },
-                                            onNextPage = { viewModel.nextPageForTab(2) }
+                                            onNextPage = { viewModel.nextPageForTab(2) },
+                                            autoAppendEnabled = autoAppendNextPage,
+                                            onRetryAppend = { viewModel.appendNextPageForTab(2) }
                                         )
                                     }
                                 }
@@ -1625,6 +1685,14 @@ fun HomeScreen(
                                     active = (selectedTab == 2),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
                                 )
+                                AutoAppendNextPageEffect(
+                                    enabled = autoAppendNextPage,
+                                    active = (selectedTab == 2),
+                                    state = searchPagination,
+                                    handle = timelineHandle,
+                                    itemCount = searchSubmissions.size,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(2) }
+                                )
                                 MasonryPrefetchEffect(
                                     submissions = searchSubmissions,
                                     gridState = searchStaggeredState,
@@ -1632,10 +1700,10 @@ fun HomeScreen(
                                     laneCount = estimatedMasonryLanes
                                 )
                             } else {
-                                var lastPageInBranch by remember { mutableIntStateOf(searchPagination.currentPage) }
-                                LaunchedEffect(searchPagination.currentPage) {
-                                    if (lastPageInBranch != searchPagination.currentPage) {
-                                        lastPageInBranch = searchPagination.currentPage
+                                var lastReplaceEpochInBranch by remember { mutableIntStateOf(searchPagination.replaceEpoch) }
+                                LaunchedEffect(searchPagination.replaceEpoch) {
+                                    if (lastReplaceEpochInBranch != searchPagination.replaceEpoch) {
+                                        lastReplaceEpochInBranch = searchPagination.replaceEpoch
                                         searchGridState.scrollToItem(0)
                                     }
                                 }
@@ -1664,7 +1732,7 @@ fun HomeScreen(
                                     galleryKey = "home_search",
                                     handle = timelineHandle,
                                     nodes = timelineNodes,
-                                    page = searchPagination.currentPage,
+                                    page = searchPagination.loadedStartPage,
                                     submissions = searchSubmissions,
                                     resetEpoch = searchResetEpoch,
                                     detailSourceKey = "main_tab_2",
@@ -1718,7 +1786,9 @@ fun HomeScreen(
                                         GalleryPageFooter(
                                             state = searchPagination,
                                             onPrevPage = { viewModel.prevPageForTab(2) },
-                                            onNextPage = { viewModel.nextPageForTab(2) }
+                                            onNextPage = { viewModel.nextPageForTab(2) },
+                                            autoAppendEnabled = autoAppendNextPage,
+                                            onRetryAppend = { viewModel.appendNextPageForTab(2) }
                                         )
                                     }
                                 }
@@ -1729,6 +1799,14 @@ fun HomeScreen(
                                     handle = timelineHandle,
                                     active = (selectedTab == 2),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                AutoAppendNextPageEffect(
+                                    enabled = autoAppendNextPage,
+                                    active = (selectedTab == 2),
+                                    state = searchPagination,
+                                    handle = timelineHandle,
+                                    itemCount = searchSubmissions.size,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(2) }
                                 )
                             }
                         }
@@ -1821,6 +1899,10 @@ fun HomeScreen(
                 animationSpec = tween(250),
                 label = "bottomBarOffset"
             )
+            val bottomBarHeight by androidx.compose.animation.core.animateDpAsState(
+                targetValue = if (LocalHideBottomBarLabels.current) 56.dp else 64.dp,
+                label = "homeBottomBarHeight"
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1828,7 +1910,7 @@ fun HomeScreen(
                     .offset { androidx.compose.ui.unit.IntOffset(0, bottomBarOffset.roundToPx()) }
                     .padding(horizontal = 24.dp, vertical = 20.dp)
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(bottomBarHeight)
             ) {
                 GlassmorphicBottomBar(
                     tabs = bottomBarItems,
@@ -1927,6 +2009,85 @@ fun HomeScreen(
                 .zIndex(10f)
         )
     }
+    }
+}
+
+@Composable
+private fun AutoAppendToggleChip(
+    enabled: Boolean,
+    showLabel: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val accent = MaterialTheme.colorScheme.primary
+    val inactiveColor = if (glassEnabled) Color.White.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentColor by animateColorAsState(
+        targetValue = if (enabled) accent else inactiveColor,
+        label = "autoAppendContentColor"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (enabled) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        label = "autoAppendBgColor"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (enabled) accent.copy(alpha = 0.48f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+        label = "autoAppendBorderColor"
+    )
+
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .then(
+                if (glassEnabled) {
+                    Modifier
+                        .liquidPressFeedback(interactionSource, pressedScale = 0.94f)
+                        .liquidGlassChip(
+                            selected = enabled,
+                            accentColor = accent,
+                            shape = CircleShape
+                        )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(bgColor)
+                        .border(0.9.dp, borderColor, CircleShape)
+                }
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (glassEnabled) performGlassClick(view)
+                    onToggle()
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = if (showLabel) 8.dp else 7.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.AllInclusive,
+                contentDescription = stringResource(R.string.cd_toggle_auto_append),
+                tint = contentColor,
+                modifier = Modifier.size(15.dp)
+            )
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = stringResource(R.string.gallery_auto_append_short),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
     }
 }
 

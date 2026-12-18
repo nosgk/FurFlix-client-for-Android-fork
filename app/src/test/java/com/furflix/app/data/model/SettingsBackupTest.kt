@@ -30,6 +30,8 @@ class SettingsBackupTest {
                 defaultTab = 2,
                 viewMode = GalleryViewMode.MASONRY.name,
                 gridColumns = 3,
+                hideBottomBarLabels = true,
+                autoAppendNextPage = true,
                 detailLayout = "dual",
                 detailSplitPercent = 70,
                 galleryPreloadPageCount = 5
@@ -81,6 +83,8 @@ class SettingsBackupTest {
         assertEquals(true, restored.appearance?.liquidGlass?.enabled)
         assertEquals(LiquidGlassTint.IOS_BLUE, restored.appearance?.liquidGlass?.tint)
         assertEquals(3, restored.browsing?.gridColumns)
+        assertEquals(true, restored.browsing?.hideBottomBarLabels)
+        assertEquals(true, restored.browsing?.autoAppendNextPage)
         assertEquals(600, restored.image?.thumbnailQuality)
         assertEquals("Pictures/FurFlix", restored.downloads?.downloadFolder)
         assertEquals(listOf("spoiler", "ai"), restored.filters?.mutedWords)

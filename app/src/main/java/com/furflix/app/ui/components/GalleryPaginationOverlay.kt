@@ -310,7 +310,7 @@ private fun CollapsedPagerPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        if (state.isPreloading || state.isPreloadingCurrentPage || state.isPageLoading) {
+        if (state.isPreloading || state.isPreloadingCurrentPage || state.isPageLoading || state.isAppendingNextPage) {
             CircularProgressIndicator(
                 modifier = Modifier.size(12.dp),
                 strokeWidth = 1.8.dp,
@@ -793,10 +793,95 @@ fun GalleryPageFooter(
     state: GalleryPaginationState,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoAppendEnabled: Boolean = false,
+    onRetryAppend: (() -> Unit)? = null
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val view = androidx.compose.ui.platform.LocalView.current
+    if (autoAppendEnabled) {
+        val hasRange = state.loadedStartPage < state.currentPage
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when {
+                state.isAppendingNextPage || state.isPageLoading -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = stringResource(R.string.gallery_auto_append_loading, state.currentPage + 1),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (glassEnabled) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                state.preloadError != null && state.hasNext -> {
+                    Text(
+                        text = state.preloadError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    androidx.compose.material3.TextButton(
+                        onClick = { (onRetryAppend ?: onNextPage)() },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_retry),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                !state.hasNext -> {
+                    val endText = if (hasRange) {
+                        stringResource(R.string.gallery_auto_append_end_range, state.loadedStartPage, state.currentPage)
+                    } else {
+                        stringResource(R.string.gallery_auto_append_end, state.currentPage)
+                    }
+                    Text(
+                        text = endText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (glassEnabled) Color.White.copy(alpha = 0.52f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
+                else -> {
+                    val statusText = if (hasRange) {
+                        stringResource(R.string.gallery_auto_append_page_range, state.loadedStartPage, state.currentPage)
+                    } else {
+                        stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
+                    }
+                    Box(
+                        modifier = (if (glassEnabled) {
+                            Modifier.liquidGlassChip()
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        }).clickable { (onRetryAppend ?: onNextPage)() }
+                    ) {
+                        Text(
+                            text = "$statusText · ${stringResource(R.string.gallery_auto_append_load_more)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (glassEnabled) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -864,7 +949,11 @@ fun GalleryPageFooter(
                 color = MaterialTheme.colorScheme.primary
             )
         } else {
-            val badgeText = stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
+            val badgeText = if (state.loadedStartPage < state.currentPage) {
+                stringResource(R.string.gallery_auto_append_page_range, state.loadedStartPage, state.currentPage)
+            } else {
+                stringResource(R.string.gallery_pager_page_badge_unknown, state.currentPage)
+            }
             Box(
                 modifier = if (glassEnabled) {
                     Modifier.liquidGlassChip()

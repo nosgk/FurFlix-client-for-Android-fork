@@ -5,9 +5,20 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.repository.dataStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -22,41 +33,118 @@ class CardStatsCache private constructor(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val mapSerializer = MapSerializer(String.serializer(), CardStats.serializer())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheLock = Any()
+    private val persistMutex = Mutex()
+    private val _state = MutableStateFlow<Map<String, CardStats>>(emptyMap())
+    private val hydrated = CompletableDeferred<Unit>()
+    private var lastRaw: String? = null
+    private var hasLastRaw = false
+    private var lastWrittenRaw: String? = null
+    private var persistJob: Job? = null
 
-    val flow: Flow<Map<String, CardStats>> = context.dataStore.data.map { prefs ->
-        decode(prefs[STORAGE_KEY])
-    }
-
-    /** 一次性快照（统计预热入口用于 TTL/visited 判定，避免订阅整表） */
-    suspend fun snapshot(): Map<String, CardStats> =
-        context.dataStore.data.first()[STORAGE_KEY]?.let { decode(it) } ?: emptyMap()
-
-    suspend fun put(id: String, stats: CardStats) {
-        context.dataStore.edit { prefs ->
-            val current = decode(prefs[STORAGE_KEY])
-            prefs[STORAGE_KEY] = json.encodeToString(mapSerializer, upsert(current, id, stats))
+    init {
+        scope.launch {
+            context.dataStore.data
+                .map { prefs -> prefs[STORAGE_KEY] }
+                .distinctUntilChanged()
+                .collect { raw ->
+                    val decoded = decode(raw)
+                    synchronized(cacheLock) {
+                        if (!hasLastRaw) {
+                            hasLastRaw = true
+                            lastRaw = raw
+                            _state.value = if (_state.value.isNotEmpty()) {
+                                upsertAll(decoded, _state.value)
+                            } else {
+                                decoded
+                            }
+                        } else if (raw != lastWrittenRaw && raw != lastRaw) {
+                            lastRaw = raw
+                            _state.value = decoded
+                        } else {
+                            lastRaw = raw
+                        }
+                    }
+                    hydrated.complete(Unit)
+                }
         }
     }
 
+    /** 内存热流：仅在 [STORAGE_KEY] 真实变化时解码，避免其它偏好写入触发全表反序列化。 */
+    val flow: Flow<Map<String, CardStats>> = _state.asStateFlow()
+
+    /** 一次性快照（统计预热入口用于 TTL/visited 判定，首次加载后直接命中内存）。 */
+    suspend fun snapshot(): Map<String, CardStats> {
+        if (!hydrated.isCompleted) hydrated.await()
+        return _state.value
+    }
+
+    suspend fun put(id: String, stats: CardStats) {
+        if (!hydrated.isCompleted) hydrated.await()
+        synchronized(cacheLock) {
+            _state.value = upsert(_state.value, id, stats)
+            persistJob?.cancel()
+            persistJob = null
+        }
+        persistLatest()
+    }
+
     /**
-     * 批量写入：单次 DataStore 编辑、单次 JSON 序列化。统计预热并发化后回填
-     * 频率显著升高，逐条 put 的全量序列化会成为新瓶颈，故预热侧一律走本入口。
+     * 批量写入：立即更新内存态让卡片零延迟刷新，磁盘落盘合并为单次 JSON 序列化。
      * [preserveVisited] 仅预热链路开启：回填（visited=false）撞上真实到访历史
      * （visited=true）时保留标记只更新计数；显式写 visited 的调用方
      * （如移除浏览历史）必须保持默认关，否则写 false 会被静默吞掉。
      */
     suspend fun putAll(entries: Map<String, CardStats>, preserveVisited: Boolean = false) {
         if (entries.isEmpty()) return
-        context.dataStore.edit { prefs ->
-            val current = decode(prefs[STORAGE_KEY])
-            prefs[STORAGE_KEY] =
-                json.encodeToString(mapSerializer, upsertAll(current, entries, preserveVisited = preserveVisited))
+        if (!hydrated.isCompleted) hydrated.await()
+        synchronized(cacheLock) {
+            _state.value = upsertAll(_state.value, entries, preserveVisited = preserveVisited)
+            if (preserveVisited) {
+                persistJob?.cancel()
+                persistJob = scope.launch {
+                    delay(PERSIST_DEBOUNCE_MS)
+                    persistLatest()
+                }
+            } else {
+                persistJob?.cancel()
+                persistJob = null
+            }
+        }
+        if (!preserveVisited) {
+            persistLatest()
+        }
+    }
+
+    private suspend fun persistLatest() {
+        persistMutex.withLock {
+            val current = _state.value
+            val encoded = if (current.isEmpty()) "" else json.encodeToString(mapSerializer, current)
+            synchronized(cacheLock) {
+                if (encoded == lastWrittenRaw) return
+                lastWrittenRaw = encoded
+            }
+            context.dataStore.edit { prefs ->
+                if (encoded.isEmpty()) prefs.remove(STORAGE_KEY) else prefs[STORAGE_KEY] = encoded
+            }
         }
     }
 
     suspend fun clear() {
-        context.dataStore.edit { prefs ->
-            prefs.remove(STORAGE_KEY)
+        synchronized(cacheLock) {
+            persistJob?.cancel()
+            persistJob = null
+            _state.value = emptyMap()
+            lastRaw = null
+            lastWrittenRaw = ""
+            hasLastRaw = true
+        }
+        hydrated.complete(Unit)
+        persistMutex.withLock {
+            context.dataStore.edit { prefs ->
+                prefs.remove(STORAGE_KEY)
+            }
         }
     }
 
@@ -71,6 +159,7 @@ class CardStatsCache private constructor(private val context: Context) {
 
     companion object {
         private val STORAGE_KEY = stringPreferencesKey("card_stats")
+        private const val PERSIST_DEBOUNCE_MS = 350L
 
         /**
          * 800 条 ≈ 单键 ~60KB，对 DataStore 足够轻。统计预热全面铺开后条目流速

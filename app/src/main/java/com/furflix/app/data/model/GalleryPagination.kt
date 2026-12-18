@@ -51,9 +51,15 @@ data class GalleryPaginationState(
     val contextKey: String = "",
     val paginationMode: GalleryPaginationMode = GalleryPaginationMode.PAGE_NUMBERED,
     val currentPage: Int = 1,
+    /** 当前列表中已衔接的首个页码（未开启连续衔接时等于 [currentPage]）。 */
+    val loadedStartPage: Int = 1,
     val hasNext: Boolean = false,
     val hasPrev: Boolean = false,
     val isPageLoading: Boolean = false,
+    /** 自动衔接下一页正在加载（不触发整页骨架与顶栏刷新指示器）。 */
+    val isAppendingNextPage: Boolean = false,
+    /** 仅在“替换列表”的切页/刷新/切换上下文时自增；连续衔接下一页不自增，避免列表滚回顶部。 */
+    val replaceEpoch: Int = 0,
     val isJumping: Boolean = false,
     val jumpCurrentStep: Int = 0,
     val jumpTotalSteps: Int = 0,

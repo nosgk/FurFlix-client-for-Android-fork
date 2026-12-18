@@ -42,6 +42,10 @@ data class Submission(
     val resolution: String = "",
     val fileSize: String = "",
     val fileType: String = "",
+    // 外链嵌入视频作品（FA `t-video` / `page-content-type-embed`）：iframe 播放地址、平台名与“Open”外链
+    val embedUrl: String = "",
+    val embedPlatform: String = "",
+    val externalUrl: String = "",
     // 作品所属画廊文件夹（view 页 sidebar-lower 的 Folders 区块；空=无/未解析出）
     val folders: List<GalleryFolder> = emptyList(),
     // ── 详情页 minigallery 的定位辅助（仅详情解析填充）──

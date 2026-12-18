@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -50,6 +52,7 @@ import com.furflix.app.data.model.LocalRecommendationEngine
 import com.furflix.app.data.model.RecommendationProfileInsight
 import com.furflix.app.data.model.RecommendationSignalSource
 import com.furflix.app.data.model.WeightedTerm
+import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.ui.components.DottedProgressTrack
 import com.furflix.app.ui.components.DwellCurveChart
 import com.furflix.app.ui.components.ExpressiveBentoCard
@@ -59,6 +62,8 @@ import com.furflix.app.ui.components.ExpressiveStatusPill
 import com.furflix.app.ui.components.MultiArcDonut
 import com.furflix.app.ui.components.ScallopedCookieBadge
 import com.furflix.app.ui.components.SplitCapsuleBar
+import com.furflix.app.ui.components.TriMetricRibbon
+import com.furflix.app.ui.components.UserAvatar
 import com.furflix.app.ui.components.WavyDivider
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -73,7 +78,12 @@ internal fun EngineDetailPage(
     onRequestClear: () -> Unit
 ) {
     val levels = ExplorationLevel.entries
-    val selectedIdx = levels.indexOf(insight.explorationLevel).coerceAtLeast(1)
+    val selectedIdx = levels.indexOf(insight.explorationLevel).let { if (it >= 0) it else 1 }
+    val modeFlavor = when (insight.explorationLevel) {
+        ExplorationLevel.FOCUSED -> stringResource(R.string.user_profile_explore_flavor_focused)
+        ExplorationLevel.BALANCED -> stringResource(R.string.user_profile_explore_flavor_balanced)
+        ExplorationLevel.EXPLORE -> stringResource(R.string.user_profile_explore_flavor_discover)
+    }
 
     ExpressiveBentoCard(
         containerColor = palette.cardHero,
@@ -102,6 +112,19 @@ internal fun EngineDetailPage(
                 palette = palette,
                 onSelect = { onSelectExploration(levels[it]) }
             )
+            Text(
+                text = modeFlavor,
+                fontSize = 12.sp,
+                color = palette.accent,
+                fontWeight = FontWeight.Medium
+            )
+            if (insight.activeShortTermBlendPercent > 38) {
+                Text(
+                    text = stringResource(R.string.user_profile_adaptive_blend_hint, insight.activeShortTermBlendPercent),
+                    fontSize = 11.sp,
+                    color = palette.textSecondary
+                )
+            }
             if (!personalizedEnabled) {
                 Text(stringResource(R.string.user_profile_paused_notice), fontSize = 12.sp, color = palette.error)
             }
@@ -311,6 +334,30 @@ internal fun BehaviorDetailPage(
     insight: RecommendationProfileInsight,
     palette: ExpressiveProfilePalette
 ) {
+    // Reading-time summary ribbon (today / this week / all-time)
+    TriMetricRibbon(
+        items = listOf(
+            Triple(
+                stringResource(R.string.user_profile_read_today),
+                formatDurationCompact(insight.todayDwellMs),
+                palette.accent
+            ),
+            Triple(
+                stringResource(R.string.user_profile_read_week),
+                formatDurationCompact(insight.weekDwellMs),
+                palette.textPrimary
+            ),
+            Triple(
+                stringResource(R.string.user_profile_read_total),
+                formatDurationCompact(insight.totalDwellMs),
+                palette.secondary
+            )
+        ),
+        containerColor = palette.cardRibbon,
+        labelColor = palette.textSecondary,
+        dividerColor = palette.gridLine
+    )
+
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ExpressiveBentoCard(containerColor = palette.cardSoft, corner = 24.dp, modifier = Modifier.weight(1f)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -441,9 +488,19 @@ internal fun TagsDetailPage(
             Text(stringResource(R.string.user_profile_empty_hint), fontSize = 13.sp, color = palette.textSecondary, modifier = Modifier.padding(20.dp))
         } else {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                list.forEach { term ->
+                list.forEachIndexed { idx, term ->
+                    val stat = insight.tagStats[term.key]
+                    val subtitle = if (stat != null) {
+                        stringResource(
+                            R.string.user_profile_tag_stat_sub,
+                            stat.count,
+                            formatDurationCompact(stat.dwellMs),
+                            stat.sharePercent
+                        )
+                    } else null
                     EditableWeightedRow(
-                        label = term.key,
+                        label = "${idx + 1}. #${term.key}",
+                        subtitle = subtitle,
                         term = term,
                         showHotBadge = mode == 0 && term.isShortTermHot,
                         barColor = if (mode == 1) palette.secondary else palette.accentStrong,
@@ -471,38 +528,50 @@ internal fun ArtistsDetailPage(
         if (insight.topArtists.isEmpty()) {
             Text(stringResource(R.string.user_profile_empty_hint), fontSize = 13.sp, color = palette.textSecondary, modifier = Modifier.padding(20.dp))
         } else {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 insight.topArtists.forEachIndexed { idx, term ->
-                    val badgeColor = palette.chartColors[idx % palette.chartColors.size]
+                    val stat = insight.artistStats[term.key]
+                    val displayName = stat?.displayName?.ifBlank { term.key } ?: term.key
+                    val avatarUrl = FurAffinityScraper.resolveAvatarUrl("", term.key)
+                    val meta = if (stat != null) {
+                        stringResource(
+                            R.string.user_profile_artist_stat_sub,
+                            stat.favCount,
+                            formatDurationCompact(stat.dwellMs),
+                            stat.sharePercent
+                        )
+                    } else {
+                        String.format(Locale.US, "%.1f", term.score)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable { onNavigateToUser(term.key) },
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(badgeColor.copy(alpha = if (palette.isDark) 0.25f else 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                term.key.firstOrNull()?.uppercaseChar()?.toString() ?: "@",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeColor
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = "${idx + 1}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (idx < 3) palette.accent else palette.textSecondary,
+                            modifier = Modifier.width(18.dp),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                        )
+                        UserAvatar(
+                            url = avatarUrl,
+                            contentDescription = displayName,
+                            size = 38.dp
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(term.key, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(displayName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    String.format(Locale.US, "%.1f", term.score),
+                                    text = meta,
                                     fontSize = 11.sp,
-                                    color = palette.textSecondary
+                                    color = palette.textSecondary,
+                                    maxLines = 1
                                 )
                             }
-                            DottedProgressTrack(term.normalized, palette.tertiary, palette.barTrack)
+                            DottedProgressTrack(term.normalized, palette.accentStrong, palette.barTrack)
                         }
                         IconButton(onClick = { onSuppressArtist(term.key) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.Close, contentDescription = stringResource(R.string.user_profile_suppress_item), tint = palette.textSecondary, modifier = Modifier.size(16.dp))
@@ -522,6 +591,7 @@ internal fun NegativeDetailPage(
     palette: ExpressiveProfilePalette,
     onRestoreBouncedTag: (String) -> Unit,
     onRestoreBouncedArtist: (String) -> Unit,
+    onRestoreAllBounced: () -> Unit,
     onUnsuppressTag: (String) -> Unit,
     onUnsuppressArtist: (String) -> Unit,
     onNavigateToFilters: () -> Unit
@@ -545,7 +615,51 @@ internal fun NegativeDetailPage(
                 fontSize = 13.sp,
                 color = palette.textSecondary
             )
+            if (insight.protectedBounceCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(CircleShape)
+                        .background(palette.pillSoftBg)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Default.Shield, contentDescription = null, tint = palette.pillSoftFg, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = stringResource(R.string.user_profile_neg_protected_pill, insight.protectedBounceCount),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.pillSoftFg
+                    )
+                }
+            }
+            if (insight.negativeTags.isNotEmpty() || insight.negativeArtists.isNotEmpty() || insight.bounceCount > 0) {
+                FilledTonalButton(
+                    onClick = onRestoreAllBounced,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = palette.pillAccentBg,
+                        contentColor = palette.pillAccentFg
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.user_profile_neg_forgive_all), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
+    }
+
+    ExpressiveBentoCard(containerColor = palette.cardMint, corner = 22.dp, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.user_profile_neg_smart_hint),
+            fontSize = 12.sp,
+            color = palette.textPrimary,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(16.dp)
+        )
     }
 
     // Auto bounce/skip negative tags & artists
@@ -619,7 +733,8 @@ private fun EditableWeightedRow(
     palette: ExpressiveProfilePalette,
     onClick: () -> Unit,
     onDismiss: () -> Unit,
-    dismissCd: String
+    dismissCd: String,
+    subtitle: String? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -650,6 +765,9 @@ private fun EditableWeightedRow(
                     fontSize = 11.sp,
                     color = palette.textSecondary
                 )
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, fontSize = 11.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             DottedProgressTrack(term.normalized, barColor, palette.barTrack)
         }

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,9 +42,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.data.model.LocalRecommendationEngine
@@ -60,6 +64,8 @@ fun ExpressiveBentoCard(
     containerColor: Color,
     modifier: Modifier = Modifier,
     corner: Dp = 24.dp,
+    selected: Boolean = false,
+    selectedBorderColor: Color = Color.Transparent,
     onClick: (() -> Unit)? = null,
     watermarkAlignment: Alignment? = null,
     watermarkColor: Color = Color.Transparent,
@@ -83,6 +89,13 @@ fun ExpressiveBentoCard(
                     Modifier
                         .clip(shape)
                         .background(containerColor, shape)
+                }
+            )
+            .then(
+                if (selected && selectedBorderColor.alpha > 0f) {
+                    Modifier.border(2.dp, selectedBorderColor, shape)
+                } else {
+                    Modifier
                 }
             )
             .clip(shape)
@@ -178,7 +191,10 @@ fun ExpressiveArcGauge(
     textColor: Color,
     modifier: Modifier = Modifier,
     size: Dp = 94.dp,
-    strokeWidth: Dp = 6.5.dp
+    strokeWidth: Dp = 6.5.dp,
+    valueFontSize: TextUnit = 26.sp,
+    showPercent: Boolean = true,
+    unitText: String = "%"
 ) {
     val animated by animateFloatAsState(
         targetValue = (percent.coerceIn(0, 100) / 100f),
@@ -214,18 +230,20 @@ fun ExpressiveArcGauge(
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 text = percent.toString(),
-                fontSize = 26.sp,
+                fontSize = valueFontSize,
                 fontWeight = FontWeight.SemiBold,
                 color = textColor,
                 style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
             )
-            Text(
-                text = "%",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = textColor.copy(alpha = 0.8f),
-                modifier = Modifier.padding(bottom = 4.dp, start = 1.dp)
-            )
+            if (showPercent && unitText.isNotEmpty()) {
+                Text(
+                    text = unitText,
+                    fontSize = (valueFontSize.value * 0.46f).coerceIn(10f, 14f).sp,
+                    fontWeight = FontWeight.Medium,
+                    color = textColor.copy(alpha = 0.8f),
+                    modifier = Modifier.padding(bottom = 4.dp, start = 1.dp)
+                )
+            }
         }
     }
 }
@@ -555,26 +573,30 @@ fun ExpressiveSegmentedPills(
     selectedIndex: Int,
     palette: ExpressiveProfilePalette,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    vibrant: Boolean = true
 ) {
+    val haptic = LocalHapticFeedback.current
+    val activeBg = if (vibrant) palette.pillAccentBg else palette.accentStrong
+    val activeFg = if (vibrant) palette.pillAccentFg else palette.onAccentStrong
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(CircleShape)
-            .background(palette.barTrack.copy(alpha = 0.75f))
+            .background(palette.barTrack.copy(alpha = if (palette.isDark) 0.72f else 0.58f))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             val bg by animateColorAsState(
-                if (selected) palette.accentStrong else Color.Transparent,
-                tween(180),
+                if (selected) activeBg else Color.Transparent,
+                tween(180, easing = FastOutSlowInEasing),
                 label = "segPillBg$index"
             )
             val fg by animateColorAsState(
-                if (selected) palette.onAccentStrong else palette.textPrimary,
-                tween(180),
+                if (selected) activeFg else palette.textPrimary,
+                tween(180, easing = FastOutSlowInEasing),
                 label = "segPillFg$index"
             )
             Box(
@@ -582,14 +604,17 @@ fun ExpressiveSegmentedPills(
                     .weight(1f)
                     .clip(CircleShape)
                     .background(bg)
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 9.dp, horizontal = 8.dp),
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(index)
+                    }
+                    .padding(vertical = 10.dp, horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
                     fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

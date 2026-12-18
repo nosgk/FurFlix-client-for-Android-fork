@@ -37,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.GalleryScrollAnchor
 import com.furflix.app.data.model.Submission
 import kotlinx.coroutines.FlowPreview
@@ -209,8 +210,8 @@ fun buildTimelineNodes(
 
 /**
  * 视口优先的统计调度副作用（Module 2）：
- * 仅在列表处于活跃屏幕（[active] = true）且用户**停滚稳态** 450ms 后，
- * 才取当前可视条目（+ 至多 2 条紧邻卡片，总批 ≤ 14）静默回填统计；
+ * 仅在列表处于活跃屏幕（[active] = true）且用户**停滚稳态** 150ms 后，
+ * 按视觉顺序取当前可视条目（+ 至多 4 条紧邻卡片，总批 ≤ 24）静默回填统计；
  * 一旦开始滑动、切走 tab 或跳往详情页（组合 dispose），立即 cancel 排队协程。
  */
 @Composable
@@ -224,37 +225,97 @@ fun ViewportStatsWarmEffect(
     val latestSubmissions by rememberUpdatedState(submissions)
     val latestCallback by rememberUpdatedState(onWarmVisibleIds)
     val latestIndexOffset by rememberUpdatedState(indexOffset)
+    val listHeadId = submissions.firstOrNull()?.id.orEmpty()
+    val listSize = submissions.size
 
-    LaunchedEffect(active, handle) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(active, handle, listHeadId, listSize) {
+        if (!active || listSize == 0) return@LaunchedEffect
         var warmJob: Job? = null
         snapshotFlow {
             handle.isScrollInProgress to handle.visibleItemIndices()
-        }.collectLatest { (scrolling, visibleIndices) ->
+        }.distinctUntilChanged().collectLatest { (scrolling, visibleIndices) ->
             warmJob?.cancel()
             warmJob = null
             if (scrolling || visibleIndices.isEmpty()) return@collectLatest
             val list = latestSubmissions
             if (list.isEmpty()) return@collectLatest
             warmJob = launch {
-                delay(450L)
+                delay(150L)
                 val offset = latestIndexOffset
-                val firstSubIdx = visibleIndices.minOfOrNull { it - offset }?.coerceAtLeast(0) ?: 0
-                val lastSubIdx = visibleIndices.maxOfOrNull { it - offset } ?: firstSubIdx
+                val sortedVisible = visibleIndices.sorted()
+                val firstSubIdx = sortedVisible.minOfOrNull { it - offset }?.coerceAtLeast(0) ?: 0
+                val lastSubIdx = sortedVisible.maxOfOrNull { it - offset } ?: firstSubIdx
                 val targetIds = buildList {
-                    for (idx in visibleIndices) {
+                    for (idx in sortedVisible) {
                         val subIdx = idx - offset
                         if (subIdx in list.indices) add(list[subIdx].id)
                     }
-                    // 仅保留极小邻近窗口（可视末尾紧邻后 2 条），其余一律按需再拉
-                    for (extra in 1..2) {
+                    // 紧邻可视末尾 4 条预读，顺滑滚动时更快点亮
+                    for (extra in 1..4) {
                         val subIdx = lastSubIdx + extra
                         if (subIdx in list.indices) add(list[subIdx].id)
                     }
-                }.distinct().take(14)
+                }.distinct().take(24)
                 if (targetIds.isNotEmpty()) {
                     latestCallback(targetIds)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 自动衔接下一页副作用：开启后当用户滚到列表底部附近（距末尾 ≤ [threshold] 项）时，
+ * 自动触发 [onAppendNextPage] 将下一页无缝追加到当前列表，不重置滚动位置。
+ * 每页最多触发一次；遇到加载错误时暂停自动触发，待用户点重试或重开开关后恢复。
+ */
+@Composable
+fun AutoAppendNextPageEffect(
+    enabled: Boolean,
+    active: Boolean,
+    state: GalleryPaginationState,
+    handle: GalleryScrollHandle,
+    itemCount: Int,
+    indexOffset: Int = 0,
+    threshold: Int = 6,
+    onAppendNextPage: () -> Unit
+) {
+    val latestOnAppend by rememberUpdatedState(onAppendNextPage)
+    val latestItemCount by rememberUpdatedState(itemCount)
+    val latestOffset by rememberUpdatedState(indexOffset)
+    var lastTriggeredPage by remember(state.contextKey, state.replaceEpoch, enabled) {
+        mutableIntStateOf(0)
+    }
+
+    LaunchedEffect(
+        enabled,
+        active,
+        state.contextKey,
+        state.currentPage,
+        state.hasNext,
+        state.isPageLoading,
+        state.isAppendingNextPage,
+        state.preloadError,
+        state.replaceEpoch,
+        itemCount
+    ) {
+        if (!enabled || !active || !state.hasNext || state.isPageLoading ||
+            state.isAppendingNextPage || state.preloadError != null || itemCount <= 0
+        ) {
+            return@LaunchedEffect
+        }
+        if (lastTriggeredPage == state.currentPage) return@LaunchedEffect
+        snapshotFlow {
+            val lastVisible = handle.visibleItemIndices().maxOrNull() ?: -1
+            lastVisible to handle.totalCount
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            val count = latestItemCount
+            if (count <= 0 || total <= 0 || lastVisible < 0) return@collect
+            val lastSubIdx = lastVisible - latestOffset
+            val triggerAt = (count - threshold.coerceAtLeast(1)).coerceAtLeast(0)
+            if (lastSubIdx >= triggerAt && lastTriggeredPage != state.currentPage) {
+                lastTriggeredPage = state.currentPage
+                latestOnAppend()
             }
         }
     }

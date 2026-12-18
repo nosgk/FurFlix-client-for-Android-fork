@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LensBlur
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
+import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -109,6 +110,7 @@ fun AppearanceSettingsScreen(
     val detailSplit by repository.detailSplitFlow.collectAsState(initial = FurRepository.DETAIL_SPLIT_DEFAULT)
     val textScale by repository.textScaleFlow.collectAsState(initial = 1f)
     val autoHideBars by repository.hideBarsOnScrollFlow.collectAsState(initial = true)
+    val hideBottomBarLabels by repository.hideBottomBarLabelsState.collectAsState()
     val rememberTimeline by repository.rememberTimelinePositionState.collectAsState()
     val defaultTab by repository.defaultTabFlow.collectAsState(initial = 0)
     val splashBannerRefresh by repository.splashBannerRefreshFlow.collectAsState(initial = true)
@@ -554,6 +556,18 @@ fun AppearanceSettingsScreen(
                     subtitle = stringResource(R.string.settings_auto_hide_bars_desc),
                     checked = autoHideBars,
                     onCheckedChange = { scope.launch { repository.saveHideBarsOnScroll(it) } }
+                )
+
+                CardInnerDivider()
+
+                // 隐藏悬浮底栏文字说明
+                AppearanceSwitchRow(
+                    icon = Icons.Default.SubtitlesOff,
+                    iconColor = Color(0xFFEC407A),
+                    title = stringResource(R.string.settings_hide_bottom_bar_labels),
+                    subtitle = stringResource(R.string.settings_hide_bottom_bar_labels_desc),
+                    checked = hideBottomBarLabels,
+                    onCheckedChange = { scope.launch { repository.saveHideBottomBarLabels(it) } }
                 )
 
                 CardInnerDivider()

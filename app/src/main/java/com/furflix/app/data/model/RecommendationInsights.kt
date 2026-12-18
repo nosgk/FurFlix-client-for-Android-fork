@@ -1,5 +1,7 @@
 package com.furflix.app.data.model
 
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -23,7 +25,8 @@ object RecommendationInsights {
         mutedWordCount: Int,
         blockedArtistCount: Int,
         maxStoreCapacity: Int = 300,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
     ): RecommendationProfileInsight {
         val countsBySource = LinkedHashMap<RecommendationSignalSource, Int>()
         for (src in RecommendationSignalSource.entries) countsBySource[src] = 0
@@ -168,8 +171,9 @@ object RecommendationInsights {
 
         val suppressedTagSet = storeState.suppressedTags.toSet()
         val suppressedArtistSet = storeState.suppressedArtists.toSet()
+        val topFiveTagSet = profile.topSeedTags(limit = 5, preferSpecific = true).toSet()
         val negativeTags = toWeightedTerms(
-            profile.negativeTagWeights.filterKeys { it !in suppressedTagSet },
+            profile.negativeTagWeights.filterKeys { it !in suppressedTagSet && it !in topFiveTagSet },
             limit = 16,
             preferSpecific = false
         )
@@ -179,7 +183,37 @@ object RecommendationInsights {
             preferSpecific = false
         )
 
+        val allEvents = RecommendationReportBuilder.collectUnifiedEvents(storeState.activityLog, allSeeds)
+        val reserve = RecommendationReportBuilder.computeReserveStatus(allEvents, nowMs = nowMs, zoneId = zoneId)
+        val tenDayBars = RecommendationReportBuilder.buildTenDayBars(allEvents, zoneId = zoneId, nowMs = nowMs)
+        val streakDays = RecommendationReportBuilder.computeStreakDays(allEvents, zoneId = zoneId, nowMs = nowMs)
+        val (weekStart, weekEnd) = RecommendationReportBuilder.presetDateRange(BriefRangePreset.WEEK, 0, zoneId, nowMs)
+        val weekReport = RecommendationReportBuilder.buildBriefReport(allEvents, weekStart, weekEnd, zoneId, nowMs)
+        val todayDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        var todayPositiveCount = 0
+        var totalEventDwell = 0L
+        var ratedCount = 0
+        var adultCount = 0
+        val hourHist = IntArray(24)
+        for (ev in allEvents) {
+            if (ev.source == RecommendationSignalSource.BOUNCE) continue
+            totalEventDwell += ev.dwellMs
+            val zdt = Instant.ofEpochMilli(ev.tsMs).atZone(zoneId)
+            hourHist[zdt.hour.coerceIn(0, 23)]++
+            if (zdt.toLocalDate() == todayDate) todayPositiveCount++
+            val r = ev.rating.trim()
+            if (r.isNotEmpty()) {
+                ratedCount++
+                if (r.equals("adult", ignoreCase = true) || r.equals("mature", ignoreCase = true)) adultCount++
+            }
+        }
+        val peakHour = if (hourHist.any { it > 0 }) hourHist.indices.maxByOrNull { hourHist[it] } ?: -1 else -1
+        val adultSharePercent = if (ratedCount > 0) ((adultCount * 100.0) / ratedCount).roundToInt().coerceIn(0, 100) else 0
+        val artistStatsMap = RecommendationReportBuilder.aggregateArtists(allEvents, limit = 60).associateBy { it.slug }
+        val tagStatsMap = RecommendationReportBuilder.aggregateTags(allEvents, limit = 80).associateBy { it.tag }
+
         val hasAnyStoredData = storeState.seeds.isNotEmpty() ||
+            storeState.activityLog.isNotEmpty() ||
             storeState.impressions.isNotEmpty() ||
             storeState.suppressedTags.isNotEmpty() ||
             storeState.suppressedArtists.isNotEmpty() ||
@@ -228,7 +262,24 @@ object RecommendationInsights {
             blockedArtistCount = blockedArtistCount,
             recallPlan = recallPlan,
             explorationLevel = ExplorationLevel.fromKey(storeState.explorationLevel),
-            hasAnyStoredData = hasAnyStoredData
+            hasAnyStoredData = hasAnyStoredData,
+            totalDwellMs = max(dwellSum, totalEventDwell),
+            todayDwellMs = reserve.todayDwellMs,
+            weekDwellMs = weekReport.totalDwellMs,
+            todayPositiveCount = todayPositiveCount,
+            streakDays = streakDays,
+            peakHour = peakHour,
+            adultSharePercent = adultSharePercent,
+            activeShortTermBlendPercent = (profile.activeShortTermBlend * 100.0).roundToInt().coerceIn(0, 100),
+            protectedBounceCount = profile.protectedBounceTags.size,
+            ignoredBounceCount = storeState.ignoredBounceTags.size + storeState.ignoredBounceArtists.size,
+            reserve = reserve,
+            tenDayBars = tenDayBars,
+            weekBriefScore = weekReport.score,
+            weekBriefGrade = weekReport.grade,
+            artistStats = artistStatsMap,
+            tagStats = tagStatsMap,
+            allEvents = allEvents
         )
     }
 

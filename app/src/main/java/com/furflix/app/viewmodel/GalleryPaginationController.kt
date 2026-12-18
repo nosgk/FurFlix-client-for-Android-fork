@@ -40,6 +40,7 @@ class GalleryPaginationController(
     private val scope: CoroutineScope,
     private val cache: GalleryPageStore = GalleryPageCache.store,
     private val onPageApplied: (GalleryPagePayload) -> Unit,
+    private val onPageAppended: ((GalleryPagePayload) -> Unit)? = null,
     private val onLoadingChanged: (Boolean) -> Unit = {},
     private val onPageLoadError: (Throwable) -> Unit = {},
     private val onFirstPageFetchedFromNetwork: ((GalleryPagePayload) -> Unit)? = null
@@ -67,10 +68,17 @@ class GalleryPaginationController(
 
         /** 「预热本页」失败（网络/限流，保留已完成进度，可直接重试） */
         data object WarmCurrentPage : FailedAction
+
+        /** 自动衔接下一页失败（保留当前已加载列表，可直接重试追加） */
+        data object AppendNextPage : FailedAction
     }
 
     private var activePage = 1
+    private var loadedStartPage = 1
     private var isPageLoading = false
+    private var isAppendingNextPage = false
+    private var replaceEpoch = 0
+    private var reachedEndAtPage: Int? = null
     private var isJumping = false
     private var jumpCurrentStep = 0
     private var jumpTotalSteps = 0
@@ -122,7 +130,11 @@ class GalleryPaginationController(
         currentContextKey = contextKey
         currentMode = mode
         activePage = 1
+        loadedStartPage = 1
         isPageLoading = false
+        isAppendingNextPage = false
+        replaceEpoch++
+        reachedEndAtPage = null
         isJumping = false
         jumpCurrentStep = 0
         jumpTotalSteps = 0
@@ -153,6 +165,8 @@ class GalleryPaginationController(
         }
         if (contextKey == currentContextKey) {
             activePage = 1
+            loadedStartPage = 1
+            isAppendingNextPage = false
             onPageApplied(payload)
             emitState()
             syncExistingCachedThumbsAsync(contextKey, payload.page, payload.submissions)
@@ -171,6 +185,7 @@ class GalleryPaginationController(
         cancelPreloadInternal()
         cancelCurrentPageWarmInternal()
         pageJob?.cancel()
+        isAppendingNextPage = false
         preloadError = null
 
         val targetPage = GalleryPaginationLogic.clampJumpPage(page)
@@ -179,7 +194,10 @@ class GalleryPaginationController(
             val cached = cache.getPage(ctxKey, targetPage)
             if (cached != null) {
                 AppLog.debug("GalleryPager", "Cache hit page=$targetPage ctx=${ctxKey.take(64)} items=${cached.submissions.size}")
+                val shouldResetScroll = targetPage != activePage || loadedStartPage != targetPage
                 activePage = targetPage
+                loadedStartPage = targetPage
+                if (shouldResetScroll) replaceEpoch++
                 cache.setActivePage(ctxKey, targetPage)
                 isPageLoading = false
                 onLoadingChanged(false)
@@ -191,6 +209,7 @@ class GalleryPaginationController(
             }
         } else if (targetPage == 1) {
             reachedEndByPreload = false
+            reachedEndAtPage = null
         }
 
         AppLog.info(
@@ -222,7 +241,16 @@ class GalleryPaginationController(
                     return@launch
                 }
 
+                val shouldResetScroll = payload.page != activePage || loadedStartPage != payload.page
                 activePage = payload.page
+                loadedStartPage = payload.page
+                if (shouldResetScroll) replaceEpoch++
+                if (payload.hasNext) {
+                    val end = reachedEndAtPage
+                    if (end != null && end <= payload.page) reachedEndAtPage = null
+                } else {
+                    reachedEndAtPage = payload.page
+                }
                 AppLog.info(
                     "GalleryPager",
                     "Page loaded page=${payload.page} items=${payload.submissions.size} hasNext=${payload.hasNext}"
@@ -274,9 +302,107 @@ class GalleryPaginationController(
 
     fun nextPage() {
         val st = _state.value
-        if (st.isPageLoading) return
+        if (st.isPageLoading || st.isAppendingNextPage) return
         if (!st.hasNext && cache.getPage(currentContextKey, st.currentPage + 1) == null) return
         loadPage(st.currentPage + 1, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+    }
+
+    /**
+     * 无缝衔接下一页：保留当前已加载列表，将 `activePage + 1` 追加到末尾（不递增 [replaceEpoch]）。
+     * 若未提供 [onPageAppended] 回调，则退化为标准 [nextPage]。
+     */
+    fun appendNextPage() {
+        val appendHandler = onPageAppended
+        if (appendHandler == null) {
+            nextPage()
+            return
+        }
+        val ctxKey = currentContextKey
+        val fetcher = currentFetcher ?: return
+        if (ctxKey.isEmpty() || isPageLoading || isAppendingNextPage) return
+        val st = _state.value
+        val targetPage = activePage + 1
+        val cached = cache.getPage(ctxKey, targetPage)
+        if (!st.hasNext && cached == null) return
+
+        preloadError = null
+        if (cached != null) {
+            AppLog.debug("GalleryPager", "Append cache hit page=$targetPage ctx=${ctxKey.take(64)} items=${cached.submissions.size}")
+            activePage = targetPage
+            cache.setActivePage(ctxKey, targetPage)
+            lastFailedAction = null
+            if (!cached.hasNext) reachedEndAtPage = targetPage
+            val cachedPayload = cached.toPayload()
+            appendHandler(cachedPayload)
+            emitState()
+            syncExistingCachedThumbsAsync(ctxKey, targetPage, cachedPayload.submissions)
+            return
+        }
+
+        cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
+        AppLog.info("GalleryPager", "Appending page=$targetPage mode=$currentMode ctx=${ctxKey.take(64)}")
+        pageJob = scope.launch {
+            isAppendingNextPage = true
+            lastFailedAction = null
+            emitState()
+            try {
+                val cursorUrl = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
+                    resolveCursorForPage(ctxKey, targetPage, fetcher)
+                } else {
+                    null
+                }
+                if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1 && cursorUrl == null) {
+                    if (ctxKey == currentContextKey) {
+                        reachedEndAtPage = activePage
+                        reachedEndByPreload = true
+                    }
+                    return@launch
+                }
+                val payload = withTimeout(PAGE_FETCH_TIMEOUT_MS) {
+                    fetcher.invoke(targetPage, cursorUrl)
+                }
+                if (ctxKey != currentContextKey) return@launch
+
+                if (payload.submissions.isEmpty() && !payload.hasNext) {
+                    reachedEndAtPage = activePage
+                    reachedEndByPreload = true
+                    return@launch
+                }
+
+                activePage = payload.page
+                cache.putVisitedPage(ctxKey, payload)
+                GalleryPageCache.persistAsync(context)
+                if (!payload.hasNext) {
+                    reachedEndAtPage = payload.page
+                    reachedEndByPreload = true
+                }
+                appendHandler(payload)
+                syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
+            } catch (e: TimeoutCancellationException) {
+                if (ctxKey == currentContextKey) {
+                    AppLog.warning("GalleryPager", "Append timed out page=$targetPage ctx=${ctxKey.take(64)}")
+                    lastFailedAction = FailedAction.AppendNextPage
+                    preloadError = context.getString(R.string.gallery_preload_error_timeout)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ctxKey == currentContextKey) {
+                    AppLog.warning(
+                        "GalleryPager",
+                        "Append failed page=$targetPage: ${e.javaClass.simpleName}: ${e.message}"
+                    )
+                    lastFailedAction = FailedAction.AppendNextPage
+                    preloadError = formatError(e)
+                }
+            } finally {
+                if (ctxKey == currentContextKey) {
+                    isAppendingNextPage = false
+                    emitState()
+                }
+            }
+        }
     }
 
     fun prevPage() {
@@ -299,6 +425,7 @@ class GalleryPaginationController(
             )
             is FailedAction.Preload -> preloadNextPages(action.count)
             FailedAction.WarmCurrentPage -> preloadCurrentPage()
+            FailedAction.AppendNextPage -> appendNextPage()
             null -> loadPage(activePage, forceNetwork = true)
         }
     }
@@ -587,6 +714,10 @@ class GalleryPaginationController(
             cache.clearContext(currentContextKey)
         }
         activePage = 1
+        loadedStartPage = 1
+        isAppendingNextPage = false
+        replaceEpoch++
+        reachedEndAtPage = null
         reachedEndByPreload = false
         preloadError = null
         emitState()
@@ -709,16 +840,20 @@ class GalleryPaginationController(
         val currentEntry = if (ctxKey.isNotEmpty()) cache.getPage(ctxKey, activePage) else null
         val cachedPages = if (ctxKey.isNotEmpty()) cache.getCachedPageNumbers(ctxKey) else emptyList()
         val cachedCount = if (ctxKey.isNotEmpty()) cache.getCachedWorksCount(ctxKey) else 0
-        val hasNext = currentEntry?.hasNext ?: false
+        val endPage = reachedEndAtPage
+        val hasNext = (currentEntry?.hasNext ?: false) && (endPage == null || activePage < endPage)
         val hasPrev = activePage > 1
 
         _state.value = GalleryPaginationState(
             contextKey = ctxKey,
             paginationMode = currentMode,
             currentPage = activePage,
+            loadedStartPage = loadedStartPage.coerceAtMost(activePage),
             hasNext = hasNext,
             hasPrev = hasPrev,
             isPageLoading = isPageLoading,
+            isAppendingNextPage = isAppendingNextPage,
+            replaceEpoch = replaceEpoch,
             isJumping = isJumping,
             jumpCurrentStep = jumpCurrentStep,
             jumpTotalSteps = jumpTotalSteps,

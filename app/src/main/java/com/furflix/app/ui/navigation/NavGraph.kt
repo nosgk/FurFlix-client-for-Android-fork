@@ -18,15 +18,18 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.furflix.app.data.local.KnownFavoritesStore
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.remote.FaLink
 import com.furflix.app.data.remote.parseFaLink
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.player.PlaybackController
 import com.furflix.app.ui.components.LocalDetailImageQuality
+import com.furflix.app.ui.components.LocalHideBottomBarLabels
 import com.furflix.app.ui.components.LocalImageFidelity
 import com.furflix.app.ui.components.LocalImageFidelityThumbnails
 import com.furflix.app.ui.components.LocalImageInterpolation
+import com.furflix.app.ui.components.LocalKnownFavoriteIds
 import com.furflix.app.ui.components.LocalThumbnailQuality
 import com.furflix.app.ui.components.MiniPlayerOverlay
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
@@ -147,13 +150,23 @@ fun FurFlixNavGraph(
         FurRepository.getInstance(appContext).imageFidelityThumbnailsFlow
     }
     val imageFidelityThumbnails by fidelityThumbsFlow.collectAsState(initial = false)
+    val hideBottomBarLabelsFlow = remember {
+        FurRepository.getInstance(appContext).hideBottomBarLabelsState
+    }
+    val hideBottomBarLabels by hideBottomBarLabelsFlow.collectAsState()
+    val knownFavoritesFlow = remember {
+        KnownFavoritesStore.getInstance(appContext).flow
+    }
+    val knownFavoriteIds by knownFavoritesFlow.collectAsState()
 
     CompositionLocalProvider(
         LocalThumbnailQuality provides thumbnailQuality,
         LocalDetailImageQuality provides detailImageQuality,
         LocalImageInterpolation provides imageInterpolation,
         LocalImageFidelity provides imageFidelity,
-        LocalImageFidelityThumbnails provides imageFidelityThumbnails
+        LocalImageFidelityThumbnails provides imageFidelityThumbnails,
+        LocalHideBottomBarLabels provides hideBottomBarLabels,
+        LocalKnownFavoriteIds provides knownFavoriteIds
     ) {
         // CF 验证处理：抓取链路命中拦截时全局处理。相位机分两段——挑战先走
         // 无 UI 的静默验证（CloudflareSilentVerifier，用户只看到顶部小横幅），
@@ -480,6 +493,7 @@ fun FurFlixNavGraph(
                 onNavigateToTag = { tag -> navController.navigate(Routes.tagSearch("@keywords $tag")) },
                 onNavigateToUser = { username -> navController.navigate(Routes.userProfile(username)) },
                 onNavigateToFilters = { navController.navigate(Routes.FILTERS_SETTINGS) },
+                onNavigateToPost = { id -> navController.navigate(Routes.postDetail(id, "main")) },
                 viewModel = mainViewModel
             )
         }

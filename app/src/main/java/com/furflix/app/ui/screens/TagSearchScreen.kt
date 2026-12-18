@@ -44,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import com.furflix.app.R
 import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.ui.components.AutoAppendNextPageEffect
 import com.furflix.app.ui.components.GalleryPageFooter
 import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.LiveScrollSourceEffect
@@ -97,6 +98,7 @@ fun TagSearchScreen(
     )
     val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
     val pagerOffsetDp by repository.galleryPagerOffsetFlow.collectAsState(initial = -12f to 68f)
+    val autoAppendNextPage by repository.autoAppendNextPageState.collectAsState()
     // 搜索结果视图与列数读预热热流 StateFlow，详情页返回首帧零闪烁
     val searchView by repository.searchViewModeState.collectAsState()
     var pendingSearchView by remember { mutableStateOf<com.furflix.app.data.model.SearchResultView?>(null) }
@@ -425,10 +427,10 @@ fun TagSearchScreen(
                             LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
                                 staggeredState.firstVisibleItemIndex to staggeredState.firstVisibleItemScrollOffset
                             }
-                            var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
-                            LaunchedEffect(paginationState.currentPage) {
-                                if (lastPageInBranch != paginationState.currentPage) {
-                                    lastPageInBranch = paginationState.currentPage
+                            var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                            LaunchedEffect(paginationState.replaceEpoch) {
+                                if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                                    lastReplaceEpochInBranch = paginationState.replaceEpoch
                                     staggeredState.scrollToItem(0)
                                 }
                             }
@@ -440,11 +442,19 @@ fun TagSearchScreen(
                                 active = true,
                                 onWarmVisibleIds = mainViewModel::warmVisibleStats
                             )
+                            AutoAppendNextPageEffect(
+                                enabled = autoAppendNextPage,
+                                active = true,
+                                state = paginationState,
+                                handle = timelineHandle,
+                                itemCount = submissions.size,
+                                onAppendNextPage = { viewModel.appendNextPage() }
+                            )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
-                                page = paginationState.currentPage,
+                                page = paginationState.loadedStartPage,
                                 submissions = submissions,
                                 resetEpoch = scrollResetEpoch,
                                 detailSourceKey = pageSource,
@@ -474,7 +484,9 @@ fun TagSearchScreen(
                                     GalleryPageFooter(
                                         state = paginationState,
                                         onPrevPage = { viewModel.prevPage() },
-                                        onNextPage = { viewModel.nextPage() }
+                                        onNextPage = { viewModel.nextPage() },
+                                        autoAppendEnabled = autoAppendNextPage,
+                                        onRetryAppend = { viewModel.appendNextPage() }
                                     )
                                 }
                             }
@@ -486,10 +498,10 @@ fun TagSearchScreen(
                             LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
                                 listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
                             }
-                            var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
-                            LaunchedEffect(paginationState.currentPage) {
-                                if (lastPageInBranch != paginationState.currentPage) {
-                                    lastPageInBranch = paginationState.currentPage
+                            var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                            LaunchedEffect(paginationState.replaceEpoch) {
+                                if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                                    lastReplaceEpochInBranch = paginationState.replaceEpoch
                                     listState.scrollToItem(0)
                                 }
                             }
@@ -501,11 +513,19 @@ fun TagSearchScreen(
                                 active = true,
                                 onWarmVisibleIds = mainViewModel::warmVisibleStats
                             )
+                            AutoAppendNextPageEffect(
+                                enabled = autoAppendNextPage,
+                                active = true,
+                                state = paginationState,
+                                handle = timelineHandle,
+                                itemCount = submissions.size,
+                                onAppendNextPage = { viewModel.appendNextPage() }
+                            )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
-                                page = paginationState.currentPage,
+                                page = paginationState.loadedStartPage,
                                 submissions = submissions,
                                 resetEpoch = scrollResetEpoch,
                                 detailSourceKey = pageSource,
@@ -529,7 +549,9 @@ fun TagSearchScreen(
                                     GalleryPageFooter(
                                         state = paginationState,
                                         onPrevPage = { viewModel.prevPage() },
-                                        onNextPage = { viewModel.nextPage() }
+                                        onNextPage = { viewModel.nextPage() },
+                                        autoAppendEnabled = autoAppendNextPage,
+                                        onRetryAppend = { viewModel.appendNextPage() }
                                     )
                                 }
                             }
@@ -541,10 +563,10 @@ fun TagSearchScreen(
                             LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
                                 gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
                             }
-                            var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
-                            LaunchedEffect(paginationState.currentPage) {
-                                if (lastPageInBranch != paginationState.currentPage) {
-                                    lastPageInBranch = paginationState.currentPage
+                            var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                            LaunchedEffect(paginationState.replaceEpoch) {
+                                if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                                    lastReplaceEpochInBranch = paginationState.replaceEpoch
                                     gridState.scrollToItem(0)
                                 }
                             }
@@ -556,11 +578,19 @@ fun TagSearchScreen(
                                 active = true,
                                 onWarmVisibleIds = mainViewModel::warmVisibleStats
                             )
+                            AutoAppendNextPageEffect(
+                                enabled = autoAppendNextPage,
+                                active = true,
+                                state = paginationState,
+                                handle = timelineHandle,
+                                itemCount = submissions.size,
+                                onAppendNextPage = { viewModel.appendNextPage() }
+                            )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
                                 handle = timelineHandle,
                                 nodes = timelineNodes,
-                                page = paginationState.currentPage,
+                                page = paginationState.loadedStartPage,
                                 submissions = submissions,
                                 resetEpoch = scrollResetEpoch,
                                 detailSourceKey = pageSource,
@@ -595,7 +625,9 @@ fun TagSearchScreen(
                                     GalleryPageFooter(
                                         state = paginationState,
                                         onPrevPage = { viewModel.prevPage() },
-                                        onNextPage = { viewModel.nextPage() }
+                                        onNextPage = { viewModel.nextPage() },
+                                        autoAppendEnabled = autoAppendNextPage,
+                                        onRetryAppend = { viewModel.appendNextPage() }
                                     )
                                 }
                             }

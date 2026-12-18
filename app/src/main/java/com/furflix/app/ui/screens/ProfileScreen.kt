@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.furflix.app.ui.components.AutoAppendNextPageEffect
 import com.furflix.app.ui.components.CustomTabRow
 import com.furflix.app.ui.components.EmptyState
 import com.furflix.app.ui.components.ErrorState
@@ -145,6 +146,7 @@ fun ProfileScreen(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
     )
     val pagerCollapsed by repository.galleryPagerCollapsedFlow.collectAsState(initial = false)
+    val autoAppendNextPage by repository.autoAppendNextPageState.collectAsState()
     val warmingSpec = rememberThumbnailWarmingSpec(
         columnsPref = columnsPref,
         compact = viewMode != GalleryViewMode.LIST,
@@ -391,6 +393,8 @@ fun ProfileScreen(
                     },
                     onPrevPage = { viewModel.prevFavoritesPage() },
                     onNextPage = { viewModel.nextFavoritesPage() },
+                    autoAppendEnabled = autoAppendNextPage && pagerState.currentPage == 0,
+                    onAppendNextPage = { viewModel.appendNextFavoritesPage() },
                     onJumpToPage = { targetPage -> viewModel.jumpToFavoritesPage(targetPage) },
                     onPreloadCountChange = { count ->
                         coroutineScope.launch { repository.savePreloadPageCount(count) }
@@ -507,6 +511,8 @@ private fun FavoritesContent(
     onTogglePagerCollapse: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    autoAppendEnabled: Boolean = false,
+    onAppendNextPage: () -> Unit = onNextPage,
     onJumpToPage: (Int) -> Unit,
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
@@ -599,6 +605,8 @@ private fun FavoritesContent(
                     paginationState = paginationState,
                     onPrevPage = onPrevPage,
                     onNextPage = onNextPage,
+                    autoAppendEnabled = autoAppendEnabled,
+                    onAppendNextPage = onAppendNextPage,
                     onNavigateToPost = onNavigateToPost,
                     onNavigateToUser = onNavigateToUser,
                     onRefresh = onRefresh,
@@ -629,6 +637,8 @@ private fun MyFavoritesContent(
     paginationState: GalleryPaginationState,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    autoAppendEnabled: Boolean = false,
+    onAppendNextPage: () -> Unit = onNextPage,
     onNavigateToPost: (String) -> Unit,
     onNavigateToUser: (String) -> Unit,
     onRefresh: () -> Unit = {},
@@ -676,10 +686,10 @@ private fun MyFavoritesContent(
                 when (mode) {
                     GalleryViewMode.MASONRY -> {
                         val staggeredState = rememberLazyStaggeredGridState()
-                        var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
-                        LaunchedEffect(paginationState.currentPage) {
-                            if (lastPageInBranch != paginationState.currentPage) {
-                                lastPageInBranch = paginationState.currentPage
+                        var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                        LaunchedEffect(paginationState.replaceEpoch) {
+                            if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                                lastReplaceEpochInBranch = paginationState.replaceEpoch
                                 staggeredState.scrollToItem(0)
                             }
                         }
@@ -697,11 +707,19 @@ private fun MyFavoritesContent(
                             active = true,
                             onWarmVisibleIds = onWarmVisibleStats
                         )
+                        AutoAppendNextPageEffect(
+                            enabled = autoAppendEnabled,
+                            active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                            state = paginationState,
+                            handle = timelineHandle,
+                            itemCount = displaySubmissions.size,
+                            onAppendNextPage = onAppendNextPage
+                        )
                         GalleryScrollMemory(
                             galleryKey = "profile_favorites",
                             handle = timelineHandle,
                             nodes = timelineNodes,
-                            page = paginationState.currentPage,
+                            page = paginationState.loadedStartPage,
                             submissions = displaySubmissions,
                             detailSourceKey = "favorites",
                             modifier = Modifier.fillMaxSize()
@@ -752,7 +770,9 @@ private fun MyFavoritesContent(
                                     GalleryPageFooter(
                                         state = paginationState,
                                         onPrevPage = onPrevPage,
-                                        onNextPage = onNextPage
+                                        onNextPage = onNextPage,
+                                        autoAppendEnabled = autoAppendEnabled,
+                                        onRetryAppend = onAppendNextPage
                                     )
                                 }
                             }
@@ -762,10 +782,10 @@ private fun MyFavoritesContent(
                     }
                     GalleryViewMode.GRID -> {
                     val gridState = rememberLazyGridState()
-                    var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
-                    LaunchedEffect(paginationState.currentPage) {
-                        if (lastPageInBranch != paginationState.currentPage) {
-                            lastPageInBranch = paginationState.currentPage
+                    var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                    LaunchedEffect(paginationState.replaceEpoch) {
+                        if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                            lastReplaceEpochInBranch = paginationState.replaceEpoch
                             gridState.scrollToItem(0)
                         }
                     }
@@ -783,11 +803,19 @@ private fun MyFavoritesContent(
                         active = true,
                         onWarmVisibleIds = onWarmVisibleStats
                     )
+                    AutoAppendNextPageEffect(
+                        enabled = autoAppendEnabled,
+                        active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                        state = paginationState,
+                        handle = timelineHandle,
+                        itemCount = displaySubmissions.size,
+                        onAppendNextPage = onAppendNextPage
+                    )
                     GalleryScrollMemory(
                         galleryKey = "profile_favorites",
                         handle = timelineHandle,
                         nodes = timelineNodes,
-                        page = paginationState.currentPage,
+                        page = paginationState.loadedStartPage,
                         submissions = displaySubmissions,
                         detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
@@ -833,7 +861,9 @@ private fun MyFavoritesContent(
                                 GalleryPageFooter(
                                     state = paginationState,
                                     onPrevPage = onPrevPage,
-                                    onNextPage = onNextPage
+                                    onNextPage = onNextPage,
+                                    autoAppendEnabled = autoAppendEnabled,
+                                    onRetryAppend = onAppendNextPage
                                 )
                             }
                         }
@@ -843,10 +873,10 @@ private fun MyFavoritesContent(
                     }
                     GalleryViewMode.LIST -> {
                     val listState = rememberLazyListState()
-                    var lastPageInBranch by remember { mutableIntStateOf(paginationState.currentPage) }
-                    LaunchedEffect(paginationState.currentPage) {
-                        if (lastPageInBranch != paginationState.currentPage) {
-                            lastPageInBranch = paginationState.currentPage
+                    var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                    LaunchedEffect(paginationState.replaceEpoch) {
+                        if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                            lastReplaceEpochInBranch = paginationState.replaceEpoch
                             listState.scrollToItem(0)
                         }
                     }
@@ -864,11 +894,19 @@ private fun MyFavoritesContent(
                         active = true,
                         onWarmVisibleIds = onWarmVisibleStats
                     )
+                    AutoAppendNextPageEffect(
+                        enabled = autoAppendEnabled,
+                        active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                        state = paginationState,
+                        handle = timelineHandle,
+                        itemCount = displaySubmissions.size,
+                        onAppendNextPage = onAppendNextPage
+                    )
                     GalleryScrollMemory(
                         galleryKey = "profile_favorites",
                         handle = timelineHandle,
                         nodes = timelineNodes,
-                        page = paginationState.currentPage,
+                        page = paginationState.loadedStartPage,
                         submissions = displaySubmissions,
                         detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
@@ -907,7 +945,9 @@ private fun MyFavoritesContent(
                                 GalleryPageFooter(
                                     state = paginationState,
                                     onPrevPage = onPrevPage,
-                                    onNextPage = onNextPage
+                                    onNextPage = onNextPage,
+                                    autoAppendEnabled = autoAppendEnabled,
+                                    onRetryAppend = onAppendNextPage
                                 )
                             }
                         }

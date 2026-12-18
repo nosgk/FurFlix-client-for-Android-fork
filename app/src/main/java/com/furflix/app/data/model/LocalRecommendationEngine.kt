@@ -30,7 +30,7 @@ object LocalRecommendationEngine {
 
     const val LONG_TERM_HALF_LIFE_DAYS = 60.0
     const val SHORT_TERM_HALF_LIFE_DAYS = 5.0
-    const val BOUNCE_HALF_LIFE_DAYS = 14.0
+    const val BOUNCE_HALF_LIFE_DAYS = 10.0
     const val IMPRESSION_FATIGUE_HALF_LIFE_DAYS = 7.0
     const val LONG_TERM_BLEND = 0.62
     const val SHORT_TERM_BLEND = 0.38
@@ -43,7 +43,6 @@ object LocalRecommendationEngine {
 
     private const val MS_PER_DAY = 86_400_000.0
     private const val GENERIC_TAG_PENALTY = 0.25
-    private const val GENERIC_BOUNCE_PENALTY = 0.15
     private const val MAX_COOCCUR_TAGS_PER_SEED = 15
     private const val COOCCUR_SCALE = 0.18
     private const val ARTIST_AFFINITY_SCALE = 1.1
@@ -216,48 +215,37 @@ object LocalRecommendationEngine {
 
         val longTagWeights = HashMap<String, Double>()
         val shortTagWeights = HashMap<String, Double>()
-        val negTagWeights = HashMap<String, Double>()
         val artistWeights = HashMap<String, Double>()
-        val negArtistWeights = HashMap<String, Double>()
         val cooccur = HashMap<String, HashMap<String, Double>>()
         val typeWeights = HashMap<String, Double>()
         val ratingWeights = HashMap<String, Double>()
         val speciesWeights = HashMap<String, Double>()
         val themeWeights = HashMap<String, Double>()
         val seenIds = HashSet<String>()
-        val bouncedIds = HashSet<String>()
+        val positiveStrongIds = HashSet<String>()
+        val strongTagTimes = HashMap<String, MutableList<Long>>()
+        val strongArtistTimes = HashMap<String, MutableList<Long>>()
+        val bounceSeeds = ArrayList<RecommendationSeed>()
         var signalCount = 0
 
         for (seed in seeds) {
             val cleanId = seed.submissionId?.trim()?.takeIf { it.isNotEmpty() }
             if (cleanId != null) seenIds.add(cleanId)
 
-            val days = seed.interactedAtMs?.takeIf { it > 0L }?.let { ts ->
-                max(0.0, (nowMs - ts).toDouble() / MS_PER_DAY)
-            } ?: 0.0
-            val artistKey = canonicalArtistKey(seed.artist)
-
             if (seed.source == RecommendationSignalSource.BOUNCE) {
-                if (cleanId != null) bouncedIds.add(cleanId)
-                val bounceDecay = decay(days, BOUNCE_HALF_LIFE_DAYS)
-                val repeatBoost = 1.0 + 0.45 * (seed.bounceCount.coerceAtLeast(1) - 1).coerceAtMost(4)
-                val baseNeg = BOUNCE_BASE_WEIGHT * repeatBoost * bounceDecay
-                if (artistKey.isNotEmpty() && artistKey !in ignoredArtistSet && artistKey !in blockedArtistSet) {
-                    negArtistWeights[artistKey] = (negArtistWeights[artistKey] ?: 0.0) + baseNeg * 0.85
-                }
-                val seenLocal = HashSet<String>()
-                fun addNeg(raw: String, scale: Double) {
-                    val tag = normalizeTag(raw)
-                    if (tag.isEmpty() || !seenLocal.add(tag) || tag in ignoredTagSet || isBlockedToken(tag, blockedTokens)) return
-                    val penalty = if (isGenericTag(tag)) GENERIC_BOUNCE_PENALTY else 1.0
-                    negTagWeights[tag] = (negTagWeights[tag] ?: 0.0) + baseNeg * scale * penalty
-                }
-                seed.tags.forEach { addNeg(it, 1.0) }
-                if (seed.species.isNotBlank()) extractMetadataTokens(seed.species).forEach { addNeg(it, 0.9) }
-                if (seed.theme.isNotBlank()) extractMetadataTokens(seed.theme).forEach { addNeg(it, 0.8) }
-                if (seed.title.isNotBlank()) extractTitleTokens(seed.title).forEach { addNeg(it, 0.4) }
+                bounceSeeds.add(seed)
                 continue
             }
+
+            val seedTs = seed.interactedAtMs?.takeIf { it > 0L }
+            val days = seedTs?.let { ts -> max(0.0, (nowMs - ts).toDouble() / MS_PER_DAY) } ?: 0.0
+            val artistKey = canonicalArtistKey(seed.artist)
+            val isStrong = seed.engaged ||
+                seed.source == RecommendationSignalSource.DOWNLOADED ||
+                seed.source == RecommendationSignalSource.FAVORITED ||
+                seed.source == RecommendationSignalSource.DEEP_DWELL
+            if (isStrong && cleanId != null) positiveStrongIds.add(cleanId)
+            val effectiveTs = seedTs ?: nowMs
 
             signalCount++
             val longDecay = decay(days, LONG_TERM_HALF_LIFE_DAYS)
@@ -272,6 +260,7 @@ object LocalRecommendationEngine {
             ) {
                 val artistW = seed.source.baseWeight * RecommendationCategory.ARTIST.weight * engagementMult * blendDecay
                 artistWeights[artistKey] = (artistWeights[artistKey] ?: 0.0) + artistW
+                if (isStrong) strongArtistTimes.getOrPut(artistKey) { ArrayList(2) }.add(effectiveTs)
             }
 
             val mediaType = seed.fileType.ifBlank { normalizeFileType("", "", seed.category) }
@@ -325,6 +314,7 @@ object LocalRecommendationEngine {
                     val sw = baseW * shortDecay
                     longTagWeights[tag] = (longTagWeights[tag] ?: 0.0) + lw
                     shortTagWeights[tag] = (shortTagWeights[tag] ?: 0.0) + sw
+                    if (isStrong) strongTagTimes.getOrPut(tag) { ArrayList(2) }.add(effectiveTs)
                     blendedLocal.add(tag to (LONG_TERM_BLEND * lw + SHORT_TERM_BLEND * sw))
                 }
                 val topLocal = blendedLocal
@@ -344,54 +334,61 @@ object LocalRecommendationEngine {
             }
         }
 
-        // Implicit impression fatigue: repeated unclicked impressions cool down posts & tags.
-        val fatigueIds = HashMap<String, Int>()
-        for (imp in impressions) {
-            if (imp.clicked || imp.submissionId.isBlank()) continue
-            if (imp.count >= 2) {
-                fatigueIds[imp.submissionId] = max(fatigueIds[imp.submissionId] ?: 0, imp.count)
-            }
-            if (imp.count >= 3) {
-                val days = imp.lastSeenAtMs.takeIf { it > 0L }?.let { max(0.0, (nowMs - it) / MS_PER_DAY) } ?: 0.0
-                val fatigueW = 0.22 * (imp.count - 2).coerceAtMost(4) * decay(days, IMPRESSION_FATIGUE_HALF_LIFE_DAYS)
-                val aKey = canonicalArtistKey(imp.artist)
-                if (aKey.isNotEmpty() && aKey !in ignoredArtistSet) {
-                    negArtistWeights[aKey] = (negArtistWeights[aKey] ?: 0.0) + fatigueW
-                }
-                for (rawTag in imp.tags) {
-                    val tag = normalizeTag(rawTag)
-                    if (tag.isNotEmpty() && !isGenericTag(tag) && tag !in ignoredTagSet) {
-                        negTagWeights[tag] = (negTagWeights[tag] ?: 0.0) + fatigueW
-                    }
-                }
-            }
-        }
-
+        val shortBlend = RecommendationFeedbackMath.adaptiveShortBlend(longTagWeights, shortTagWeights, signalCount)
+        val longBlend = 1.0 - shortBlend
         val blendedTagWeights = HashMap<String, Double>(longTagWeights.size)
         for ((tag, lw) in longTagWeights) {
             val sw = shortTagWeights[tag] ?: 0.0
-            blendedTagWeights[tag] = LONG_TERM_BLEND * lw + SHORT_TERM_BLEND * sw
+            blendedTagWeights[tag] = RecommendationFeedbackMath.softCap(
+                longBlend * lw + shortBlend * sw,
+                RecommendationFeedbackMath.TAG_SATURATION_KNEE
+            )
+        }
+        val cappedArtistWeights = HashMap<String, Double>(artistWeights.size)
+        for ((artist, aw) in artistWeights) {
+            cappedArtistWeights[artist] = RecommendationFeedbackMath.softCap(
+                aw,
+                RecommendationFeedbackMath.ARTIST_SATURATION_KNEE
+            )
         }
 
+        // Pass 2: leaderboard-protected, diluted, forgiveness-aware bounce & impression fatigue.
+        val negative = RecommendationFeedbackMath.computeNegativeFeedback(
+            bounceSeeds = bounceSeeds,
+            impressions = impressions,
+            positiveStrongIds = positiveStrongIds,
+            blendedTagWeights = blendedTagWeights,
+            artistWeights = cappedArtistWeights,
+            strongTagTimes = strongTagTimes,
+            strongArtistTimes = strongArtistTimes,
+            blockedTokens = blockedTokens,
+            blockedArtistSet = blockedArtistSet,
+            ignoredTagSet = ignoredTagSet,
+            ignoredArtistSet = ignoredArtistSet,
+            nowMs = nowMs
+        )
+
         val threshold = coldStartThreshold.coerceAtLeast(1)
-        val isColdStart = signalCount < threshold || (blendedTagWeights.isEmpty() && artistWeights.isEmpty())
+        val isColdStart = signalCount < threshold || (blendedTagWeights.isEmpty() && cappedArtistWeights.isEmpty())
         return LocalTagProfile(
             tagWeights = blendedTagWeights,
-            artistWeights = artistWeights,
+            artistWeights = cappedArtistWeights,
             cooccurrence = cooccur,
             signalCount = signalCount,
             seenSubmissionIds = seenIds,
             isColdStart = isColdStart,
             shortTermTagWeights = shortTagWeights,
             longTermTagWeights = longTagWeights,
-            negativeTagWeights = negTagWeights,
-            negativeArtistWeights = negArtistWeights,
+            negativeTagWeights = negative.negTagWeights,
+            negativeArtistWeights = negative.negArtistWeights,
             contentTypeWeights = typeWeights,
             ratingWeights = ratingWeights,
             speciesWeights = speciesWeights,
             themeWeights = themeWeights,
-            impressionFatigueIds = fatigueIds,
-            bouncedSubmissionIds = bouncedIds
+            impressionFatigueIds = negative.fatigueIds,
+            bouncedSubmissionIds = negative.bouncedIds,
+            protectedBounceTags = negative.protectedTags,
+            activeShortTermBlend = shortBlend
         )
     }
 
@@ -433,10 +430,15 @@ object LocalRecommendationEngine {
             .toList()
 
         if (safeTagPool.isNotEmpty()) {
-            val pickedTags = rotateWithAnchors(safeTagPool, tagLimit, CORE_ROTATION_ANCHORS, sessionSalt)
+            val anchors = when (explorationLevel) {
+                ExplorationLevel.FOCUSED -> 6
+                ExplorationLevel.BALANCED -> CORE_ROTATION_ANCHORS
+                ExplorationLevel.EXPLORE -> 2
+            }
+            val pickedTags = rotateWithAnchors(safeTagPool, tagLimit, anchors, sessionSalt)
             val clause = pickedTags.joinToString(" | ") { quoteSphinxTermIfNeeded(it) }
 
-            val topAnchors = pickedTags.take(CORE_ROTATION_ANCHORS).toSet()
+            val topAnchors = pickedTags.take(anchors).toSet()
             val hotShiftTags = profile.topShortTermTags(limit = 10, preferSpecific = true)
                 .asSequence()
                 .filter { SAFE_QUERY_TAG_REGEX.matches(it) && it !in topAnchors }
@@ -589,7 +591,12 @@ object LocalRecommendationEngine {
             val ucbBonus = if (unexploredSpecific > 0 && explorationLevel.ratio > 0.0) {
                 (0.08 * ln(1.0 + unexploredSpecific.toDouble()) * explorationLevel.ratio).coerceAtMost(0.18)
             } else 0.0
-            val jitter = if (sessionSalt != 0) deterministicJitter(id, sessionSalt) * 0.04 else 0.0
+            val jitterScale = when (explorationLevel) {
+                ExplorationLevel.FOCUSED -> 0.02
+                ExplorationLevel.BALANCED -> 0.04
+                ExplorationLevel.EXPLORE -> 0.07
+            }
+            val jitter = if (sessionSalt != 0) deterministicJitter(id, sessionSalt) * jitterScale else 0.0
 
             val total = tagSim + cooccurBonus + artistAffinity + typeAffinity + popPrior + freshnessPrior +
                 ucbBonus + jitter - negTagPenalty - negArtistPenalty - suppressedPenalty - bouncePenalty - fatiguePenalty
@@ -697,7 +704,7 @@ object LocalRecommendationEngine {
     fun updateWatchedArtist(existing: List<RecommendationSeed>, username: String, watched: Boolean, nowMs: Long = System.currentTimeMillis(), limit: Int = MAX_STORED_RECORDS): List<RecommendationSeed> =
         RecommendationRecordOps.updateWatchedArtist(existing, username, watched, nowMs, limit)
 
-    private fun decay(days: Double, halfLifeDays: Double): Double = 1.0 / (1.0 + days / halfLifeDays)
+    internal fun decay(days: Double, halfLifeDays: Double): Double = 1.0 / (1.0 + days / halfLifeDays)
 
     private fun l2Norm(values: Collection<Double>): Double {
         var sq = 0.0
@@ -736,7 +743,7 @@ object LocalRecommendationEngine {
         return allTags
     }
 
-    private fun extractMetadataTokens(rawLabel: String): List<String> {
+    internal fun extractMetadataTokens(rawLabel: String): List<String> {
         val out = LinkedHashSet<String>()
         for (part in rawLabel.split('/', '(', ')', ',', '&', '-')) {
             val normalized = normalizeTag(part)
@@ -750,7 +757,7 @@ object LocalRecommendationEngine {
     private fun quoteSphinxTermIfNeeded(term: String): String =
         if (term.contains('-') || term.contains('.')) "\"$term\"" else term
 
-    private fun isBlockedToken(token: String, blockedTokens: Set<String>): Boolean {
+    internal fun isBlockedToken(token: String, blockedTokens: Set<String>): Boolean {
         if (blockedTokens.isEmpty()) return false
         if (token in blockedTokens) return true
         if (token.replace('_', ' ') in blockedTokens) return true

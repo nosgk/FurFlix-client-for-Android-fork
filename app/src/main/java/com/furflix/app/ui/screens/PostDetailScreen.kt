@@ -15,6 +15,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -95,6 +97,7 @@ import com.furflix.app.ui.components.copyOnLongClick
 import com.furflix.app.ui.components.copyTextToClipboard
 import com.furflix.app.ui.components.DefaultHazeStyle
 import com.furflix.app.ui.components.HtmlTextView
+import com.furflix.app.ui.components.LocalHideBottomBarLabels
 import com.furflix.app.ui.components.LocalThumbnailQuality
 import com.furflix.app.ui.screens.GlassActionBar
 import com.furflix.app.ui.screens.GlassActionItem
@@ -113,6 +116,10 @@ import com.furflix.app.ui.components.ZoomableImageViewer
 import com.furflix.app.ui.components.StoryReader
 import com.furflix.app.ui.components.FlashPlayerViewer
 import com.furflix.app.ui.components.GifFrameViewer
+import com.furflix.app.ui.components.VideoEmbedFullscreenViewer
+import com.furflix.app.ui.components.VideoEmbedHeroContent
+import com.furflix.app.ui.components.isVideoEmbedSubmission
+import com.furflix.app.ui.components.openExternalVideoUrl
 import com.furflix.app.ui.components.AudioHeroContent
 import com.furflix.app.player.AudioTrack
 import com.furflix.app.player.isAudioWork
@@ -124,6 +131,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.platform.LocalView
 import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
 import com.furflix.app.ui.glass.LiquidGlassIconButton
+import com.furflix.app.ui.glass.LiquidGlassStatItem
+import com.furflix.app.ui.glass.LiquidGlassStatsBar
+import com.furflix.app.ui.glass.LocalGlassBackdrop
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.backdrop.layerBackdrop
@@ -137,6 +147,9 @@ import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -299,13 +312,14 @@ fun PostDetailScreen(
             ?.thumbnailUrl?.takeIf { it.isNotEmpty() }
         val hazeState = remember { HazeState() }
         val scrollState = rememberScrollState()
-        // 评论图标跳转评论区：滚动容器与 Tab 行的窗口坐标持续采集，
-        // 点击时换算出 Tab 行在内容里的偏移再滚动（单栏/双栏各自成立）
-        var scrollRootY by remember { mutableFloatStateOf(0f) }
-        var tabsAnchorY by remember { mutableFloatStateOf(Float.NaN) }
-        // 评论跳转请求计数：点击评论图标自增，驱动延迟一帧后的滚动（见 StatsRow）
+        // 评论图标跳转评论区：采集滚动视口与 Tab 行的 LayoutCoordinates，
+        // 点击时以视口相对坐标换算内容偏移再滚动（单栏/双栏各自成立，不重复累加 scrollState.value）
+        var scrollViewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var tabsCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        // 评论跳转请求计数：点击评论图标自增，驱动两帧重排后的滚动（见 StatsRow）
         var commentJumpRequest by remember { mutableIntStateOf(0) }
         var showZoom by remember { mutableStateOf(false) }
+        var showVideoEmbed by remember { mutableStateOf(false) }
         var showDocumentViewer by remember { mutableStateOf(false) }
         var showPdfViewer by remember { mutableStateOf(false) }
         // 「从作品描述查看故事」：把作品描述（HTML）当正文送进文档查看器
@@ -315,22 +329,28 @@ fun PostDetailScreen(
         var downloadCompletedRecently by remember { mutableStateOf(false) }
 
         // 纯本地前台停留时长与秒退采集：仅在详情已加载且 Pager 停稳在本页、应用处于前台时计时，
-        // 排除网络加载等待与横滑路过；收藏/下载/放大/阅读/播放音频任一互动均标记为已参与，绝不误判为秒退。
+        // 排除网络加载等待与横滑路过；收藏/下载/放大/阅读/播放音频/点作者标签等任一互动均通过
+        // engagedSync 同步标记（避免点完收藏立刻按返回时 LaunchedEffect 尚未执行导致误判秒退）。
         var initialFavorited by remember(currentPostId) { mutableStateOf<Boolean?>(null) }
         var hasEngaged by remember(currentPostId) { mutableStateOf(false) }
-        LaunchedEffect(submission?.id, submission?.isFavorited, myDownloadTask != null, showZoom, showDocumentViewer, showPdfViewer, showDescriptionStory) {
+        val engagedSync = remember(currentPostId) { booleanArrayOf(false) }
+        val markEngaged: () -> Unit = {
+            engagedSync[0] = true
+            hasEngaged = true
+        }
+        LaunchedEffect(submission?.id, submission?.isFavorited, myDownloadTask != null, showZoom, showVideoEmbed, showDocumentViewer, showPdfViewer, showDescriptionStory) {
             val loaded = submission ?: return@LaunchedEffect
             if (initialFavorited == null) initialFavorited = loaded.isFavorited
-            if (loaded.isFavorited && initialFavorited == false) hasEngaged = true
-            if (myDownloadTask != null || showZoom || showDocumentViewer || showPdfViewer || showDescriptionStory) {
-                hasEngaged = true
+            if (loaded.isFavorited && initialFavorited == false) markEngaged()
+            if (myDownloadTask != null || showZoom || showVideoEmbed || showDocumentViewer || showPdfViewer || showDescriptionStory) {
+                markEngaged()
             }
         }
         LaunchedEffect(currentPostId) {
             com.furflix.app.player.PlaybackController.state
                 .collect { ps ->
                     if (ps.isPlaying && ps.track?.postId == currentPostId) {
-                        hasEngaged = true
+                        markEngaged()
                     }
                 }
         }
@@ -369,7 +389,8 @@ fun PostDetailScreen(
                         accumulatedMs += (android.os.SystemClock.elapsedRealtime() - resumedAtMs).coerceAtLeast(0L)
                     }
                     latestSub?.let { loaded ->
-                        viewModel.recordSubmissionDwell(loaded, accumulatedMs, latestEngaged)
+                        val engagedNow = engagedSync[0] || latestEngaged || scrollState.value > 260
+                        viewModel.recordSubmissionDwell(loaded, accumulatedMs, engagedNow)
                     }
                 }
             }
@@ -393,7 +414,13 @@ fun PostDetailScreen(
             LocalTranslationActive provides isActiveDetailPage,
             LocalTranslationScrolling provides scrollState.isScrollInProgress
         ) {
-        val glassEnabled = LocalLiquidGlassConfig.current.enabled
+        val glassConfig = LocalLiquidGlassConfig.current
+        val glassEnabled = glassConfig.enabled
+        val themeAccent = MaterialTheme.colorScheme.primary
+        val ambientBackdrop = rememberLayerBackdrop(
+            staticKey = Triple(glassConfig.ambientBackdrop, glassConfig.tint, themeAccent)
+        )
+        val effectiveInnerBackdrop = if (glassEnabled) ambientBackdrop else LocalGlassBackdrop.current
         val pageBackdrop = rememberLayerBackdrop()
         Box(
             modifier = Modifier
@@ -410,8 +437,13 @@ fun PostDetailScreen(
                     .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
             ) {
                 if (glassEnabled) {
-                    LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+                    LiquidGlassAmbientBackground(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(ambientBackdrop)
+                    )
                 }
+                CompositionLocalProvider(LocalGlassBackdrop provides effectiveInnerBackdrop) {
                 Column(modifier = Modifier.fillMaxSize()) {
 
                 if (isLoading && submission == null) {
@@ -465,7 +497,10 @@ fun PostDetailScreen(
                         if (sub.description.isNotBlank() && sub.storyText.isBlank() &&
                             (isStoreDocumentSubmission(sub) || isPdfSubmission(sub))
                         ) {
-                            { showDescriptionStory = true }
+                            {
+                                markEngaged()
+                                showDescriptionStory = true
+                            }
                         } else null
                     // 信息栏提为局部 Composable lambda，单栏/双栏共用同一份内容；
                     // 编译器会包成 rememberComposableLambda，内部 remember 状态稳定。
@@ -557,7 +592,10 @@ fun PostDetailScreen(
                             if (sub.author.isNotEmpty()) {
                                 AuthorCard(
                                     sub = sub,
-                                    onAuthorClick = onAuthorClick
+                                    onAuthorClick = { username ->
+                                        markEngaged()
+                                        onAuthorClick(username)
+                                    }
                                 )
                             }
 
@@ -623,7 +661,7 @@ fun PostDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { tabsAnchorY = it.positionInRoot().y }
+                                    .onGloballyPositioned { tabsCoords = it }
                             ) {
                                 AnimatedContent(
                                     targetState = detailsExpanded,
@@ -776,29 +814,57 @@ fun PostDetailScreen(
                             Spacer(modifier = Modifier.height(16.dp))
 
                             // ── Stats bar ───────────────────────────────────
-                            val commentJumpMarginPx = with(LocalDensity.current) { 12.dp.toPx() }
+                            val jumpDensity = LocalDensity.current
+                            val statusBarTopPx = WindowInsets.statusBars.getTop(jumpDensity)
+                            val commentJumpMarginPx = statusBarTopPx + with(jumpDensity) { 12.dp.toPx() }
                             StatsRow(
                                 sub = sub,
-                                onToggleFavorite = { viewModel.toggleFavorite(currentPostId) },
+                                onToggleFavorite = {
+                                    if (!sub.isFavorited) markEngaged()
+                                    viewModel.toggleFavorite(currentPostId)
+                                },
                                 onCommentsClick = {
-                                    // 跳转分两步：先把状态切到位（展开折叠栏 + 选中
-                                    // 评论 tab），再由下面的 LaunchedEffect 等一帧重排
-                                    // 完成后按新的锚点滚动。此前在同一个协程里"切 tab
-                                    // 立刻滚"，滚的是旧布局的偏移量，评论区常常滚不到位。
+                                    markEngaged()
                                     detailsExpanded = true
                                     selectedTab = tabIndexComments
                                     commentJumpRequest++
                                 }
                             )
 
-                            // 评论跳转的滚动落点：切 tab 引起的内容重排完成后才执行
+                            // 评论跳转的滚动落点：使用视口与 Tab 锚点的相对坐标计算内容偏移，
+                            // 并在折叠区展开或 Tab 切换动画引起 maxValue 变化后补正（不打断用户手势）。
                             LaunchedEffect(commentJumpRequest) {
                                 if (commentJumpRequest == 0) return@LaunchedEffect
-                                // 等一帧：让 Tab 行与评论区完成布局，锚点坐标才是新的
-                                kotlinx.coroutines.delay(60)
-                                if (!tabsAnchorY.isNaN()) {
-                                    val target = (tabsAnchorY - scrollRootY + scrollState.value - commentJumpMarginPx).roundToInt()
-                                    scrollState.animateScrollTo(target.coerceAtLeast(0))
+                                fun computeTarget(): Int? {
+                                    val vp = scrollViewportCoords ?: return null
+                                    val tc = tabsCoords ?: return null
+                                    if (!vp.isAttached || !tc.isAttached) return null
+                                    val relY = vp.localPositionOf(tc, Offset.Zero).y
+                                    return (scrollState.value + relY - commentJumpMarginPx)
+                                        .roundToInt()
+                                        .coerceAtLeast(0)
+                                }
+                                withFrameNanos { }
+                                withFrameNanos { }
+                                var target = computeTarget() ?: return@LaunchedEffect
+                                scrollState.animateScrollTo(target)
+                                if (target > scrollState.maxValue && abs(scrollState.value - scrollState.maxValue) <= 6) {
+                                    val expanded = withTimeoutOrNull(450L) {
+                                        snapshotFlow { scrollState.maxValue }.first { it >= target }
+                                    }
+                                    if (expanded != null && !scrollState.isScrollInProgress) {
+                                        withFrameNanos { }
+                                        target = computeTarget() ?: target
+                                        scrollState.animateScrollTo(target)
+                                    }
+                                }
+                                val settledAt = scrollState.value
+                                delay(220L)
+                                if (!scrollState.isScrollInProgress && abs(scrollState.value - settledAt) <= 4) {
+                                    val refreshed = computeTarget()
+                                    if (refreshed != null && abs(refreshed - scrollState.value) > 12) {
+                                        scrollState.animateScrollTo(refreshed)
+                                    }
                                 }
                             }
 
@@ -832,7 +898,10 @@ fun PostDetailScreen(
                                 ) {
                                     TagsSection(
                                         tags = sub.tags,
-                                        onTagClick = onTagClick,
+                                        onTagClick = { tag ->
+                                            markEngaged()
+                                            onTagClick(tag)
+                                        },
                                         onTagAppend = onTagAppend,
                                         onTagSavePreset = {
                                             // 标签长按保存：查询词固定为该标签组，沿用当前筛选快照
@@ -849,13 +918,22 @@ fun PostDetailScreen(
                             // 位于标签下方：标签与文件夹同属"作品归类"信息，挨在一起
                             // 更符合扫读顺序（此前夹在信息 chips 与统计栏之间）。
                             if (sub.folders.isNotEmpty()) {
-                                FoldersSection(folders = sub.folders, onOpenFolder = onOpenFolder)
+                                FoldersSection(folders = sub.folders, onOpenFolder = { folder ->
+                                    markEngaged()
+                                    onOpenFolder(folder)
+                                })
                                 Spacer(modifier = Modifier.height(24.dp))
                             }
 
                             Spacer(modifier = Modifier.height(150.dp))
                             }
                         }
+                    }
+                    val openExternalVideo: () -> Unit = {
+                        openExternalVideoUrl(
+                            context,
+                            sub.externalUrl.ifBlank { "https://www.furaffinity.net/view/$currentPostId/" }
+                        )
                     }
                     if (twoPane) {
                         // 宽屏：左侧大图占比可在设置里调（默认 65%），右侧信息栏独立滚动
@@ -872,39 +950,44 @@ fun PostDetailScreen(
                                     // 主图只能靠放大镜全屏层看到（装机实测回归）。
                                     // 上下黑边观感本不存在：Fit + 深底即全屏查看器同款。
                                     .fillMaxHeight(),
-                                onImageClick = { showZoom = true },
-                                onOpenDocumentViewer = { showDocumentViewer = true },
-                                onOpenPdfViewer = { showPdfViewer = true },
+                                onImageClick = { markEngaged(); showZoom = true },
+                                onOpenVideoEmbed = { markEngaged(); showVideoEmbed = true },
+                                onOpenExternalVideo = { markEngaged(); openExternalVideo() },
+                                onOpenDocumentViewer = { markEngaged(); showDocumentViewer = true },
+                                onOpenPdfViewer = { markEngaged(); showPdfViewer = true },
                                 onReadDescription = descriptionStoryAction
                             )
                             detailBody(
                                 Modifier
                                     .weight((100 - detailSplit).toFloat())
+                                    .onGloballyPositioned { scrollViewportCoords = it }
                                     .verticalScroll(scrollState)
-                                    .onGloballyPositioned { scrollRootY = it.positionInRoot().y }
                             )
                         }
                     } else {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
+                                .onGloballyPositioned { scrollViewportCoords = it }
                                 .verticalScroll(scrollState)
-                                .onGloballyPositioned { scrollRootY = it.positionInRoot().y }
                         ) {
                             // ── Hero image ──────────────────────────────────────
                             HeroImage(
                                 sub,
                                 placeholderUrl = listThumbnailUrl,
                                 audioQueue = audioQueue,
-                                onImageClick = { showZoom = true },
-                                onOpenDocumentViewer = { showDocumentViewer = true },
-                                onOpenPdfViewer = { showPdfViewer = true },
+                                onImageClick = { markEngaged(); showZoom = true },
+                                onOpenVideoEmbed = { markEngaged(); showVideoEmbed = true },
+                                onOpenExternalVideo = { markEngaged(); openExternalVideo() },
+                                onOpenDocumentViewer = { markEngaged(); showDocumentViewer = true },
+                                onOpenPdfViewer = { markEngaged(); showPdfViewer = true },
                                 onReadDescription = descriptionStoryAction
                             )
                             detailBody(Modifier)
                         }
                     }
                 }
+            }
             }
             }
 
@@ -984,6 +1067,7 @@ fun PostDetailScreen(
                 downloadFailed -> Icons.Default.ErrorOutline
                 else -> Icons.Default.Download
             }
+            val isVideoEmbed = submission?.let { isVideoEmbedSubmission(it) } == true
             val bottomBarItems = listOf(
                 GlassActionItem(androidx.compose.ui.res.stringResource(id = R.string.action_back), Icons.AutoMirrored.Filled.ArrowBack, Color(0xFF00E5FF)),
                 GlassActionItem(androidx.compose.ui.res.stringResource(id = R.string.cd_share), Icons.Default.Share, Color(0xFFFFD700)),
@@ -993,14 +1077,28 @@ fun PostDetailScreen(
                     color = Color(0xFFFF007F),
                     isActive = submission?.isFavorited == true
                 ),
-                GlassActionItem(
-                    title = androidx.compose.ui.res.stringResource(id = R.string.cd_download),
-                    icon = downloadIcon,
-                    color = if (downloadFailed) Color(0xFFFF5252) else Color(0xFF4CD964),
-                    isActive = downloadCompletedRecently || downloadBusy
-                )
+                if (isVideoEmbed) {
+                    GlassActionItem(
+                        title = androidx.compose.ui.res.stringResource(id = R.string.link_open),
+                        icon = Icons.Default.OpenInNew,
+                        color = Color(0xFF4CD964),
+                        isActive = false
+                    )
+                } else {
+                    GlassActionItem(
+                        title = androidx.compose.ui.res.stringResource(id = R.string.cd_download),
+                        icon = downloadIcon,
+                        color = if (downloadFailed) Color(0xFFFF5252) else Color(0xFF4CD964),
+                        isActive = downloadCompletedRecently || downloadBusy
+                    )
+                }
             )
 
+            val hideBottomBarLabels = LocalHideBottomBarLabels.current
+            val detailBottomBarHeight by animateDpAsState(
+                targetValue = if (hideBottomBarLabels) 56.dp else 64.dp,
+                label = "detailBottomBarHeight"
+            )
             AnimatedVisibility(
                 visible = bottomBarVisible,
                 enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it },
@@ -1011,7 +1109,7 @@ fun PostDetailScreen(
                     modifier = Modifier
                         .padding(horizontal = 24.dp, vertical = 24.dp)
                         .fillMaxWidth()
-                        .height(64.dp)
+                        .height(detailBottomBarHeight)
                 ) {
                     GlassActionBar(
                         items = bottomBarItems,
@@ -1022,6 +1120,7 @@ fun PostDetailScreen(
                                 0 -> onBack()
                                 1 -> {
                                     val sub = submission ?: return@GlassActionBar
+                                    markEngaged()
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_TEXT, "https://www.furaffinity.net/view/${currentPostId}/")
@@ -1031,9 +1130,20 @@ fun PostDetailScreen(
                                 }
                                 // 收藏不依赖详情已加载：详情还没到手时 ViewModel 会先取回再切换，
                                 // 这里不能因为 submission == null 就把点击吞掉（旧实现的断触来源之一）
-                                2 -> viewModel.toggleFavorite(currentPostId)
+                                2 -> {
+                                    if (submission?.isFavorited != true) markEngaged()
+                                    viewModel.toggleFavorite(currentPostId)
+                                }
                                 3 -> {
                                     val sub = submission ?: return@GlassActionBar
+                                    markEngaged()
+                                    if (isVideoEmbedSubmission(sub)) {
+                                        openExternalVideoUrl(
+                                            context,
+                                            sub.externalUrl.ifBlank { "https://www.furaffinity.net/view/$currentPostId/" }
+                                        )
+                                        return@GlassActionBar
+                                    }
                                     // 下载方式决定实际 URL（复制展示文件/下载原图），任务已按
                                     // submissionId 归属本页；失败任务直接重试，不比 URL
                                     if (sub.fullImageUrl.isNotEmpty() || sub.fileUrl.isNotEmpty()) {
@@ -1054,9 +1164,18 @@ fun PostDetailScreen(
             // Full-screen viewers: Flash → Ruffle WebView；GIF → 逐帧播放器；其余 → 缩放查看器；
             // 音频/PDF/文档类在主媒体区内处理，无全屏图片查看器
             val zoomSubmission = submission
+            if (showVideoEmbed && zoomSubmission != null && isVideoEmbedSubmission(zoomSubmission)) {
+                VideoEmbedFullscreenViewer(
+                    embedUrl = zoomSubmission.embedUrl,
+                    externalUrl = zoomSubmission.externalUrl,
+                    pageUrl = "https://www.furaffinity.net/view/$currentPostId/",
+                    platform = zoomSubmission.embedPlatform,
+                    onClose = { showVideoEmbed = false }
+                )
+            }
             if (showZoom && zoomSubmission?.fullImageUrl?.isNotEmpty() == true &&
                 !isAudioSubmission(zoomSubmission) && !isPdfSubmission(zoomSubmission) &&
-                !isStoreDocumentSubmission(zoomSubmission)
+                !isStoreDocumentSubmission(zoomSubmission) && !isVideoEmbedSubmission(zoomSubmission)
             ) {
                 when {
                     zoomSubmission.fileExt == "swf" || zoomSubmission.fileType.equals("Flash", true) -> {
@@ -1153,10 +1272,24 @@ private fun TwoPaneHeroImage(
     audioQueue: List<AudioTrack> = emptyList(),
     modifier: Modifier = Modifier,
     onImageClick: () -> Unit = {},
+    onOpenVideoEmbed: () -> Unit = {},
+    onOpenExternalVideo: () -> Unit = {},
     onOpenDocumentViewer: () -> Unit = {},
     onOpenPdfViewer: () -> Unit = {},
     onReadDescription: (() -> Unit)? = null
 ) {
+    // 外链嵌入视频（YouTube / Vimeo / Google Drive / Backblaze）：海报 + 播放入口
+    if (isVideoEmbedSubmission(sub)) {
+        VideoEmbedHeroContent(
+            sub = sub,
+            posterUrl = placeholderUrl,
+            modifier = modifier,
+            fillContainer = true,
+            onPlayClick = onOpenVideoEmbed,
+            onOpenExternal = onOpenExternalVideo
+        )
+        return
+    }
     // Flash：海报 + 播放按钮，点击进 Ruffle 全屏层
     if (sub.fileExt == "swf" || sub.fileType.equals("Flash", true)) {
         FlashHeroContent(
@@ -1329,10 +1462,24 @@ private fun HeroImage(
     placeholderUrl: String?,
     audioQueue: List<AudioTrack> = emptyList(),
     onImageClick: () -> Unit = {},
+    onOpenVideoEmbed: () -> Unit = {},
+    onOpenExternalVideo: () -> Unit = {},
     onOpenDocumentViewer: () -> Unit = {},
     onOpenPdfViewer: () -> Unit = {},
     onReadDescription: (() -> Unit)? = null
 ) {
+    // 外链嵌入视频（YouTube / Vimeo / Google Drive / Backblaze）：海报 + 播放入口
+    if (isVideoEmbedSubmission(sub)) {
+        VideoEmbedHeroContent(
+            sub = sub,
+            posterUrl = placeholderUrl,
+            modifier = Modifier.fillMaxWidth(),
+            fillContainer = false,
+            onPlayClick = onOpenVideoEmbed,
+            onOpenExternal = onOpenExternalVideo
+        )
+        return
+    }
     // Flash：海报 + 播放按钮，点击进 Ruffle 全屏层
     if (sub.fileExt == "swf" || sub.fileType.equals("Flash", true)) {
         FlashHeroContent(
@@ -1884,6 +2031,34 @@ private fun StatsRow(
     onCommentsClick: () -> Unit = {}
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    if (glassEnabled) {
+        LiquidGlassStatsBar(
+            items = listOf(
+                LiquidGlassStatItem(
+                    icon = Icons.Default.Visibility,
+                    value = formatCount(sub.views),
+                    contentDescription = stringResource(R.string.cd_views),
+                    color = Cyan
+                ),
+                LiquidGlassStatItem(
+                    icon = if (sub.isFavorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    value = formatCount(sub.favorites),
+                    contentDescription = stringResource(R.string.action_favorite),
+                    color = Pink,
+                    isActive = sub.isFavorited,
+                    onClick = onToggleFavorite
+                ),
+                LiquidGlassStatItem(
+                    icon = Icons.Default.ChatBubbleOutline,
+                    value = formatCount(sub.comments),
+                    contentDescription = stringResource(R.string.post_comments),
+                    color = Gold,
+                    onClick = onCommentsClick
+                )
+            )
+        )
+        return
+    }
     val view = LocalView.current
     Row(
         modifier = Modifier
@@ -2569,6 +2744,7 @@ private fun MetaInfoContent(sub: Submission) {
         MetaInfoCard(stringResource(R.string.meta_resolution), sub.resolution)
         MetaInfoCard(stringResource(R.string.meta_file_size), sub.fileSize)
         MetaInfoCard(stringResource(R.string.meta_file_type), sub.fileType)
+        MetaInfoCard(stringResource(R.string.meta_platform), sub.embedPlatform)
         // 文件实际后缀名（如 PNG/GIF/SWF），从下载链接/原图 URL 截取
         MetaInfoCard(stringResource(R.string.meta_file_format), sub.fileExt.uppercase())
         MetaInfoCard(stringResource(R.string.meta_date), sub.date)

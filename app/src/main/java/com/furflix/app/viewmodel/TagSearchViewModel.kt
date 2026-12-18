@@ -85,6 +85,9 @@ class TagSearchViewModel(
                     _errorMessage.value = null
                 }
             },
+            onPageAppended = { payload ->
+                _submissions.value = (_submissions.value + payload.submissions).distinctBy { it.id }
+            },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
             },
@@ -100,6 +103,7 @@ class TagSearchViewModel(
 
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = galleryPager.updateWarmingSpec(spec)
     fun nextPage() = galleryPager.nextPage()
+    fun appendNextPage() = galleryPager.appendNextPage()
     fun prevPage() = galleryPager.prevPage()
     fun jumpToPage(page: Int) = galleryPager.jumpToPage(page)
     fun preloadNextPages(count: Int) = galleryPager.preloadNextPages(count)

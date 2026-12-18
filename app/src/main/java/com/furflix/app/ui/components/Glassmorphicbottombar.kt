@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.Icons
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -66,6 +68,9 @@ import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
+
+/** When true, floating bottom navigation and action bars render icons only (keeping content descriptions). */
+val LocalHideBottomBarLabels = compositionLocalOf { false }
 
 /**
  * A single tab in the glassmorphic bottom bar. [color] is the tab's accent —
@@ -536,6 +541,7 @@ private fun GlassBarTabsRow(
     selectedIndex: Int,
     onTabSelected: (Int) -> Unit,
 ) {
+    val hideLabels = LocalHideBottomBarLabels.current
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(
             fontSize = 12.sp,
@@ -587,9 +593,13 @@ private fun GlassBarTabsRow(
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.title,
-                        modifier = Modifier.scale(liftScale)
+                        modifier = Modifier
+                            .size(24.dp)
+                            .scale(liftScale)
                     )
-                    Text(text = tab.title)
+                    if (!hideLabels) {
+                        Text(text = tab.title)
+                    }
                 }
             }
         }

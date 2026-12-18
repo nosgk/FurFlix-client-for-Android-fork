@@ -16,16 +16,23 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,11 +52,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -57,6 +66,7 @@ import com.furflix.app.R
 import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
+import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.translate.data.TranslationCategory
 import com.furflix.app.translate.data.TranslationUiPrefs
 import com.furflix.app.translate.ui.TranslatableText
@@ -122,12 +132,30 @@ fun SubmissionCard(
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val glassStyle = LocalLiquidGlassStyle.current
     val cornerDp = if (glassEnabled) {
-        glassStyle.scaledCorner(if (compact) 12.dp else 18.dp)
+        glassStyle.scaledCorner(if (compact) 14.dp else 18.dp)
     } else {
-        if (compact) 8.dp else 12.dp
+        if (compact) 11.dp else 14.dp
     }
     val outerShape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
-    val rimAlpha = if (glassEnabled) (0.18f * glassStyle.highlight.coerceIn(0f, 2f)).coerceIn(0f, 0.42f) else 0f
+    val rimAlpha = if (glassEnabled) (0.20f * glassStyle.highlight.coerceIn(0f, 2f)).coerceIn(0f, 0.44f) else 0f
+
+    // 合并即时元数据：作者回落 stats 缓存；收藏态优先命中本地 KnownFavoritesStore（零 /view/ 请求即亮）
+    val knownFavorited = rememberIsKnownFavorite(submission.id)
+    val effectiveAuthor = submission.author.ifEmpty { stats?.author.orEmpty() }
+    val effectiveAuthorUsername = submission.authorUsername
+        .ifEmpty { stats?.authorUsername.orEmpty() }
+        .ifEmpty { effectiveAuthor }
+    val effectiveFileType = stats?.fileType?.ifEmpty { submission.fileType } ?: submission.fileType
+    val effectiveFileExt = stats?.fileExt?.ifEmpty { submission.fileExt } ?: submission.fileExt
+    val isVideo = effectiveFileType.equals("Video", ignoreCase = true) || submission.embedUrl.isNotBlank()
+    val favorited = forceFavorited || submission.isFavorited || knownFavorited || (stats?.favorited == true)
+    val hasCounts = stats != null || submission.favorites > 0 || submission.views > 0 || submission.comments > 0
+    val favCount = stats?.favorites ?: submission.favorites
+    val viewsCount = stats?.views ?: submission.views
+    val commentsCount = stats?.comments ?: submission.comments
+    val mediaBadge = remember(isVideo, effectiveFileType, effectiveFileExt) {
+        resolveSpecialMediaBadge(isVideo, effectiveFileType, effectiveFileExt)
+    }
 
     // 按压态反馈：轻微缩小（Liquid Glass 下用弹性弹簧反馈）
     val cardInteractionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -157,12 +185,12 @@ fun SubmissionCard(
             ),
         shape = outerShape,
         colors = CardDefaults.cardColors(
-            containerColor = if (glassEnabled) Color(0xFF141822).copy(alpha = 0.68f) else CardDark
+            containerColor = if (glassEnabled) Color(0xFF141822).copy(alpha = 0.74f) else CardDark
         ),
         border = when {
             isSelected -> BorderStroke(1.5.dp, FA_Accent)
             glassEnabled && rimAlpha > 0.01f -> BorderStroke(
-                width = 0.65.dp,
+                width = 0.7.dp,
                 brush = Brush.linearGradient(
                     listOf(
                         Color.White.copy(alpha = rimAlpha),
@@ -171,15 +199,16 @@ fun SubmissionCard(
                     )
                 )
             )
-            else -> null
+            else -> BorderStroke(0.75.dp, BorderDark.copy(alpha = 0.85f))
         },
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column {
-            val cardShape = if (!showTitle || compact)
-                outerShape
-            else
+            val cardShape = if (showTitle) {
                 RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
+            } else {
+                outerShape
+            }
             var imageLoaded by remember { mutableStateOf(false) }
 
             // Masonry passes the parsed thumbnail ratio so the card pre-sizes to
@@ -195,6 +224,8 @@ fun SubmissionCard(
             val boxWidthPx = LocalEstimatedCardWidthPx.current.takeIf { it > 0f }
                 ?: rememberEstimatedCardWidthPx(columnsPref = if (compact) 2 else 1, isList = !compact)
             val boxHeightPx = (boxWidthPx / displayRatio).coerceAtLeast(100f)
+            val boxWidthDp = boxWidthPx / LocalDensity.current.density
+            val isNarrowCompact = compact && boxWidthDp < 138f
             val quality = LocalThumbnailQuality.current
             val displayUrl = remember(submission.thumbnailUrl, boxWidthPx, boxHeightPx, quality) {
                 DynamicThumbnail(submission.thumbnailUrl)
@@ -204,16 +235,8 @@ fun SubmissionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(displayRatio)
+                    .clip(cardShape)
             ) {
-                // 统计浮层：类型徽标即时显示（列表页 figure 的 t-* class 直填
-                // submission.fileType，零请求），收藏/浏览/评论计数由统计预热
-                // 回填后点亮；收藏 tab 整页实心心形
-                val instantTypeLabel = when (submission.fileType) {
-                    "Image" -> "IMG"
-                    "" -> ""
-                    else -> submission.fileType.uppercase().take(6)
-                }
-                val showStats = stats != null || forceFavorited || instantTypeLabel.isNotEmpty()
                 val cardContext = LocalContext.current
                 val heroVersion by com.furflix.app.data.local.HeroUpgradeRegistry.version
                     .collectAsState()
@@ -316,23 +339,79 @@ fun SubmissionCard(
                         if (retryState.exhausted) imageLoaded = true
                     }
                 )
-                // 多选角标：激活时右上角勾选圈
+                // 多选角标优先于右上角媒体类型徽标
                 if (selectionActive) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
+                            .padding(if (compact) 6.dp else 10.dp)
                             .size(24.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.45f)),
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = null,
-                            tint = if (isSelected) FA_Accent else Color.White.copy(alpha = 0.85f),
+                            tint = if (isSelected) FA_Accent else Color.White.copy(alpha = 0.88f),
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(if (compact) 6.dp else 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (mediaBadge != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.24f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (mediaBadge.icon != null) {
+                                        Icon(
+                                            imageVector = mediaBadge.icon,
+                                            contentDescription = null,
+                                            tint = if (isVideo) Cyan else Color.White,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = mediaBadge.label,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        if (favorited && (!showTitle && isNarrowCompact)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.60f))
+                                    .border(0.6.dp, Pink.copy(alpha = 0.55f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = null,
+                                    tint = Pink,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -384,227 +463,418 @@ fun SubmissionCard(
                     }
                 }
 
-                // Soft bottom scrim — fades in only over the lower third so
-                // the artwork stays clean; just enough to anchor the author text.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.55f to Color.Transparent,
-                                    0.80f to Color.Black.copy(alpha = if (compact) 0.16f else 0.20f),
-                                    1.0f to Color.Black.copy(alpha = if (compact) 0.40f else 0.48f)
+                // 外链视频居中轻量播放标识，一眼区分静态图
+                if (isVideo && !retryState.exhausted && (imageLoaded || compact)) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(if (compact) (if (isNarrowCompact) 28.dp else 36.dp) else 48.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .border(0.9.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) (if (isNarrowCompact) 18.dp else 22.dp) else 30.dp)
+                        )
+                    }
+                }
+
+                // 仅在无底栏标题的沉浸图墙模式下绘制底部渐变与信息条；有底栏时画作保持 100% 干净无遮挡
+                if (!showTitle) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Transparent,
+                                        0.56f to Color.Transparent,
+                                        0.82f to Color.Black.copy(alpha = if (compact) 0.30f else 0.34f),
+                                        1.0f to Color.Black.copy(alpha = if (compact) 0.72f else 0.76f)
+                                    )
                                 )
                             )
-                        )
-                )
+                    )
+                }
 
-                // Rating badge
+                // Rating badge (TopStart)
                 if (submission.rating.isNotEmpty()) {
                     val ratingColor = when {
                         submission.rating.contains("General", true) -> Rating_General
-                        submission.rating.contains("Mature", true)  -> Rating_Mature
-                        submission.rating.contains("Adult", true)   -> Rating_Adult
+                        submission.rating.contains("Mature", true) -> Rating_Mature
+                        submission.rating.contains("Adult", true) -> Rating_Adult
                         else -> MaterialTheme.colorScheme.primary
                     }
                     Surface(
                         modifier = Modifier
-                            .padding(if (compact) 5.dp else 8.dp)
+                            .padding(if (compact) 6.dp else 10.dp)
                             .align(Alignment.TopStart),
-                        shape = if (glassEnabled) CircleShape else RoundedCornerShape(if (compact) 4.dp else 6.dp),
-                        color = if (glassEnabled) ratingColor.copy(alpha = 0.82f) else ratingColor,
-                        border = if (glassEnabled) BorderStroke(0.6.dp, Color.White.copy(alpha = 0.35f)) else null
+                        shape = if (glassEnabled) CircleShape else RoundedCornerShape(if (compact) 6.dp else 8.dp),
+                        color = ratingColor.copy(alpha = if (glassEnabled) 0.84f else 0.90f),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = if (glassEnabled) 0.36f else 0.18f))
                     ) {
                         Text(
-                            text = submission.rating.take(1),
-                            modifier = Modifier.padding(horizontal = if (compact) 5.dp else 8.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = if (compact) submission.rating.take(1) else submission.rating,
+                            modifier = Modifier.padding(
+                                horizontal = if (compact) 5.5.dp else 8.dp,
+                                vertical = if (compact) 1.5.dp else 2.5.dp
+                            ),
+                            fontSize = if (compact) 9.5.sp else 10.5.sp,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                     }
                 }
 
-                // Stats overlay — bottom-end on the scrim; heart goes pink when
-                // the submission is locally known to be favorited. A file-type
-                // badge (ext, falling back to FA's type label) leads the row.
-                // 条件放外层由 AnimatedVisibility 驱动：预热并发化后统计整批点亮，
-                // 入场走轻量淡入+下滑，避免数字突兀地砸出来。
-                // 全限定调用：此处处于 Card 的 ColumnScope 内，非限定名会解析到
-                // ColumnScope.AnimatedVisibility 扩展重载而非顶层函数
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showStats,
-                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 4 },
-                    modifier = Modifier.align(Alignment.BottomEnd)
-                ) {
-                    val statStyle = MaterialTheme.typography.labelSmall.copy(
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.8f),
-                            offset = Offset(0f, 1f),
-                            blurRadius = 4f
-                        )
+                // 沉浸图墙底部单行信息条：左侧作者 weight(1f) 弹性伸缩，右侧紧凑统计，绝不重叠裁切
+                if (!showTitle && (effectiveAuthor.isNotEmpty() || favorited || hasCounts)) {
+                    val overlayShadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.85f),
+                        offset = Offset(0f, 1f),
+                        blurRadius = 4f
                     )
                     Row(
-                        modifier = Modifier.padding(end = if (compact) 6.dp else 10.dp, bottom = if (compact) 6.dp else 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (compact) 7.dp else 12.dp,
+                                vertical = if (compact) 6.dp else 10.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val favorited = forceFavorited || (stats?.favorited ?: false)
-                        // 文件类型徽标：统计回填后扩展名优先（JPG/GIF/SWF/TXT/MP3…），
-                        // 回填前用列表页即时类型占位，两段式点亮无突兀跳变
-                        val typeLabel = stats?.let { s ->
-                            s.fileExt.ifEmpty { s.fileType }.uppercase().take(6)
-                        } ?: instantTypeLabel
-                        if (typeLabel.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = Color.Black.copy(alpha = 0.45f)
-                            ) {
-                                Text(
-                                    text = typeLabel,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.85f)
-                                )
-                            }
+                        if (effectiveAuthor.isNotEmpty()) {
+                            Text(
+                                text = if (compact) effectiveAuthor else "by $effectiveAuthor",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (!selectionActive && onAuthorClick != null) {
+                                            Modifier.copyOnLongClick(
+                                                text = effectiveAuthor,
+                                                onClick = { onAuthorClick(effectiveAuthorUsername) }
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall)
+                                    .copy(fontWeight = FontWeight.Medium, shadow = overlayShadow),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                        Icon(
-                            imageVector = Icons.Default.Favorite,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = if (favorited) Pink else Color.White.copy(alpha = 0.9f)
-                        )
-                        if (stats != null) {
-                            Text(formatCount(stats.favorites), style = statStyle, color = if (favorited) Pink else Color.White)
-                            Icon(
-                                imageVector = Icons.Default.Visibility,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = Color.White.copy(alpha = 0.9f)
-                            )
-                            Text(formatCount(stats.views), style = statStyle, color = Color.White)
-                            Icon(
-                                imageVector = Icons.Default.ChatBubble,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = Color.White.copy(alpha = 0.9f)
-                            )
-                            Text(formatCount(stats.comments), style = statStyle, color = Color.White)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = favorited || hasCounts,
+                            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 }
+                        ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!isNarrowCompact || hasCounts) {
+                                        Icon(
+                                            imageVector = if (favorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = if (favorited) Pink else Color.White.copy(alpha = 0.88f)
+                                        )
+                                        if (hasCounts) {
+                                            Text(
+                                                text = formatCount(favCount),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = if (favorited) FontWeight.SemiBold else FontWeight.Medium,
+                                                    shadow = overlayShadow
+                                                ),
+                                                color = if (favorited) Pink else Color.White
+                                            )
+                                        }
+                                    }
+                                    if (hasCounts && !isNarrowCompact) {
+                                        Icon(
+                                            imageVector = Icons.Default.Visibility,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = Color.White.copy(alpha = 0.84f)
+                                        )
+                                        Text(
+                                            text = formatCount(viewsCount),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                shadow = overlayShadow
+                                            ),
+                                            color = Color.White.copy(alpha = 0.92f)
+                                        )
+                                    }
+                                    if (hasCounts && !compact) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChatBubble,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(11.dp),
+                                            tint = Color.White.copy(alpha = 0.84f)
+                                        )
+                                        Text(
+                                            text = formatCount(commentsCount),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                shadow = overlayShadow
+                                            ),
+                                            color = Color.White.copy(alpha = 0.92f)
+                                        )
+                                    }
+                                }
                         }
                     }
                 }
-
-                // Author name (always shown inside image) — tappable, opens the artist profile; long-press copies when not multi-selecting
-                if (submission.author.isNotEmpty()) {
-                    val baseStyle = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall
-                    Text(
-                        text = if (compact) submission.author else "by ${submission.author}",
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .then(
-                                if (!selectionActive && onAuthorClick != null) {
-                                    Modifier.copyOnLongClick(
-                                        text = submission.author,
-                                        onClick = {
-                                            onAuthorClick(submission.authorUsername.ifEmpty { submission.author })
-                                        }
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .padding(
-                                start = if (compact) 6.dp else 10.dp,
-                                end = (if (compact) 6.dp else 10.dp) + if (showStats) 96.dp else 0.dp,
-                                top = if (compact) 6.dp else 10.dp,
-                                bottom = if (compact) 6.dp else 10.dp
-                            ),
-                        style = baseStyle.copy(
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.8f),
-                                offset = Offset(0f, 1f),
-                                blurRadius = 4f
-                            )
-                        ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Title inside image when showTitle=true and compact
-                if (showTitle && compact) {
-                    // Title is shown inside the card below, not overlaid when compact
-                }
             }
 
-            // Bottom section — only shown in full (1-column) mode or when showTitle=true and not compact
-            if (!compact) {
-                if (showTitle) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        // 标题双语翻译：全局翻译开启时自动送翻（防抖），双语/仅译文随类别设置
-                        val translationPrefs = rememberTranslationPrefs()
-                        val titleEntry = rememberTranslationEntry(
-                            key = submission.id,
-                            text = submission.title,
-                            category = TranslationCategory.TITLE
-                        )
-                        CardTitleAutoEffect(titleEntry, translationPrefs)
+            // 独立底部信息区（showTitle = true）：画作零遮挡，标题/作者/收藏与统计分层清晰
+            if (showTitle) {
+                val translationPrefs = rememberTranslationPrefs()
+                val titleEntry = rememberTranslationEntry(
+                    key = submission.id,
+                    text = submission.title,
+                    category = TranslationCategory.TITLE
+                )
+                CardTitleAutoEffect(titleEntry, translationPrefs)
+
+                if (!compact) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         TranslatableText(
                             entry = titleEntry,
                             prefs = translationPrefs,
                             style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             ),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (submission.favorites > 0) {
-                                    StatChip(icon = Icons.Default.Favorite, text = formatCount(submission.favorites), color = FA_Accent)
+                        if (effectiveAuthor.isNotEmpty() || favorited || hasCounts || effectiveFileExt.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (effectiveAuthor.isNotEmpty()) {
+                                    val avatarUrl = remember(submission.authorAvatar, effectiveAuthorUsername) {
+                                        submission.authorAvatar.ifEmpty {
+                                            FurAffinityScraper.resolveAvatarUrl("", effectiveAuthorUsername)
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(
+                                                if (!selectionActive && onAuthorClick != null) {
+                                                    Modifier.copyOnLongClick(
+                                                        text = effectiveAuthor,
+                                                        onClick = { onAuthorClick(effectiveAuthorUsername) }
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        if (effectiveAuthorUsername.isNotEmpty()) {
+                                            UserAvatar(
+                                                url = avatarUrl,
+                                                contentDescription = null,
+                                                size = 22.dp
+                                            )
+                                        }
+                                        Text(
+                                            text = effectiveAuthor,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
-                                if (submission.comments > 0) {
-                                    StatChip(icon = Icons.Default.ChatBubble, text = formatCount(submission.comments), color = FA_LightBlue)
-                                }
-                                if (submission.views > 0) {
-                                    StatChip(icon = Icons.Default.Visibility, text = formatCount(submission.views), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (favorited || hasCounts) {
+                                        StatChip(
+                                            icon = if (favorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            text = if (hasCounts) formatCount(favCount) else "",
+                                            color = if (favorited) Pink else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (hasCounts) {
+                                        StatChip(
+                                            icon = Icons.Default.Visibility,
+                                            text = formatCount(viewsCount),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        StatChip(
+                                            icon = Icons.Default.ChatBubble,
+                                            text = formatCount(commentsCount),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (effectiveFileExt.isNotEmpty() && mediaBadge == null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                        ) {
+                                            Text(
+                                                text = effectiveFileExt.uppercase().take(5),
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
-                    // No title, no padding — image fills card edge-to-edge
-                }
-            } else {
-                // Compact mode: show title below image as small text if showTitle=true
-                if (showTitle) {
-                    val translationPrefs = rememberTranslationPrefs()
-                    val titleEntry = rememberTranslationEntry(
-                        key = submission.id,
-                        text = submission.title,
-                        category = TranslationCategory.TITLE
-                    )
-                    CardTitleAutoEffect(titleEntry, translationPrefs)
-                    TranslatableText(
-                        entry = titleEntry,
-                        prefs = translationPrefs,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (isNarrowCompact) 7.dp else 10.dp,
+                                vertical = if (isNarrowCompact) 6.dp else 8.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        TranslatableText(
+                            entry = titleEntry,
+                            prefs = translationPrefs,
+                            style = (if (isNarrowCompact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall)
+                                .copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (effectiveAuthor.isNotEmpty() || favorited || hasCounts) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (effectiveAuthor.isNotEmpty()) {
+                                    Text(
+                                        text = effectiveAuthor,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(
+                                                if (!selectionActive && onAuthorClick != null) {
+                                                    Modifier.copyOnLongClick(
+                                                        text = effectiveAuthor,
+                                                        onClick = { onAuthorClick(effectiveAuthorUsername) }
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            ),
+                                        fontSize = if (isNarrowCompact) 10.sp else 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                                if (favorited || hasCounts) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(if (isNarrowCompact) 3.dp else 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (favorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(if (isNarrowCompact) 11.dp else 12.dp),
+                                                tint = if (favorited) Pink else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                                            )
+                                            if (hasCounts) {
+                                                Text(
+                                                    text = formatCount(favCount),
+                                                    fontSize = if (isNarrowCompact) 9.5.sp else 10.5.sp,
+                                                    fontWeight = if (favorited) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (favorited) Pink else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        if (hasCounts && !isNarrowCompact) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Visibility,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(12.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                )
+                                                Text(
+                                                    text = formatCount(viewsCount),
+                                                    fontSize = 10.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+private data class CardMediaBadge(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector?
+)
+
+private fun resolveSpecialMediaBadge(isVideo: Boolean, fileType: String, fileExt: String): CardMediaBadge? {
+    if (isVideo) return CardMediaBadge("VIDEO", Icons.Default.PlayArrow)
+    val ext = fileExt.lowercase()
+    val type = fileType.lowercase()
+    return when {
+        ext == "gif" -> CardMediaBadge("GIF", null)
+        type == "music" || ext in setOf("mp3", "m4a", "ogg", "wav", "flac", "aac", "mid") ->
+            CardMediaBadge(ext.ifEmpty { "AUDIO" }.uppercase().take(5), Icons.Default.MusicNote)
+        type == "flash" || ext == "swf" -> CardMediaBadge("SWF", Icons.Default.Bolt)
+        ext == "pdf" -> CardMediaBadge("PDF", Icons.Default.PictureAsPdf)
+        type in setOf("story", "poetry", "text") || ext in setOf("txt", "doc", "docx", "rtf", "odt") ->
+            CardMediaBadge(ext.ifEmpty { "TEXT" }.uppercase().take(5), Icons.Default.Description)
+        else -> null
     }
 }
 
@@ -624,12 +894,25 @@ private fun StatChip(
             modifier = Modifier.size(width = 14.dp, height = 14.dp),
             tint = color
         )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color
-        )
+        if (text.isNotEmpty()) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = color
+            )
+        }
     }
+}
+
+/** 已知当前登录用户已收藏的作品 ID 集合（由 [com.furflix.app.data.local.KnownFavoritesStore] 注入）。 */
+val LocalKnownFavoriteIds = compositionLocalOf<Set<String>> { emptySet() }
+
+/** 按单卡 id 去重订阅已收藏状态，避免单次收藏变更触发全屏卡片重组。 */
+@Composable
+fun rememberIsKnownFavorite(id: String): Boolean {
+    if (id.isEmpty()) return false
+    val latest by androidx.compose.runtime.rememberUpdatedState(LocalKnownFavoriteIds.current)
+    return remember(id) { androidx.compose.runtime.derivedStateOf { id in latest } }.value
 }
 
 /**

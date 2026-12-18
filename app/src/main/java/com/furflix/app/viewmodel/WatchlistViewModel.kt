@@ -83,6 +83,10 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
             onPageApplied = { payload ->
                 _favoritesList.value = payload.submissions
                 favoritesMore = payload.hasNext
+                if (payload.submissions.isNotEmpty()) {
+                    com.furflix.app.data.local.KnownFavoritesStore.getInstance(getApplication())
+                        .markAll(payload.submissions.map { it.id }, markSynced = payload.page == 1)
+                }
                 if (payload.page == 1 && payload.submissions.isNotEmpty()) {
                     val key = favoritesPager.state.value.contextKey
                     if (key.isNotEmpty()) {
@@ -93,6 +97,14 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                     _errorMessage.value = getApplication<Application>().getString(R.string.profile_no_favorites)
                 } else {
                     _errorMessage.value = null
+                }
+            },
+            onPageAppended = { payload ->
+                _favoritesList.value = (_favoritesList.value + payload.submissions).distinctBy { it.id }
+                favoritesMore = payload.hasNext
+                if (payload.submissions.isNotEmpty()) {
+                    com.furflix.app.data.local.KnownFavoritesStore.getInstance(getApplication())
+                        .markAll(payload.submissions.map { it.id })
                 }
             },
             onLoadingChanged = { loading ->
@@ -110,6 +122,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = favoritesPager.updateWarmingSpec(spec)
     fun nextFavoritesPage() = favoritesPager.nextPage()
+    fun appendNextFavoritesPage() = favoritesPager.appendNextPage()
     fun prevFavoritesPage() = favoritesPager.prevPage()
     fun jumpToFavoritesPage(page: Int) = favoritesPager.jumpToPage(page)
     fun preloadNextFavoritesPages(count: Int) = favoritesPager.preloadNextPages(count)
