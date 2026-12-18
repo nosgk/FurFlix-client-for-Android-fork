@@ -119,6 +119,9 @@
     <!-- 滚动时自动隐藏顶/底栏 -->
     <string name="settings_auto_hide_bars">滚动时自动隐藏顶底栏</string>
     <string name="settings_auto_hide_bars_desc">浏览时腾出更多内容视野</string>
+    <!-- 隐藏悬浮底栏的文字说明 -->
+    <string name="settings_hide_bottom_bar_labels">隐藏悬浮底栏文字说明</string>
+    <string name="settings_hide_bottom_bar_labels_desc">悬浮导航栏与操作栏仅显示图标</string>
     <!-- 记住并恢复每个画廊的最后浏览位置 -->
     <string name="settings_remember_timeline">记住最后浏览的时间线位置</string>
     <string name="settings_remember_timeline_desc">再次进入画廊时回到上次浏览处</string>
@@ -349,6 +352,12 @@
     <!-- 小说阅读器与 Flash/GIF 查看器 -->
     <string name="flash_play">播放 Flash</string>
     <string name="flash_ruffle_hint">由 Ruffle 模拟运行 · 播放失败可在浏览器打开</string>
+    <!-- 外链嵌入视频作品（YouTube / Vimeo / Google Drive / Backblaze） -->
+    <string name="video_embed_play">播放视频</string>
+    <string name="video_embed_tap_to_play">点击播放视频</string>
+    <string name="video_embed_open_external">点击在浏览器打开</string>
+    <string name="video_embed_hint">播放失败可在浏览器打开</string>
+    <string name="video_embed_download_unsupported">外链嵌入视频暂不支持直接下载，请点击打开原链接。</string>
     <string name="gif_load_failed">GIF 加载失败</string>
     <string name="gif_prev_frame">上一帧</string>
     <string name="gif_next_frame">下一帧</string>
@@ -535,6 +544,7 @@
     <string name="meta_resolution">分辨率</string>
     <string name="meta_file_size">文件大小</string>
     <string name="meta_file_type">文件类型</string>
+    <string name="meta_platform">平台</string>
     <string name="meta_file_format">文件格式</string>
     <string name="meta_date">日期</string>
 
@@ -593,6 +603,7 @@
     <string name="list_filter_count">%d 件作品</string>
     <string name="list_filter_type_all">全部</string>
     <string name="list_filter_type_image">图片</string>
+    <string name="list_filter_type_video">视频</string>
     <string name="list_filter_type_text">小说文本</string>
     <string name="list_filter_type_music">音乐</string>
     <string name="list_filter_type_flash">Flash</string>
@@ -678,6 +689,8 @@
     <string name="cd_downloaded_image">已下载的图片</string>
     <string name="cd_copy">复制</string>
     <string name="cd_toggle_titles">显示/隐藏标题</string>
+    <string name="cd_toggle_auto_append">自动衔接下一页</string>
+    <string name="cd_views">浏览量</string>
     <string name="cd_toggle_view_mode">切换画廊布局</string>
     <string name="cd_settings">设置</string>
     <string name="cd_filters">筛选</string>
@@ -826,6 +839,20 @@
     <string name="gallery_pager_next">下一页</string>
     <!-- %1$d = 当前页码 -->
     <string name="gallery_pager_page_badge_unknown">第 %1$d 页</string>
+    <!-- 画廊翻到底部自动衔接下一页 -->
+    <!-- ctx: 顶栏紧凑切换胶囊短文案（开启后滚到底部自动加载并拼接下一页） -->
+    <string name="gallery_auto_append_short">连页</string>
+    <!-- %1$d = 正在衔接的下一页页码 -->
+    <string name="gallery_auto_append_loading">正在加载第 %1$d 页…</string>
+    <string name="gallery_auto_append_load_more">加载下一页</string>
+    <!-- %1$d = 已加载起始页码, %2$d = 已加载末尾页码 -->
+    <string name="gallery_auto_append_page_range">第 %1$d–%2$d 页</string>
+    <!-- %1$d = 末尾页码 -->
+    <string name="gallery_auto_append_end">已到底部 · 第 %1$d 页</string>
+    <!-- %1$d = 已加载起始页码, %2$d = 末尾页码 -->
+    <string name="gallery_auto_append_end_range">已到底部 · 第 %1$d–%2$d 页</string>
+    <string name="toast_auto_append_on">已开启自动衔接下一页</string>
+    <string name="toast_auto_append_off">已关闭自动衔接下一页</string>
     <string name="gallery_pager_jump_unsupported">当前列表不支持跳页</string>
     <!-- %1$d = 预加载页数 (1-20) -->
     <string name="gallery_pager_preload_action">预加载下 %1$d 页</string>
@@ -1126,5 +1153,142 @@
     <string name="user_profile_open_filters">去管理</string>
     <string name="user_profile_dwell_sec">%1$s 秒</string>
     <string name="user_profile_dwell_min_sec">%1$d 分 %2$d 秒</string>
+    <!-- ctx: 趣味储量仪表盘子页标题 -->
+    <string name="user_profile_sub_reserve">精液储量</string>
+    <string name="user_profile_sub_brief">周期简报</string>
+    <string name="user_profile_sub_history">历史记录</string>
+    <!-- ctx: 推荐探索三档的诙谐副文案 -->
+    <string name="user_profile_explore_flavor_focused">死锁你的核心 XP，少走弯路、直击要害，稳得一批。</string>
+    <string name="user_profile_explore_flavor_balanced">主力喂你最爱的那口，顺手塞点新鲜货换换口味。</string>
+    <string name="user_profile_explore_flavor_discover">放飞雷达四处乱逛，说不定今晚就觉醒新大门。</string>
+    <!-- ctx: %1$d 为动态抬升后的近 5 天权重百分比 -->
+    <string name="user_profile_adaptive_blend_hint">检测到近期口味飘移：已自动把近 5 天权重抬升至 %1$d%%，绝不把你钉死在过去。</string>
+    <string name="user_profile_read_today">今日阅读</string>
+    <string name="user_profile_read_week">本周阅读</string>
+    <string name="user_profile_read_total">累计阅读</string>
+    <string name="user_profile_dur_zero">0 秒</string>
+    <string name="user_profile_dur_sec">%1$d 秒</string>
+    <string name="user_profile_dur_min">%1$d 分</string>
+    <string name="user_profile_dur_min_sec">%1$d 分 %2$d 秒</string>
+    <string name="user_profile_dur_hour_min">%1$d 时 %2$d 分</string>
+    <string name="user_profile_dur_day_hour">%1$d 天 %2$d 时</string>
+    <string name="user_profile_tag_stat_sub">%1$d 次 · %2$s · %3$d%%</string>
+    <string name="user_profile_artist_stat_sub">%1$d 藏 · %2$s · %3$d%%</string>
+    <string name="user_profile_neg_protected_pill">已为 %1$d 个在榜/回暖标签开启防误伤护盾</string>
+    <string name="user_profile_neg_forgive_all">一键放行全部误伤</string>
+    <string name="user_profile_neg_smart_hint">只要点了收藏、下载、放大、下滑或点进画师主页，哪怕下一秒就退出也绝不会判秒退。在榜最爱标签在混杂秒退里权重极低，之后再次收藏也会自动洗白旧账。</string>
+    <string name="user_profile_reserve_badge_fun">整活估算 · 仅本机</string>
+    <string name="user_profile_reserve_state_full">满槽待发</string>
+    <string name="user_profile_reserve_state_draining">火力释放中</string>
+    <string name="user_profile_reserve_state_charging">蓄能回血中</string>
+    <string name="user_profile_reserve_state_sage">贤者模式</string>
+    <string name="user_profile_reserve_eta_title">预计回满</string>
+    <string name="user_profile_reserve_eta_full">已满仓</string>
+    <string name="user_profile_reserve_today_count">今日冲刺</string>
+    <string name="user_profile_reserve_today_drain">今日释放</string>
+    <string name="user_profile_reserve_range_24h">过去 24 小时</string>
+    <string name="user_profile_reserve_win_6h">6 时</string>
+    <string name="user_profile_reserve_win_12h">12 时</string>
+    <string name="user_profile_reserve_win_24h">24 时</string>
+    <string name="user_profile_reserve_stat_min">最低谷</string>
+    <string name="user_profile_reserve_stat_avg">平均存量</string>
+    <string name="user_profile_reserve_stat_rate">回血速率</string>
+    <string name="user_profile_reserve_rate_val">+7.5%/时</string>
+    <string name="user_profile_reserve_ml_fmt">%1$d / %2$d mL</string>
+    <string name="user_profile_reserve_now">现在</string>
+    <string name="user_profile_reserve_ago_h">%1$d 时前</string>
+    <string name="user_profile_reserve_tier_full">弹药库满满当当，最近居然这么能忍？随时可以开闸，或者继续维持你的高冷人设。</string>
+    <string name="user_profile_reserve_tier_high">存量充沛、气压稳定，还能轻松扛住好几波「纯属学习画技」的深夜收藏。</string>
+    <string name="user_profile_reserve_tier_medium">库存已经见半啦，建议适当控速、喝口温水，顺便心疼一下你的大拇指。</string>
+    <string name="user_profile_reserve_tier_low">油箱已经亮红灯开始烧备用雾气了！立刻喝两大杯水，再冲下去要冒白烟咯。</string>
+    <string name="user_profile_reserve_tier_sage">恭喜踏入圣人贤者领域！此刻万物皆空、心如止水，最适合思考宇宙起源或顺手写两行代码。</string>
+    <string name="user_profile_reserve_explain_title">整活仪表盘说明</string>
+    <string name="user_profile_reserve_explain_body">纯属整活娱乐，仅在本机按近期浏览时间、分级、停留时长与收藏/下载自动推演（按兽人物理定律满槽 450 mL）。Adult 分级收藏与长时间盯图掉得更快，秒退不扣一滴，放空摸鱼时每小时自动回血 7.5%。</string>
+    <string name="user_profile_section_stats">统计</string>
+    <string name="user_profile_section_tools">工具</string>
+    <string name="user_profile_card_maturity">画像成熟度</string>
+    <string name="user_profile_card_today_session">今日战况</string>
+    <string name="user_profile_today_hits">今日有效互动</string>
+    <string name="user_profile_streak_short">连续 %1$d 天</string>
+    <string name="user_profile_last_10_days">过去 10 天</string>
+    <string name="user_profile_legend_saved">收藏/下载</string>
+    <string name="user_profile_legend_viewed">浏览</string>
+    <string name="user_profile_legend_nodata">摸鱼</string>
+    <string name="user_profile_col_saved">收入囊中</string>
+    <string name="user_profile_col_viewed">扫图浏览</string>
+    <string name="user_profile_col_time">赏图时长</string>
+    <string name="user_profile_weekly_brief_title">每周简报</string>
+    <string name="user_profile_weekly_brief_sub">本周赏图 %1$s · 点此自定义日期</string>
+    <string name="user_profile_tip_badge">今日忠告</string>
+    <string name="user_profile_tip_cta">查看完整简报</string>
+    <string name="user_profile_tip_cold_title">雷达还饿着呢</string>
+    <string name="user_profile_tip_cold_body">多收藏几张或盯着喜欢的多看几秒，我就不用装作猜不透你的癖好了。</string>
+    <string name="user_profile_tip_low_title">紧急补水警报！</string>
+    <string name="user_profile_tip_low_body">今天搞了 %2$s「学术研究」，储量只剩 %1$d%% 啦。快去吨吨吨喝水、伸个懒腰，留点明天的额度吧。</string>
+    <string name="user_profile_tip_night_title">深夜战神实锤</string>
+    <string name="user_profile_tip_night_body">你的活跃巅峰精准卡在 %1$s。咱绝不评判，只是提醒一句屏幕调暗点，明天还要做人呢。</string>
+    <string name="user_profile_tip_bounce_title">挑剔还是手滑？</string>
+    <string name="user_profile_tip_bounce_body">秒退率 %1$d%%，手速堪比电竞选手。在榜标签已自动加盾，担心误伤还能进负反馈一键全放行。</string>
+    <string name="user_profile_tip_artist_title">纯爱单推徽章</string>
+    <string name="user_profile_tip_artist_body">%1$s 稳坐你的头号宝座，疯狂点爱心的间隙不妨去评论区夸一句「老师太会画了」。</string>
+    <string name="user_profile_tip_default_title">张弛有度，老饕级</string>
+    <string name="user_profile_tip_default_body">当前储量 %1$d%%，状态稳如老狗。画像会随近期心情动态飘移，绝不把你锁死在旧 XP 里。</string>
+    <string name="user_profile_tool_engine">推荐引擎</string>
+    <string name="user_profile_tool_signals">信号分布</string>
+    <string name="user_profile_tool_negative">误伤放行</string>
+    <string name="user_profile_tool_share">分享简报</string>
+    <string name="user_profile_brief_today">今日</string>
+    <string name="user_profile_brief_week">本周</string>
+    <string name="user_profile_brief_month">本月</string>
+    <string name="user_profile_brief_custom">自定义</string>
+    <string name="user_profile_brief_score_title">涩涩战绩分</string>
+    <string name="user_profile_brief_grade_s">火力全开</string>
+    <string name="user_profile_brief_grade_a">渐入佳境</string>
+    <string name="user_profile_brief_grade_b">细水长流</string>
+    <string name="user_profile_brief_grade_c">小试牛刀</string>
+    <string name="user_profile_brief_grade_idle">清心寡欲</string>
+    <string name="user_profile_brief_blurb_s">传说级战绩！看得深、藏得准、几乎零手滑，简直是本周期的鉴赏大师——记得补充电解质。</string>
+    <string name="user_profile_brief_blurb_a">手感火热、品味在线！这波既喂饱了收藏夹又没怎么踩雷，节奏拿捏得死死的。</string>
+    <string name="user_profile_brief_blurb_b">不急不躁的佛系巡航，偶尔心动点个赞，储量消耗相当克制。</string>
+    <string name="user_profile_brief_blurb_c">目前只是轻轻试了试水温，多翻几页、多宠幸几位画师分数立马往上飙。</string>
+    <string name="user_profile_brief_blurb_idle">这段时间风平浪静、颗粒无收。要么是闭关戒欲成功，要么是还没来得及打开翻图。</string>
+    <string name="user_profile_brief_active_days">活跃 %1$d / %2$d 天 · 平均停留 %3$s</string>
+    <string name="user_profile_brief_rating_title">尺度成分表</string>
+    <string name="user_profile_rating_general">全年龄</string>
+    <string name="user_profile_rating_mature">轻微刺激</string>
+    <string name="user_profile_rating_adult">成人高能</string>
+    <string name="user_profile_brief_heatmap_title">躁动时段热力图</string>
+    <string name="user_profile_brief_heatmap_sub">颜色越深代表该小时刷图与收藏越起劲</string>
+    <string name="user_profile_brief_insights_title">毒舌见解</string>
+    <string name="user_profile_brief_insight_peak">活跃高峰集中在 %1$s（占本周期 %2$d%% 热度）</string>
+    <string name="user_profile_brief_insight_peak_sub">你的大拇指显然在这个点有固定档期。</string>
+    <string name="user_profile_brief_insight_artist">头号灵感缪斯：%1$s（%2$d 次互动，停留 %3$s）</string>
+    <string name="user_profile_brief_insight_adult">有分级的浏览中，%1$d%% 偏向 Mature / Adult——懂的都懂。</string>
+    <string name="user_profile_brief_insight_empty">该日期范围内还缺样本，翻几张作品就能解锁专属点评。</string>
+    <string name="user_profile_brief_top_artists">本周期最爱画师</string>
+    <string name="user_profile_brief_top_tags">本周期最爱标签</string>
+    <string name="user_profile_brief_picker_title">选择自定义日期范围</string>
+    <string name="user_profile_brief_picker_confirm">应用</string>
+    <string name="user_profile_brief_prev">上一周期</string>
+    <string name="user_profile_brief_next">下一周期</string>
+    <string name="user_profile_brief_share_text">FurFlix 简报（%1$s）\n战绩评分：%2$d/100（%3$s）\n赏图时长：%4$s · 收藏/下载：%5$d · 浏览：%6$d\n精液储量：%7$d%%（%8$d/%9$d mL）\n最爱画师：%10$s · 最爱标签：%11$s</string>
+    <string name="user_profile_none_yet">暂无</string>
+    <string name="user_profile_brief_share_cd">分享简报</string>
+    <string name="user_profile_history_sessions">互动次数</string>
+    <string name="user_profile_history_streak">连续打卡</string>
+    <string name="user_profile_history_streak_val">%1$d 天</string>
+    <string name="user_profile_history_today">今天</string>
+    <string name="user_profile_history_yesterday">昨天</string>
+    <string name="user_profile_history_untitled">作品 #%1$s</string>
+    <string name="user_profile_history_drain_fmt">-%1$d%%</string>
+    <string name="user_profile_history_empty">还没有带时间戳的浏览记录，点开几件作品这里就会热闹起来。</string>
+    <string name="user_profile_history_limit_note">仅展示最近 %1$d 条本机记录（最多保留 90 天）。</string>
+    <string name="user_profile_dow_1">周一</string>
+    <string name="user_profile_dow_2">周二</string>
+    <string name="user_profile_dow_3">周三</string>
+    <string name="user_profile_dow_4">周四</string>
+    <string name="user_profile_dow_5">周五</string>
+    <string name="user_profile_dow_6">周六</string>
+    <string name="user_profile_dow_7">周日</string>
 
 </resources>
