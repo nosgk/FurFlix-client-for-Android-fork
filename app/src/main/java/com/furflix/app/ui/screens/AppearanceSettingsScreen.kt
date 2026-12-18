@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GridView
@@ -56,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.furflix.app.R
 import com.furflix.app.data.model.GalleryViewMode
+import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.HazeTopAppBar
@@ -69,7 +69,9 @@ import com.furflix.app.ui.glass.LocalGlassAccent
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.conditionalHazeSource
 import com.furflix.app.ui.theme.AppIcon
+import com.furflix.app.ui.theme.LocalThemeWallpaperState
 import com.furflix.app.ui.theme.ThemePreference
+import com.furflix.app.ui.theme.appScreenContainerColor
 import com.furflix.app.utils.IconManager
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
@@ -87,13 +89,15 @@ private fun Context.findActivity(): Activity? {
 @Composable
 fun AppearanceSettingsScreen(
     onBack: () -> Unit,
-    onNavigateToLiquidGlass: () -> Unit = {}
+    onNavigateToLiquidGlass: () -> Unit = {},
+    initialFavoritesProvider: () -> List<Submission> = { emptyList() }
 ) {
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
     val scope = rememberCoroutineScope()
 
     val themePref by repository.themeFlow.collectAsState(initial = ThemePreference.DEFAULT)
+    val themeConfig by repository.themeConfigState.collectAsState()
     val liquidGlassConfig by repository.liquidGlassConfigState.collectAsState()
     val glassEnabled = liquidGlassConfig.enabled
     val appIcon by repository.appIconFlow.collectAsState(initial = AppIcon.DARK)
@@ -176,8 +180,9 @@ fun AppearanceSettingsScreen(
             }
         }
     ) {
+    val hasCustomBackdrop = glassEnabled || LocalThemeWallpaperState.current.hasActiveWallpaper
     Scaffold(
-        containerColor = if (glassEnabled) Color.Transparent else Color.Black,
+        containerColor = appScreenContainerColor(),
         topBar = {
             if (!glassEnabled) {
                 HazeTopAppBar(
@@ -198,7 +203,13 @@ fun AppearanceSettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
+                .then(
+                    when {
+                        glassEnabled -> Modifier
+                        hasCustomBackdrop -> Modifier.padding(padding)
+                        else -> Modifier.padding(padding).background(MaterialTheme.colorScheme.background)
+                    }
+                )
                 .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
                 .padding(
@@ -298,77 +309,14 @@ fun AppearanceSettingsScreen(
 
                 CardInnerDivider()
 
-                // 主题色
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AppearanceOptionHeader(
-                        icon = Icons.Default.ColorLens,
-                        iconColor = Color(0xFFAB47BC),
-                        title = stringResource(R.string.settings_theme),
-                        subtitle = stringResource(themePref.titleRes)
-                    )
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(themePref) {
-                        val index = ThemePreference.entries.indexOf(themePref)
-                        if (index != -1) listState.animateScrollToItem(maxOf(0, index - 1))
-                    }
-                    LazyRow(
-                        state = listState,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(ThemePreference.entries.toTypedArray()) { theme ->
-                            val isSelected = theme == themePref
-                            val backgroundColor by animateColorAsState(
-                                targetValue = if (isSelected) theme.color.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                label = "themeBg"
-                            )
-                            val borderColor by animateColorAsState(
-                                targetValue = if (isSelected) theme.color else Color.Transparent,
-                                label = "themeBorder"
-                            )
-                            val dotSize by animateDpAsState(
-                                targetValue = if (isSelected) 22.dp else 28.dp,
-                                label = "themeDot"
-                            )
-                            Surface(
-                                modifier = Modifier
-                                    .height(50.dp)
-                                    .clip(RoundedCornerShape(25.dp))
-                                    .clickable { scope.launch { repository.saveTheme(theme.id) } },
-                                color = backgroundColor,
-                                border = BorderStroke(
-                                    if (isSelected) 2.dp else 1.dp,
-                                    if (isSelected) borderColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                                ),
-                                shape = RoundedCornerShape(25.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .padding(horizontal = if (isSelected) 14.dp else 11.dp)
-                                        .fillMaxHeight()
-                                        .animateContentSize(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(dotSize)
-                                            .clip(CircleShape)
-                                            .background(theme.color)
-                                    )
-                                    if (isSelected) {
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = stringResource(theme.titleRes),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // 背景壁纸 / Monet / 强调色 / 调色板风格 / 色彩规范
+                ThemeCustomizationControls(
+                    repository = repository,
+                    themePref = themePref,
+                    themeConfig = themeConfig,
+                    glassEnabled = glassEnabled,
+                    initialFavoritesProvider = initialFavoritesProvider
+                )
 
                 CardInnerDivider()
 
@@ -959,7 +907,7 @@ fun AppearanceSettingsScreen(
 }
 
 @Composable
-private fun CardInnerDivider() {
+internal fun CardInnerDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(horizontal = 16.dp),
         thickness = 0.5.dp,
@@ -968,7 +916,7 @@ private fun CardInnerDivider() {
 }
 
 @Composable
-private fun AppearanceOptionHeader(
+internal fun AppearanceOptionHeader(
     icon: ImageVector,
     iconColor: Color,
     title: String,
@@ -1005,7 +953,7 @@ private fun AppearanceOptionHeader(
 }
 
 @Composable
-private fun AppearanceSwitchRow(
+internal fun AppearanceSwitchRow(
     icon: ImageVector,
     iconColor: Color,
     title: String,
@@ -1056,7 +1004,7 @@ private fun AppearanceSwitchRow(
 }
 
 @Composable
-private fun <T> SegmentedOptionBar(
+internal fun <T> SegmentedOptionBar(
     options: List<Pair<String, T>>,
     selected: T,
     compactText: Boolean = false,

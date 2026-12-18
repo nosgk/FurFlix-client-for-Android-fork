@@ -2,6 +2,11 @@ package com.furflix.app.data.model
 
 import com.furflix.app.ui.glass.LiquidGlassConfig
 import com.furflix.app.ui.glass.LiquidGlassTint
+import com.furflix.app.ui.theme.ThemeAccentSource
+import com.furflix.app.ui.theme.ThemeColorSpec
+import com.furflix.app.ui.theme.ThemeConfig
+import com.furflix.app.ui.theme.ThemePaletteStyle
+import com.furflix.app.ui.theme.WallpaperMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,6 +28,16 @@ class SettingsBackupTest {
                     refraction = 1.25f,
                     blur = 0.8f,
                     tint = LiquidGlassTint.IOS_BLUE
+                ),
+                themeConfig = ThemeConfig(
+                    wallpaperMode = WallpaperMode.SOLID_COLOR,
+                    wallpaperOpacity = 0.55f,
+                    wallpaperSolidColorArgb = 0xFF102A33L,
+                    monetEnabled = true,
+                    accentSource = ThemeAccentSource.CUSTOM,
+                    customAccentArgb = 0xFF3B82F6L,
+                    paletteStyle = ThemePaletteStyle.VIBRANT,
+                    colorSpec = ThemeColorSpec.SPEC_2025
                 ),
                 splashBannerRefresh = false
             ),
@@ -57,6 +72,8 @@ class SettingsBackupTest {
             behavior = BehaviorSettingsBackup(
                 personalizedRecommendations = false,
                 clipboardLinkEnabled = false,
+                predictiveBackEnabled = false,
+                edgeSwipeBackEnabled = true,
                 logLevelName = "DEBUG"
             ),
             translation = TranslationSettingsBackup(
@@ -82,6 +99,10 @@ class SettingsBackupTest {
         assertEquals(5, restored.appearance?.themeId)
         assertEquals(true, restored.appearance?.liquidGlass?.enabled)
         assertEquals(LiquidGlassTint.IOS_BLUE, restored.appearance?.liquidGlass?.tint)
+        assertEquals(WallpaperMode.SOLID_COLOR, restored.appearance?.themeConfig?.wallpaperMode)
+        assertEquals(true, restored.appearance?.themeConfig?.monetEnabled)
+        assertEquals(ThemePaletteStyle.VIBRANT, restored.appearance?.themeConfig?.paletteStyle)
+        assertEquals(ThemeColorSpec.SPEC_2025, restored.appearance?.themeConfig?.colorSpec)
         assertEquals(3, restored.browsing?.gridColumns)
         assertEquals(true, restored.browsing?.hideBottomBarLabels)
         assertEquals(true, restored.browsing?.autoAppendNextPage)
@@ -89,6 +110,8 @@ class SettingsBackupTest {
         assertEquals("Pictures/FurFlix", restored.downloads?.downloadFolder)
         assertEquals(listOf("spoiler", "ai"), restored.filters?.mutedWords)
         assertEquals("DEBUG", restored.behavior?.logLevelName)
+        assertEquals(false, restored.behavior?.predictiveBackEnabled)
+        assertEquals(true, restored.behavior?.edgeSwipeBackEnabled)
         assertNull(restored.translation?.apiKey)
         assertEquals("explore", restored.recommendation?.explorationLevel)
         assertEquals(1, restored.searchPresets?.size)

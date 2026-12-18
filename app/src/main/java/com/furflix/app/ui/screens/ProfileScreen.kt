@@ -259,10 +259,11 @@ fun ProfileScreen(
         label = "profileTopClearance"
     )
 
+    val hasCustomBackdrop = glassEnabled || com.furflix.app.ui.theme.LocalThemeWallpaperState.current.hasActiveWallpaper
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (glassEnabled) Modifier else Modifier.background(DarkBackground))
+            .then(if (hasCustomBackdrop) Modifier else Modifier.background(MaterialTheme.colorScheme.background))
     ) {
         if (animatedTopClearance > 0.dp) {
             Spacer(modifier = Modifier.height(animatedTopClearance))

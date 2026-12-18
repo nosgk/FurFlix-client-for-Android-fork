@@ -208,15 +208,19 @@ fun RecommendationProfileScreen(
         overlay = { pageBackdrop -> if (glassEnabled) topBar(pageBackdrop) }
     ) {
         Scaffold(
-            containerColor = if (glassEnabled) Color.Transparent else palette.canvas,
+            containerColor = com.furflix.app.ui.theme.appScreenContainerColor(fallback = palette.canvas),
             topBar = { if (!glassEnabled) topBar(null) }
         ) { padding ->
+            val hasCustomBackdrop = glassEnabled || com.furflix.app.ui.theme.LocalThemeWallpaperState.current.hasActiveWallpaper
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (glassEnabled) Modifier
-                        else Modifier.padding(padding).background(palette.canvas)
+                        when {
+                            glassEnabled -> Modifier
+                            hasCustomBackdrop -> Modifier.padding(padding)
+                            else -> Modifier.padding(padding).background(palette.canvas)
+                        }
                     )
                     .conditionalHazeSource(hazeState, glassEnabled)
             ) {

@@ -162,6 +162,17 @@
     <string name="about_repo_title">This fork (private repo)</string>
     <string name="about_upstream_title">Upstream project</string>
     <string name="about_btn_open">Open</string>
+    <string name="about_version_title">Version</string>
+    <!-- %1$s = versionName, %2$d = versionCode, %3$s = Android release, %4$d = SDK int -->
+    <string name="about_version_detail">v%1$s (%2$d) · Android %3$s (API %4$d)</string>
+    <string name="about_issues_title">Issues &amp; feedback</string>
+    <string name="about_upstream_desc">Upstream project by Pavel (Furrych) (FurrychX/FurFlix-client-for-Android)</string>
+    <string name="about_acknowledgements_title">Acknowledgements</string>
+    <string name="about_acknowledgements_desc">Community forks and open-source projects</string>
+    <string name="about_credit_liquid_glass_desc">Liquid Glass optics &amp; shader inspiration (Apache-2.0)</string>
+    <string name="about_credit_haze_desc">Compose frosted blur engine · chrisbanes (Apache-2.0)</string>
+    <string name="about_licenses_title">Open-source licenses</string>
+    <string name="about_disclaimer">Unofficial client. Not affiliated with FurAffinity or IMVU Inc.</string>
 
     <!-- Settings General -->
     <string name="settings_image_cache">Image Cache</string>
@@ -195,6 +206,10 @@
     <string name="settings_language_desc">App interface language</string>
     <string name="settings_clipboard_link">Clipboard link detection</string>
     <string name="settings_clipboard_link_desc">Ask to open FurAffinity links copied outside the app</string>
+    <string name="settings_predictive_back">Predictive back gesture</string>
+    <string name="settings_predictive_back_desc">Enable support for predictive back gestures</string>
+    <string name="settings_edge_swipe_back">Edge swipe back gesture</string>
+    <string name="settings_edge_swipe_back_desc">Swipe horizontally from the screen edge to return to the previous page</string>
     <string name="settings_logs">Diagnostic log level</string>
     <string name="settings_logs_desc">Choose minimum severity recorded to per-launch log files</string>
     <string name="settings_logs_viewer">View &amp; manage logs</string>
@@ -993,6 +1008,55 @@
     <string name="liquid_glass_tier_agsl">Android 13+ · Full AGSL Optics</string>
     <string name="liquid_glass_tier_blur">Android 12 · RenderEffect Blur</string>
     <string name="liquid_glass_tier_compat">Lightweight Glass Compat</string>
+
+    <!-- Theme wallpaper, Monet & color spec -->
+    <string name="theme_wallpaper_title">Background wallpaper</string>
+    <string name="theme_wallpaper_none">None</string>
+    <string name="theme_wallpaper_favorite">Import from favorites</string>
+    <string name="theme_wallpaper_system">Device system wallpaper</string>
+    <string name="theme_wallpaper_custom">Custom image</string>
+    <string name="theme_wallpaper_solid">Solid color</string>
+    <!-- %1$s = hex RGB color -->
+    <string name="theme_wallpaper_solid_summary">Solid color · %1$s</string>
+    <!-- %1$s = favorite submission title or ID -->
+    <string name="theme_wallpaper_favorite_summary">Favorite · %1$s</string>
+    <string name="theme_wallpaper_opacity">Wallpaper opacity</string>
+    <string name="theme_wallpaper_importing">Importing wallpaper…</string>
+    <string name="theme_wallpaper_updated">Background wallpaper updated</string>
+    <string name="theme_wallpaper_import_failed">Failed to import wallpaper image</string>
+    <string name="theme_wallpaper_change">Change wallpaper</string>
+    <string name="theme_wallpaper_clear">Clear wallpaper</string>
+    <string name="theme_wallpaper_pick_favorite_title">Import from favorites</string>
+    <string name="theme_wallpaper_load_more">Load more</string>
+    <string name="theme_wallpaper_solid_pick">Solid background color</string>
+    <string name="theme_wallpaper_system_window_note">Using Android system wallpaper window passthrough (also supports live wallpapers).</string>
+    <string name="theme_monet_enable">Enable Monet color</string>
+    <string name="theme_monet_enable_desc">Generate dynamic Material You tonal palettes across surfaces and controls</string>
+    <string name="theme_accent_color">Accent color</string>
+    <string name="theme_accent_system">System dynamic</string>
+    <string name="theme_accent_wallpaper">From wallpaper</string>
+    <string name="theme_accent_custom_pick">Custom accent color</string>
+    <string name="theme_color_custom">Custom</string>
+    <string name="theme_color_custom_pick">Pick custom color</string>
+    <string name="theme_color_hue">Hue</string>
+    <string name="theme_color_saturation">Saturation</string>
+    <string name="theme_color_brightness">Brightness</string>
+    <string name="theme_color_hex_label">Hex color (#RRGGBB)</string>
+    <string name="theme_palette_style">Palette style</string>
+    <string name="theme_palette_tonal_spot">Tonal Spot</string>
+    <string name="theme_palette_vibrant">Vibrant</string>
+    <string name="theme_palette_expressive">Expressive</string>
+    <string name="theme_palette_neutral">Neutral</string>
+    <string name="theme_palette_monochrome">Monochrome</string>
+    <string name="theme_palette_fidelity">Fidelity</string>
+    <string name="theme_palette_content">Content</string>
+    <string name="theme_palette_rainbow">Rainbow</string>
+    <string name="theme_palette_fruit_salad">Fruit Salad</string>
+    <string name="theme_color_spec">Color spec</string>
+    <string name="theme_color_spec_2021">2021 (Material 3)</string>
+    <string name="theme_color_spec_2025">2025 (Expressive)</string>
+    <string name="theme_color_spec_2021_desc">Classic Material 3 / Material You tonal mapping</string>
+    <string name="theme_color_spec_2025_desc">Material 3 Expressive tonal mapping with richer surfaces and higher contrast</string>
 
     <!-- Personalized recommendations -->
     <string name="browse_mode_for_you">For you</string>

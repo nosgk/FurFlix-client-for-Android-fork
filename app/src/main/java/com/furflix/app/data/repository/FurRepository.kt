@@ -138,6 +138,21 @@ class FurRepository(private val context: Context) {
     val liquidGlassConfigState: StateFlow<com.furflix.app.ui.glass.LiquidGlassConfig> =
         _liquidGlassConfigState.asStateFlow()
 
+    private val _themeConfigState = MutableStateFlow(com.furflix.app.ui.theme.ThemeConfig())
+    /** 热流版主题扩展配置（背景壁纸 / Monet / 强调色 / 调色板风格 / 色彩规范）。 */
+    val themeConfigState: StateFlow<com.furflix.app.ui.theme.ThemeConfig> =
+        _themeConfigState.asStateFlow()
+
+    private val _predictiveBackEnabledState = MutableStateFlow(true)
+    /** 预测性返回手势开关（默认开启）。 */
+    val predictiveBackEnabledState: StateFlow<Boolean> =
+        _predictiveBackEnabledState.asStateFlow()
+
+    private val _edgeSwipeBackEnabledState = MutableStateFlow(false)
+    /** 屏幕边缘横移返回上一页手势开关（默认关闭）。 */
+    val edgeSwipeBackEnabledState: StateFlow<Boolean> =
+        _edgeSwipeBackEnabledState.asStateFlow()
+
     private val _personalizedRecommendationsState = MutableStateFlow(true)
     /** 热流版个性化推荐「猜你喜欢」总开关：默认开启，启动预热后首帧即准确值。 */
     val personalizedRecommendationsState: StateFlow<Boolean> =
@@ -147,8 +162,12 @@ class FurRepository(private val context: Context) {
     private var startupWarmed = false
     private var lastScrollPositionsRaw: String? = null
     private var lastLiquidGlassConfigRaw: String? = null
+    @Volatile
+    private var lastThemeConfigRaw: String? = null
     private var hasCachedScrollRaw = false
     private var hasCachedGlassRaw = false
+    @Volatile
+    private var hasCachedThemeRaw = false
 
     /**
      * Application 启动时单次同步预热热流偏好、缓存配额与日志级别，
@@ -198,6 +217,14 @@ class FurRepository(private val context: Context) {
             lastLiquidGlassConfigRaw = glassRaw
             _liquidGlassConfigState.value = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(glassRaw)
         }
+        val themeRaw = prefs[THEME_CONFIG_KEY]
+        if (!hasCachedThemeRaw || themeRaw != lastThemeConfigRaw) {
+            hasCachedThemeRaw = true
+            lastThemeConfigRaw = themeRaw
+            _themeConfigState.value = com.furflix.app.ui.theme.ThemeConfig.decodeJson(themeRaw)
+        }
+        _predictiveBackEnabledState.value = prefs[PREDICTIVE_BACK_KEY] ?: true
+        _edgeSwipeBackEnabledState.value = prefs[EDGE_SWIPE_BACK_KEY] ?: false
         _personalizedRecommendationsState.value = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true
     }
 
@@ -282,6 +309,9 @@ class FurRepository(private val context: Context) {
     private val PERSONALIZED_RECOMMENDATIONS_KEY = booleanPreferencesKey("personalized_recommendations")
     private val LOG_LEVEL_KEY = stringPreferencesKey("log_level_name")
     private val LIQUID_GLASS_CONFIG_KEY = stringPreferencesKey("liquid_glass_config_v1")
+    private val THEME_CONFIG_KEY = stringPreferencesKey("theme_config_v1")
+    private val PREDICTIVE_BACK_KEY = booleanPreferencesKey("predictive_back_enabled")
+    private val EDGE_SWIPE_BACK_KEY = booleanPreferencesKey("edge_swipe_back_enabled")
     private val CARD_TITLES_KEY = booleanPreferencesKey("card_titles")
         private val DEFAULT_TAB_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab")
         private val THEME_ID_KEY = androidx.datastore.preferences.core.intPreferencesKey("theme_id")
@@ -1026,6 +1056,36 @@ class FurRepository(private val context: Context) {
         }
     }
 
+    /** 仅更新内存热流用于拖动滑块实时预览，不触发 DataStore 落盘。 */
+    fun previewThemeConfig(config: com.furflix.app.ui.theme.ThemeConfig) {
+        _themeConfigState.value = config.normalized()
+    }
+
+    suspend fun saveThemeConfig(config: com.furflix.app.ui.theme.ThemeConfig) {
+        val normalized = config.normalized()
+        _themeConfigState.value = normalized
+        val encoded = normalized.encodeJson()
+        hasCachedThemeRaw = true
+        lastThemeConfigRaw = encoded
+        context.dataStore.edit { prefs ->
+            prefs[THEME_CONFIG_KEY] = encoded
+        }
+    }
+
+    suspend fun savePredictiveBackEnabled(enabled: Boolean) {
+        _predictiveBackEnabledState.value = enabled
+        context.dataStore.edit { prefs ->
+            prefs[PREDICTIVE_BACK_KEY] = enabled
+        }
+    }
+
+    suspend fun saveEdgeSwipeBackEnabled(enabled: Boolean) {
+        _edgeSwipeBackEnabledState.value = enabled
+        context.dataStore.edit { prefs ->
+            prefs[EDGE_SWIPE_BACK_KEY] = enabled
+        }
+    }
+
     /**
      * Gallery view mode with legacy-key migration: until the new key is first
      * written, falls back to `is_grid` (true → GRID, false → LIST; MASONRY had
@@ -1740,6 +1800,7 @@ class FurRepository(private val context: Context) {
                 themeId = prefs[THEME_ID_KEY] ?: 0,
                 textScale = prefs[TEXT_SCALE_KEY] ?: 1.0f,
                 liquidGlass = com.furflix.app.ui.glass.LiquidGlassConfig.decodeJson(prefs[LIQUID_GLASS_CONFIG_KEY]),
+                themeConfig = com.furflix.app.ui.theme.ThemeConfig.decodeJson(prefs[THEME_CONFIG_KEY]).forBackup(),
                 splashBannerRefresh = prefs[SPLASH_BANNER_REFRESH_KEY] ?: true,
                 splashBannerLandscapeTop = prefs[SPLASH_BANNER_LANDSCAPE_TOP_KEY] ?: true,
                 splashBannerPortraitRight = prefs[SPLASH_BANNER_PORTRAIT_RIGHT_KEY] ?: false
@@ -1796,6 +1857,8 @@ class FurRepository(private val context: Context) {
             behavior = com.furflix.app.data.model.BehaviorSettingsBackup(
                 personalizedRecommendations = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true,
                 clipboardLinkEnabled = prefs[CLIPBOARD_LINK_KEY] ?: true,
+                predictiveBackEnabled = prefs[PREDICTIVE_BACK_KEY] ?: true,
+                edgeSwipeBackEnabled = prefs[EDGE_SWIPE_BACK_KEY] ?: false,
                 logLevelName = prefs[LOG_LEVEL_KEY] ?: "INFO"
             ),
             searchPresets = presets,
@@ -1810,6 +1873,7 @@ class FurRepository(private val context: Context) {
                 prefs[THEME_ID_KEY] = a.themeId
                 prefs[TEXT_SCALE_KEY] = a.textScale
                 prefs[LIQUID_GLASS_CONFIG_KEY] = a.liquidGlass.encodeJson()
+                prefs[THEME_CONFIG_KEY] = a.themeConfig.forBackup().encodeJson()
                 prefs[SPLASH_BANNER_REFRESH_KEY] = a.splashBannerRefresh
                 prefs[SPLASH_BANNER_LANDSCAPE_TOP_KEY] = a.splashBannerLandscapeTop
                 prefs[SPLASH_BANNER_PORTRAIT_RIGHT_KEY] = a.splashBannerPortraitRight
@@ -1858,6 +1922,8 @@ class FurRepository(private val context: Context) {
             clean.behavior?.let { beh ->
                 prefs[PERSONALIZED_RECOMMENDATIONS_KEY] = beh.personalizedRecommendations
                 prefs[CLIPBOARD_LINK_KEY] = beh.clipboardLinkEnabled
+                prefs[PREDICTIVE_BACK_KEY] = beh.predictiveBackEnabled
+                prefs[EDGE_SWIPE_BACK_KEY] = beh.edgeSwipeBackEnabled
                 prefs[LOG_LEVEL_KEY] = beh.logLevelName
             }
             clean.searchPresets?.let { presets ->
@@ -1871,7 +1937,13 @@ class FurRepository(private val context: Context) {
             }
         }
         // Immediately sync hot in-memory StateFlows
-        clean.appearance?.let { _liquidGlassConfigState.value = it.liquidGlass }
+        clean.appearance?.let { a ->
+            _liquidGlassConfigState.value = a.liquidGlass
+            val portableTheme = a.themeConfig.forBackup()
+            _themeConfigState.value = portableTheme
+            hasCachedThemeRaw = true
+            lastThemeConfigRaw = portableTheme.encodeJson()
+        }
         clean.browsing?.let { b ->
             _viewModeState.value = com.furflix.app.data.model.GalleryViewMode.fromId(b.viewMode)
             _downloadsViewModeState.value = com.furflix.app.data.model.GalleryViewMode.fromId(b.downloadsViewMode)
@@ -1882,6 +1954,10 @@ class FurRepository(private val context: Context) {
             _autoAppendNextPageState.value = b.autoAppendNextPage
             _rememberTimelinePositionState.value = b.rememberTimelinePosition
         }
-        clean.behavior?.let { _personalizedRecommendationsState.value = it.personalizedRecommendations }
+        clean.behavior?.let { beh ->
+            _personalizedRecommendationsState.value = beh.personalizedRecommendations
+            _predictiveBackEnabledState.value = beh.predictiveBackEnabled
+            _edgeSwipeBackEnabledState.value = beh.edgeSwipeBackEnabled
+        }
     }
 }

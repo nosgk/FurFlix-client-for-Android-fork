@@ -1,6 +1,7 @@
 package com.furflix.app.data.model
 
 import com.furflix.app.ui.glass.LiquidGlassConfig
+import com.furflix.app.ui.theme.ThemeConfig
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -188,6 +189,7 @@ data class AppearanceSettingsBackup(
     val themeId: Int = 0,
     val textScale: Float = 1.0f,
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
+    val themeConfig: ThemeConfig = ThemeConfig(),
     val splashBannerRefresh: Boolean = true,
     val splashBannerLandscapeTop: Boolean = true,
     val splashBannerPortraitRight: Boolean = false
@@ -195,7 +197,8 @@ data class AppearanceSettingsBackup(
     fun normalized(): AppearanceSettingsBackup = copy(
         themeId = if (themeId in VALID_THEME_IDS) themeId else 0,
         textScale = SettingsBackup.sanitizeFloat(textScale, 0.7f, 1.8f, 1.0f),
-        liquidGlass = liquidGlass.normalized()
+        liquidGlass = liquidGlass.normalized(),
+        themeConfig = themeConfig.forBackup()
     )
 
     companion object {
@@ -316,6 +319,8 @@ data class FilterSettingsBackup(
 data class BehaviorSettingsBackup(
     val personalizedRecommendations: Boolean = true,
     val clipboardLinkEnabled: Boolean = true,
+    val predictiveBackEnabled: Boolean = true,
+    val edgeSwipeBackEnabled: Boolean = false,
     val logLevelName: String = "INFO"
 ) {
     fun normalized(): BehaviorSettingsBackup = copy(

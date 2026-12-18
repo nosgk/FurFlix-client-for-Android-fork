@@ -70,6 +70,8 @@ import com.furflix.app.ui.glass.backdrop.layerBackdrop
 import com.furflix.app.ui.glass.backdrop.lens
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.glass.backdrop.vibrancy
+import com.furflix.app.ui.theme.AppWallpaperBackdrop
+import com.furflix.app.ui.theme.LocalThemeWallpaperState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
@@ -558,12 +560,22 @@ fun LiquidGlassTopEdgeScrim(
 fun LiquidGlassAmbientBackground(
     modifier: Modifier = Modifier
 ) {
+    val wallpaperState = LocalThemeWallpaperState.current
+    if (wallpaperState.hasActiveWallpaper) {
+        AppWallpaperBackdrop(
+            modifier = modifier.fillMaxSize(),
+            state = wallpaperState
+        )
+        return
+    }
+
     val style = LocalLiquidGlassStyle.current
     val themeAccent = MaterialTheme.colorScheme.primary
     val accent = LocalGlassAccent.current
+    val baseBg = MaterialTheme.colorScheme.background
 
     if (!style.enabled || !style.ambientBackdrop) {
-        Box(modifier = modifier.fillMaxSize().background(Color.Black))
+        Box(modifier = modifier.fillMaxSize().background(baseBg))
         return
     }
 
@@ -572,7 +584,7 @@ fun LiquidGlassAmbientBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF05070C))
+            .background(baseBg)
             .drawWithCache {
                 val w = size.width
                 val h = size.height
@@ -635,8 +647,9 @@ fun LiquidGlassScreenHost(
     }
 
     val themeAccent = MaterialTheme.colorScheme.primary
+    val wallpaperState = LocalThemeWallpaperState.current
     val ambientBackdrop = rememberLayerBackdrop(
-        staticKey = Triple(config.ambientBackdrop, config.tint, themeAccent)
+        staticKey = listOf(config.ambientBackdrop, config.tint, themeAccent, wallpaperState.renderKey)
     )
     val pageBackdrop = rememberLayerBackdrop()
 

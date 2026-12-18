@@ -1,8 +1,12 @@
 package com.furflix.app.ui.theme
 
 import android.app.Activity
+import android.os.Build
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,7 +15,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.furflix.app.ui.glass.LiquidGlassConfig
@@ -20,6 +26,9 @@ import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.MutableLiquidGlassStyle
 import com.furflix.app.ui.glass.toComposeColor
+
+private fun readableOnAccent(accent: Color): Color =
+    if (accent.luminance() > 0.42f) Color.Black else Color.White
 
 private fun createDarkColorScheme(
     primaryAccent: Color,
@@ -36,7 +45,7 @@ private fun createDarkColorScheme(
     surfaceContainer = if (liquidGlassEnabled) Color(0xFF161B27) else DarkSurface,
     surfaceContainerHigh = if (liquidGlassEnabled) Color(0xFF1C2230) else DarkSurfaceVariant,
     surfaceContainerHighest = if (liquidGlassEnabled) Color(0xFF22293A) else DarkSurfaceVariant,
-    onPrimary = Color.Black,
+    onPrimary = readableOnAccent(primaryAccent),
     onSecondary = Color.Black,
     onTertiary = Color.Black,
     onBackground = DarkOnSurface,
@@ -52,41 +61,115 @@ private fun createLightColorScheme(primaryAccent: Color) = lightColorScheme(
     tertiary = PurpleGrey40,
     background = Color.White,
     surface = Color(0xFFF8F9FA),
-    onPrimary = Color.White,
+    onPrimary = readableOnAccent(primaryAccent),
     onSecondary = Color.White,
     onTertiary = Color.White,
     onBackground = Color(0xFF1C1B1F),
     onSurface = Color(0xFF1C1B1F),
 )
 
+/**
+ * Resolves the active accent/seed color given the legacy [ThemePreference],
+ * [ThemeConfig.accentSource], system dynamic seed, and extracted wallpaper seed.
+ */
+internal fun resolveEffectiveAccentColor(
+    themePreference: ThemePreference,
+    themeConfig: ThemeConfig,
+    systemSeedArgb: Long,
+    wallpaperSeedArgb: Long?
+): Color = when (themeConfig.accentSource) {
+    ThemeAccentSource.PRESET -> themePreference.color
+    ThemeAccentSource.CUSTOM -> Color(ThemeConfig.forceOpaqueArgb(themeConfig.customAccentArgb))
+    ThemeAccentSource.SYSTEM -> Color(ThemeConfig.forceOpaqueArgb(systemSeedArgb))
+    ThemeAccentSource.APP_WALLPAPER -> Color(
+        wallpaperSeedArgb?.let { ThemeConfig.forceOpaqueArgb(it) }
+            ?: ThemeConfig.forceOpaqueArgb(systemSeedArgb)
+    )
+}
+
 @Composable
 fun FurFlixTheme(
     darkTheme: Boolean = true,
     themePreference: ThemePreference = ThemePreference.DEFAULT,
+    themeConfig: ThemeConfig = ThemeConfig(),
     liquidGlassConfig: LiquidGlassConfig = LiquidGlassConfig(),
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
+    val normalizedTheme = remember(themeConfig) { themeConfig.normalized() }
+    val wallpaperState = rememberAppWallpaperState(normalizedTheme)
+
+    val systemSeedArgb = remember(
+        context,
+        normalizedTheme.monetEnabled,
+        normalizedTheme.accentSource,
+        wallpaperState.bitmapGeneration
+    ) {
+        WallpaperManagerStore.readSystemSeedArgb(context)
+    }
+
+    val effectiveAccent = remember(
+        themePreference,
+        normalizedTheme.accentSource,
+        normalizedTheme.customAccentArgb,
+        systemSeedArgb,
+        wallpaperState.extractedSeedArgb
+    ) {
+        resolveEffectiveAccentColor(
+            themePreference = themePreference,
+            themeConfig = normalizedTheme,
+            systemSeedArgb = systemSeedArgb,
+            wallpaperSeedArgb = wallpaperState.extractedSeedArgb
+        )
+    }
+
     val liveGlassStyle = remember { MutableLiquidGlassStyle(liquidGlassConfig) }
     LaunchedEffect(liquidGlassConfig) {
         liveGlassStyle.syncFrom(liquidGlassConfig)
     }
 
-    val tintAccent = liquidGlassConfig.tint.toComposeColor(themePreference.color)
-    val glassAccent = when {
-        tintAccent.isSpecified -> tintAccent
-        themePreference != ThemePreference.DEFAULT -> themePreference.color
-        else -> Color(0xFF0A84FF)
-    }
-
-    val colorScheme = remember(darkTheme, themePreference, liquidGlassConfig.enabled) {
-        if (darkTheme) {
+    val colorScheme: ColorScheme = remember(
+        darkTheme,
+        effectiveAccent,
+        normalizedTheme.monetEnabled,
+        normalizedTheme.accentSource,
+        normalizedTheme.paletteStyle,
+        normalizedTheme.colorSpec,
+        liquidGlassConfig.enabled
+    ) {
+        if (normalizedTheme.monetEnabled) {
+            val useNativeSystemScheme = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                normalizedTheme.accentSource == ThemeAccentSource.SYSTEM &&
+                normalizedTheme.paletteStyle == ThemePaletteStyle.TONAL_SPOT &&
+                normalizedTheme.colorSpec == ThemeColorSpec.SPEC_2021
+            if (useNativeSystemScheme) {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } else {
+                buildMonetColorScheme(
+                    seedArgb = effectiveAccent.toArgb(),
+                    isDark = darkTheme,
+                    style = normalizedTheme.paletteStyle,
+                    spec = normalizedTheme.colorSpec
+                )
+            }
+        } else if (darkTheme) {
             createDarkColorScheme(
-                primaryAccent = themePreference.color,
+                primaryAccent = effectiveAccent,
                 liquidGlassEnabled = liquidGlassConfig.enabled
             )
         } else {
-            createLightColorScheme(themePreference.color)
+            createLightColorScheme(effectiveAccent)
         }
+    }
+
+    val tintBaseAccent = if (normalizedTheme.monetEnabled) colorScheme.primary else effectiveAccent
+    val tintAccent = liquidGlassConfig.tint.toComposeColor(tintBaseAccent)
+    val glassAccent = when {
+        tintAccent.isSpecified -> tintAccent
+        normalizedTheme.monetEnabled -> colorScheme.primary
+        normalizedTheme.accentSource != ThemeAccentSource.PRESET -> effectiveAccent
+        themePreference != ThemePreference.DEFAULT -> themePreference.color
+        else -> Color(0xFF0A84FF)
     }
 
     val view = LocalView.current
@@ -100,6 +183,9 @@ fun FurFlixTheme(
     }
 
     CompositionLocalProvider(
+        LocalThemeConfig provides normalizedTheme,
+        LocalThemeWallpaperState provides wallpaperState,
+        LocalSystemSeedArgb provides systemSeedArgb,
         LocalLiquidGlassConfig provides liquidGlassConfig,
         LocalLiquidGlassStyle provides liveGlassStyle,
         LocalGlassAccent provides glassAccent

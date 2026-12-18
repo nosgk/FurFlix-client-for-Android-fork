@@ -77,7 +77,7 @@ fun LoginScreen(
         }
     ) {
     Scaffold(
-        containerColor = if (glassEnabled) Color.Transparent else DarkBackground,
+        containerColor = com.furflix.app.ui.theme.appScreenContainerColor(),
         topBar = {
             if (!glassEnabled) {
                 HazeTopAppBar(
@@ -172,12 +172,20 @@ fun LoginContent(
 
             // Native login UI overlay
             val glassLogin = LocalLiquidGlassConfig.current.enabled
+            val hasCustomBackdrop = glassLogin || com.furflix.app.ui.theme.LocalThemeWallpaperState.current.hasActiveWallpaper
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (glassLogin) Modifier
-                        else Modifier.background(Brush.verticalGradient(listOf(DarkBackground, Color(0xFF0A0A0C))))
+                        if (hasCustomBackdrop) Modifier
+                        else Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.background,
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
+                                )
+                            )
+                        )
                     )
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 32.dp)

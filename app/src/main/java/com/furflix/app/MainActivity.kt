@@ -3,23 +3,29 @@ package com.furflix.app
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
@@ -29,7 +35,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.furflix.app.data.remote.parseFaLink
 import com.furflix.app.ui.navigation.FurFlixNavGraph
 import com.furflix.app.ui.screens.SplashScreen
+import com.furflix.app.ui.theme.AppWallpaperBackdrop
 import com.furflix.app.ui.theme.FurFlixTheme
+import com.furflix.app.ui.theme.LocalThemeWallpaperState
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : AppCompatActivity() {
@@ -51,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val repository = remember { com.furflix.app.data.repository.FurRepository.getInstance(this) }
             val themePref by repository.themeFlow.collectAsState(initial = com.furflix.app.ui.theme.ThemePreference.DEFAULT)
+            val themeConfig by repository.themeConfigState.collectAsState()
             val liquidGlassConfig by repository.liquidGlassConfigState.collectAsState()
             // 旧 pendingAppIcon/onStop 图标机制已随上游合并移除:
             // 图标切换改走 IconManager.applyIconAndRestart(确认弹窗+前台重启+killProcess)
@@ -66,9 +75,20 @@ class MainActivity : AppCompatActivity() {
             ) {
             FurFlixTheme(
                 themePreference = themePref,
+                themeConfig = themeConfig,
                 liquidGlassConfig = liquidGlassConfig
             ) {
                 var showSplash by remember { mutableStateOf(true) }
+                val wallpaperState = LocalThemeWallpaperState.current
+                val enableWindowWallpaper = !showSplash && wallpaperState.useWindowWallpaper
+                DisposableEffect(enableWindowWallpaper) {
+                    applySystemWallpaperWindowMode(enableWindowWallpaper)
+                    onDispose {
+                        if (enableWindowWallpaper) {
+                            applySystemWallpaperWindowMode(false)
+                        }
+                    }
+                }
 
                 // ── 剪贴板链接识别：回前台检查一次；同一段内容每进程只询问一次，
                 //    设置→通用 提供 开/关（clipboardLinkEnabledFlow）──
@@ -97,9 +117,24 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background
+                        color = if (wallpaperState.useWindowWallpaper) {
+                            Color.Transparent
+                        } else {
+                            MaterialTheme.colorScheme.background
+                        }
                     ) {
-                        FurFlixNavGraph(deepLinkUri = deepLinkUri)
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Liquid Glass screens render AppWallpaperBackdrop inside their own
+                            // pageBackdrop host so floating glass bars refract the wallpaper;
+                            // non-glass mode mounts a single shared backdrop here behind NavHost.
+                            if (!liquidGlassConfig.enabled && wallpaperState.hasActiveWallpaper) {
+                                AppWallpaperBackdrop(
+                                    modifier = Modifier.fillMaxSize(),
+                                    state = wallpaperState
+                                )
+                            }
+                            FurFlixNavGraph(deepLinkUri = deepLinkUri)
+                        }
 
                         pendingClipboardLink?.let { link ->
                             com.furflix.app.ui.glass.LiquidGlassAlertDialog(
@@ -138,6 +173,27 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         // singleTask：应用在后台时点链接经此分发进现有导航栈
         handleViewIntent(intent)
+    }
+
+    private fun applySystemWallpaperWindowMode(enabled: Boolean) {
+        val win = window ?: return
+        runCatching {
+            if (enabled) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                win.setFormat(PixelFormat.TRANSLUCENT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setTranslucent(true)
+                }
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
+                win.setFormat(PixelFormat.OPAQUE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setTranslucent(false)
+                }
+            }
+        }
     }
 
     private fun handleViewIntent(intent: Intent?) {

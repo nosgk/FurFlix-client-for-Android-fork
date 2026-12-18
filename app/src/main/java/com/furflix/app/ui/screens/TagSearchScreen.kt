@@ -181,7 +181,7 @@ fun TagSearchScreen(
         }
     ) {
     Scaffold(
-        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background
+        containerColor = com.furflix.app.ui.theme.appScreenContainerColor()
     ) { paddingValues ->
         Box(
             modifier = Modifier

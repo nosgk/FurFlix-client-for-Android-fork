@@ -133,8 +133,9 @@ fun LiquidGlassSettingsScreen(
         }
     }
 
+    val wallpaperRenderKey = com.furflix.app.ui.theme.LocalThemeWallpaperState.current.renderKey
     val ambientBackdrop = rememberLayerBackdrop(
-        staticKey = Triple(draftConfig.ambientBackdrop, draftConfig.tint, themeAccent)
+        staticKey = listOf(draftConfig.ambientBackdrop, draftConfig.tint, themeAccent, wallpaperRenderKey)
     )
     val resolvedAccent = draftConfig.tint.toComposeColor(themeAccent)
         .takeIf { it.isSpecified } ?: LocalGlassAccent.current

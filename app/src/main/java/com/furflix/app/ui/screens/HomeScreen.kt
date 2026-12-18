@@ -295,7 +295,10 @@ fun HomeScreen(
     val exitToastText = stringResource(R.string.exit_press_back_again)
     // lint LocalContextGetResourceValueCall：资源值在组合层先解析成值，回调只捕获结果
     val historyRemovedTemplate = stringResource(R.string.toast_history_removed)
-    androidx.activity.compose.BackHandler {
+    val predictiveBackEnabled = com.furflix.app.ui.theme.LocalPredictiveBackEnabled.current
+    // 开启预测性返回时放行根页面返回给系统，以便触发 Android 14+ 预测性返回桌面动画；
+    // 关闭预测性返回时恢复传统的“再按一次退出”防误触拦截。
+    androidx.activity.compose.BackHandler(enabled = !predictiveBackEnabled) {
         if (System.currentTimeMillis() - backPressedTime < 2000) {
             activity?.finish()
         } else {
@@ -506,7 +509,7 @@ fun HomeScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
-        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.background,
+        containerColor = com.furflix.app.ui.theme.appScreenContainerColor(),
         contentWindowInsets = if (glassEnabled) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         modifier = Modifier.pointerInput(Unit) {
             detectTapGestures(onTap = {

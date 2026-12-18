@@ -88,7 +88,7 @@ fun JournalDetailScreen(
     onNavigateToMyPage: (() -> Unit)? = null,
     onAuthorClick: (String) -> Unit = {}
 ) {
-    BackHandler { onBack() }
+    BackHandler(enabled = !com.furflix.app.ui.theme.LocalPredictiveBackEnabled.current) { onBack() }
     val detail by viewModel.detail.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
@@ -132,10 +132,11 @@ fun JournalDetailScreen(
             if (glassEnabled) topBarContent(pageBackdrop)
         }
     ) {
+    val hasCustomBackdrop = glassEnabled || com.furflix.app.ui.theme.LocalThemeWallpaperState.current.hasActiveWallpaper
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (glassEnabled) Modifier else Modifier.background(DarkBackground))
+            .then(if (hasCustomBackdrop) Modifier else Modifier.background(MaterialTheme.colorScheme.background))
             .conditionalHazeSource(hazeState, glassEnabled)
     ) {
         if (!glassEnabled) {

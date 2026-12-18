@@ -63,3 +63,16 @@
 -keep,includedescriptorclasses class com.furflix.app.ui.glass.LiquidGlassConfig$$serializer { *; }
 -keep enum com.furflix.app.ui.glass.LiquidGlassPreset { *; }
 -keep enum com.furflix.app.ui.glass.LiquidGlassTint { *; }
+
+# Theme & Monet: kotlinx.serialization models embedded in DataStore and JSON settings backup
+-keepclassmembers class com.furflix.app.ui.theme.ThemeConfig {
+    *** Companion;
+}
+-keepclasseswithmembers class com.furflix.app.ui.theme.ThemeConfig {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.furflix.app.ui.theme.ThemeConfig$$serializer { *; }
+-keep enum com.furflix.app.ui.theme.WallpaperMode { *; }
+-keep enum com.furflix.app.ui.theme.ThemeAccentSource { *; }
+-keep enum com.furflix.app.ui.theme.ThemePaletteStyle { *; }
+-keep enum com.furflix.app.ui.theme.ThemeColorSpec { *; }

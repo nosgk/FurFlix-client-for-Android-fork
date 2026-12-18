@@ -292,7 +292,7 @@ fun PostDetailScreen(
         }
     }
 
-    BackHandler { onBack() }
+    BackHandler(enabled = !com.furflix.app.ui.theme.LocalPredictiveBackEnabled.current) { onBack() }
 
     HorizontalPager(state = pagerState) { page ->
         val currentPostId = effectiveSubmissions.getOrNull(page)?.id ?: initialPostId
@@ -417,8 +417,9 @@ fun PostDetailScreen(
         val glassConfig = LocalLiquidGlassConfig.current
         val glassEnabled = glassConfig.enabled
         val themeAccent = MaterialTheme.colorScheme.primary
+        val wallpaperRenderKey = com.furflix.app.ui.theme.LocalThemeWallpaperState.current.renderKey
         val ambientBackdrop = rememberLayerBackdrop(
-            staticKey = Triple(glassConfig.ambientBackdrop, glassConfig.tint, themeAccent)
+            staticKey = listOf(glassConfig.ambientBackdrop, glassConfig.tint, themeAccent, wallpaperRenderKey)
         )
         val effectiveInnerBackdrop = if (glassEnabled) ambientBackdrop else LocalGlassBackdrop.current
         val pageBackdrop = rememberLayerBackdrop()

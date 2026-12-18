@@ -110,7 +110,7 @@ fun StorageScreen(
         }
     ) {
     Scaffold(
-        containerColor = if (glassEnabled) Color.Transparent else Color.Black,
+        containerColor = com.furflix.app.ui.theme.appScreenContainerColor(),
         topBar = {
             if (!glassEnabled) {
                 HazeTopAppBar(
@@ -125,10 +125,17 @@ fun StorageScreen(
             }
         }
     ) { padding ->
+        val hasCustomBackdrop = glassEnabled || com.furflix.app.ui.theme.LocalThemeWallpaperState.current.hasActiveWallpaper
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (glassEnabled) Modifier else Modifier.padding(padding).background(Color.Black))
+                .then(
+                    when {
+                        glassEnabled -> Modifier
+                        hasCustomBackdrop -> Modifier.padding(padding)
+                        else -> Modifier.padding(padding).background(MaterialTheme.colorScheme.background)
+                    }
+                )
                 .conditionalHazeSource(hazeState, glassEnabled)
                 .verticalScroll(rememberScrollState())
                 .padding(

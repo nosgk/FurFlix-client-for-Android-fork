@@ -234,7 +234,7 @@ fun DownloadsScreen(
                 topBarContent(null)
             }
         },
-        containerColor = if (glassEnabled) Color.Transparent else DarkBackground
+        containerColor = com.furflix.app.ui.theme.appScreenContainerColor()
     ) { paddingValues ->
         Box(
             modifier = Modifier

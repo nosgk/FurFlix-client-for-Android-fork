@@ -1,5 +1,7 @@
 package com.furflix.app.ui.navigation
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -36,6 +38,7 @@ import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.backdrop.layerBackdrop
 import com.furflix.app.ui.glass.backdrop.rememberLayerBackdrop
 import com.furflix.app.ui.screens.*
+import com.furflix.app.ui.theme.LocalPredictiveBackEnabled
 import com.furflix.app.viewmodel.MainViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -158,6 +161,14 @@ fun FurFlixNavGraph(
         KnownFavoritesStore.getInstance(appContext).flow
     }
     val knownFavoriteIds by knownFavoritesFlow.collectAsState()
+    val predictiveBackFlow = remember {
+        FurRepository.getInstance(appContext).predictiveBackEnabledState
+    }
+    val predictiveBackEnabled by predictiveBackFlow.collectAsState()
+    val edgeSwipeBackFlow = remember {
+        FurRepository.getInstance(appContext).edgeSwipeBackEnabledState
+    }
+    val edgeSwipeBackEnabled by edgeSwipeBackFlow.collectAsState()
 
     CompositionLocalProvider(
         LocalThumbnailQuality provides thumbnailQuality,
@@ -166,7 +177,8 @@ fun FurFlixNavGraph(
         LocalImageFidelity provides imageFidelity,
         LocalImageFidelityThumbnails provides imageFidelityThumbnails,
         LocalHideBottomBarLabels provides hideBottomBarLabels,
-        LocalKnownFavoriteIds provides knownFavoriteIds
+        LocalKnownFavoriteIds provides knownFavoriteIds,
+        LocalPredictiveBackEnabled provides predictiveBackEnabled
     ) {
         // CF 验证处理：抓取链路命中拦截时全局处理。相位机分两段——挑战先走
         // 无 UI 的静默验证（CloudflareSilentVerifier，用户只看到顶部小横幅），
@@ -197,17 +209,32 @@ fun FurFlixNavGraph(
         val showMiniPlayer = activeTrackPostId != null && !onOwnDetailPage
         val rootBackdrop = rememberLayerBackdrop()
 
+        val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+        val canPopBack = currentEntry?.destination?.route != null &&
+            currentEntry?.destination?.route != Routes.HOME
+
         val navigateToMyPage: () -> Unit = {
             com.furflix.app.data.selection.SelectionStore.exit()
             mainViewModel.setSelectedTab(com.furflix.app.viewmodel.MainViewModel.TAB_PROFILE)
             navController.popBackStack(Routes.HOME, inclusive = false)
         }
         val emphasizedEasing = remember { androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f) }
+        EdgeSwipeBackContainer(
+            enabled = edgeSwipeBackEnabled && canPopBack,
+            onBack = {
+                if (backDispatcher != null) {
+                    backDispatcher.onBackPressed()
+                } else {
+                    navController.popBackStack()
+                }
+            }
+        ) {
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
             modifier = if (glassEnabled && showMiniPlayer) Modifier.layerBackdrop(rootBackdrop) else Modifier,
-            // 全局页面转场：Emphasized 缓动曲线 + 轻位移与微幅缩放，过渡顺滑无生硬截断
+            // 全局页面转场：Emphasized 缓动曲线 + 轻位移与微幅缩放；开启预测性返回时
+            // pop 转场加大缩放幅度，便于 Android 14+ 预测性返回手势实时跟手预览
             enterTransition = {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
@@ -230,9 +257,9 @@ fun FurFlixNavGraph(
                     androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
                 ) + androidx.compose.animation.slideInHorizontally(
                     androidx.compose.animation.core.tween(300, easing = emphasizedEasing)
-                ) { -it / 24 } + androidx.compose.animation.scaleIn(
+                ) { if (predictiveBackEnabled) -it / 16 else -it / 24 } + androidx.compose.animation.scaleIn(
                     animationSpec = androidx.compose.animation.core.tween(300, easing = emphasizedEasing),
-                    initialScale = 0.985f
+                    initialScale = if (predictiveBackEnabled) 0.96f else 0.985f
                 )
             },
             popExitTransition = {
@@ -240,9 +267,9 @@ fun FurFlixNavGraph(
                     androidx.compose.animation.core.tween(210, easing = emphasizedEasing)
                 ) + androidx.compose.animation.slideOutHorizontally(
                     androidx.compose.animation.core.tween(210, easing = emphasizedEasing)
-                ) { it / 12 } + androidx.compose.animation.scaleOut(
+                ) { if (predictiveBackEnabled) it / 8 else it / 12 } + androidx.compose.animation.scaleOut(
                     animationSpec = androidx.compose.animation.core.tween(210, easing = emphasizedEasing),
-                    targetScale = 0.985f
+                    targetScale = if (predictiveBackEnabled) 0.92f else 0.985f
                 )
             }
         ) {
@@ -271,6 +298,7 @@ fun FurFlixNavGraph(
                 navArgument("source") { type = NavType.StringType }
             )
         ) { backStackEntry ->
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             val postId = backStackEntry.arguments?.getString("postId") ?: return@composable
             val source = backStackEntry.arguments?.getString("source") ?: "main"
             
@@ -418,6 +446,7 @@ fun FurFlixNavGraph(
         }
 
         composable(Routes.SETTINGS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToLogin = { navController.navigate(Routes.LOGIN) },
@@ -434,6 +463,7 @@ fun FurFlixNavGraph(
         }
 
         composable(Routes.STORAGE_SETTINGS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             StorageScreen(
                 onBack = { navController.popBackStack() },
                 viewModel = mainViewModel
@@ -441,26 +471,31 @@ fun FurFlixNavGraph(
         }
 
         composable(Routes.TRANSLATION_SETTINGS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             com.furflix.app.translate.ui.TranslationSettingsScreen(
                 onBack = { navController.popBackStack() }
             )
         }
 
         composable(Routes.PLAYLISTS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             PlaylistsScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.LOG_VIEWER) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             com.furflix.app.ui.screens.LogViewerScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.ABOUT_DEVELOPER) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             AboutDeveloperScreen(
                 onBack = { navController.popBackStack() }
             )
         }
 
         composable(Routes.DOWNLOADS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             com.furflix.app.ui.screens.DownloadsScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToPost = { postId -> navController.navigate(Routes.postDetail(postId, "main")) },
@@ -469,25 +504,30 @@ fun FurFlixNavGraph(
         }
 
         composable(Routes.APPEARANCE_SETTINGS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             AppearanceSettingsScreen(
                 onBack = { navController.popBackStack() },
-                onNavigateToLiquidGlass = { navController.navigate(Routes.LIQUID_GLASS_SETTINGS) }
+                onNavigateToLiquidGlass = { navController.navigate(Routes.LIQUID_GLASS_SETTINGS) },
+                initialFavoritesProvider = { watchlistViewModel.favoritesList.value }
             )
         }
 
         composable(Routes.LIQUID_GLASS_SETTINGS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             LiquidGlassSettingsScreen(
                 onBack = { navController.popBackStack() }
             )
         }
 
         composable(Routes.FILTERS_SETTINGS) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             FiltersScreen(
                 onBack = { navController.popBackStack() }
             )
         }
 
         composable(Routes.RECOMMENDATION_PROFILE) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             RecommendationProfileScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToTag = { tag -> navController.navigate(Routes.tagSearch("@keywords $tag")) },
@@ -499,6 +539,7 @@ fun FurFlixNavGraph(
         }
 
         composable(Routes.LOGIN) {
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             LoginScreen(
                 onBack = { navController.popBackStack() },
                 onLoginSuccess = {
@@ -520,6 +561,7 @@ fun FurFlixNavGraph(
                 navArgument("tab") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             val username = backStackEntry.arguments?.getString("username") ?: return@composable
             // 详情页 Folders 直达：带参进入时直接在该用户的文件夹内浏览
             val folderId = backStackEntry.arguments?.getString("folderId") ?: ""
@@ -576,6 +618,7 @@ fun FurFlixNavGraph(
             route = Routes.JOURNAL,
             arguments = listOf(navArgument("journalId") { type = NavType.StringType })
         ) { backStackEntry ->
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             val journalId = backStackEntry.arguments?.getString("journalId") ?: return@composable
             val journalViewModel: com.furflix.app.viewmodel.JournalDetailViewModel = viewModel(
                 viewModelStoreOwner = backStackEntry,
@@ -597,6 +640,7 @@ fun FurFlixNavGraph(
             route = Routes.TAG_SEARCH,
             arguments = listOf(navArgument("tag") { type = NavType.StringType })
         ) { backStackEntry ->
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             val tag = backStackEntry.arguments?.getString("tag") ?: return@composable
             val tagViewModel: com.furflix.app.viewmodel.TagSearchViewModel = viewModel(
                 viewModelStoreOwner = backStackEntry,
@@ -619,6 +663,7 @@ fun FurFlixNavGraph(
             )
         }
         }
+        }
 
         // 全局迷你播放器：有当前曲目即悬浮显示。停在"本曲自己的详情页"时隐藏——
         // 那里已有完整播放面板，重复入口只会挡内容。
@@ -632,4 +677,20 @@ fun FurFlixNavGraph(
         }
         }
     }
+}
+
+/**
+ * Registers a classic non-predictive [BackHandler] *before* destination content so that:
+ * 1. When predictive back is OFF, this intercepts back before [NavHost]'s seekable
+ *    `PredictiveBackHandler` and pops immediately without seekable preview animations.
+ * 2. When predictive back is ON, this is disabled so [NavHost] drives native predictive back.
+ * 3. Any in-page modal/overlay [BackHandler] composed inside the screen registers later
+ *    (LIFO) and therefore always takes priority over this fallback.
+ */
+@Composable
+private fun NonPredictiveBackFallback(
+    enabled: Boolean,
+    onBack: () -> Unit
+) {
+    BackHandler(enabled = enabled, onBack = onBack)
 }
