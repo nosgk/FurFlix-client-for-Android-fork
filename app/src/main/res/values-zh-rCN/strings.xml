@@ -168,6 +168,17 @@
     <string name="about_repo_title">本分支(私有仓库)</string>
     <string name="about_upstream_title">上游项目</string>
     <string name="about_btn_open">打开</string>
+    <string name="about_version_title">版本</string>
+    <!-- %1$s = 版本名, %2$d = 版本号, %3$s = Android 版本, %4$d = API 级别 -->
+    <string name="about_version_detail">v%1$s (%2$d) · Android %3$s (API %4$d)</string>
+    <string name="about_issues_title">问题反馈</string>
+    <string name="about_upstream_desc">原作者 Pavel (Furrych) 的上游项目 (FurrychX/FurFlix-client-for-Android)</string>
+    <string name="about_acknowledgements_title">致谢</string>
+    <string name="about_acknowledgements_desc">社区分支与开源项目</string>
+    <string name="about_credit_liquid_glass_desc">液态玻璃视觉与着色器灵感来源 (Apache-2.0)</string>
+    <string name="about_credit_haze_desc">Compose 毛玻璃模糊引擎 · chrisbanes (Apache-2.0)</string>
+    <string name="about_licenses_title">开源许可证</string>
+    <string name="about_disclaimer">非官方客户端，与 FurAffinity 及 IMVU Inc. 无任何隶属关系。</string>
     <!-- %s = 被复制的条目名(卡号/地址等) -->
 
     <!-- Settings General -->
@@ -202,6 +213,10 @@
     <string name="settings_language_desc">应用界面语言</string>
     <string name="settings_clipboard_link">剪贴板链接识别</string>
     <string name="settings_clipboard_link_desc">检测到站外复制的 FA 链接时询问是否打开</string>
+    <string name="settings_predictive_back">预测性返回手势</string>
+    <string name="settings_predictive_back_desc">启用对预测性返回手势的支持</string>
+    <string name="settings_edge_swipe_back">横移返回手势</string>
+    <string name="settings_edge_swipe_back_desc">从屏幕边缘横移返回上一页</string>
     <string name="settings_logs">诊断日志级别</string>
     <string name="settings_logs_desc">设置按次启动日志文件记录的最低等级</string>
     <string name="settings_logs_viewer">查看与管理日志</string>
@@ -1011,6 +1026,56 @@
     <string name="liquid_glass_tier_agsl">Android 13+ · AGSL 完整光学渲染</string>
     <string name="liquid_glass_tier_blur">Android 12 · RenderEffect 模糊模式</string>
     <string name="liquid_glass_tier_compat">轻量玻璃兼容模式</string>
+
+    <!-- 主题壁纸、Monet 与色彩规范 -->
+    <string name="theme_wallpaper_title">背景壁纸</string>
+    <string name="theme_wallpaper_none">无</string>
+    <string name="theme_wallpaper_favorite">从收藏导入</string>
+    <string name="theme_wallpaper_system">系统壁纸</string>
+    <string name="theme_wallpaper_custom">自定义图片</string>
+    <string name="theme_wallpaper_solid">纯色</string>
+    <!-- %1$s = 十六进制颜色值 -->
+    <string name="theme_wallpaper_solid_summary">纯色 · %1$s</string>
+    <!-- %1$s = 收藏作品标题或 ID -->
+    <string name="theme_wallpaper_favorite_summary">收藏作品 · %1$s</string>
+    <string name="theme_wallpaper_opacity">透明度</string>
+    <string name="theme_wallpaper_importing">正在导入壁纸…</string>
+    <string name="theme_wallpaper_updated">背景壁纸已更新</string>
+    <string name="theme_wallpaper_import_failed">导入壁纸图片失败</string>
+    <string name="theme_wallpaper_change">更换壁纸</string>
+    <string name="theme_wallpaper_clear">清除壁纸</string>
+    <string name="theme_wallpaper_pick_favorite_title">从收藏里导入图片</string>
+    <string name="theme_wallpaper_load_more">加载更多</string>
+    <string name="theme_wallpaper_solid_pick">纯色背景</string>
+    <string name="theme_wallpaper_system_window_note">已启用 Android 系统壁纸窗口透传（同时支持动态壁纸）。</string>
+    <string name="theme_monet_enable">启用 Monet 颜色</string>
+    <string name="theme_monet_enable_desc">基于强调色或壁纸生成 Material You 动态色调色板</string>
+    <string name="theme_accent_color">强调色</string>
+    <string name="theme_accent_system">跟随系统</string>
+    <string name="theme_accent_wallpaper">提取自壁纸</string>
+    <string name="theme_accent_custom_pick">自定义强调色</string>
+    <string name="theme_color_custom">自定义</string>
+    <string name="theme_color_custom_pick">选择自定义颜色</string>
+    <string name="theme_color_hue">色相</string>
+    <string name="theme_color_saturation">饱和度</string>
+    <string name="theme_color_brightness">明度</string>
+    <string name="theme_color_hex_label">十六进制色值 (#RRGGBB)</string>
+    <string name="theme_palette_style">调色板风格</string>
+    <!-- ctx: Material Color Utilities 动态调色板风格名称 -->
+    <string name="theme_palette_tonal_spot">色调点</string>
+    <string name="theme_palette_vibrant">鲜明</string>
+    <string name="theme_palette_expressive">表现力</string>
+    <string name="theme_palette_neutral">中性</string>
+    <string name="theme_palette_monochrome">单色</string>
+    <string name="theme_palette_fidelity">保真</string>
+    <string name="theme_palette_content">内容</string>
+    <string name="theme_palette_rainbow">彩虹</string>
+    <string name="theme_palette_fruit_salad">水果沙拉</string>
+    <string name="theme_color_spec">色彩规范</string>
+    <string name="theme_color_spec_2021">2021 (Material 3)</string>
+    <string name="theme_color_spec_2025">2025 (Expressive)</string>
+    <string name="theme_color_spec_2021_desc">经典 Material 3 / Material You 色调映射规范</string>
+    <string name="theme_color_spec_2025_desc">Material 3 Expressive 色调规范，层级更丰富且对比度更清晰</string>
 
     <!-- 个性化推荐 -->
     <!-- ctx: 浏览页分段开关左项，纯本地推荐流 -->
