@@ -93,7 +93,7 @@ object FurAffinityScraper {
     private val scrapsNextUrls = ConcurrentHashMap<String, String>()
     private val favoritesNextUrls = ConcurrentHashMap<String, String>()
 
-    /** 用户画廊文件夹缓存（/gallery/{user}/ 侧栏区块；键 = 小写 username） */
+    /** 用户画廊文件夹缓存（侧栏解析结果；键 = 小写 username + 会话指纹，空结果不落缓存）。 */
     private val userFoldersCache = ConcurrentHashMap<String, List<GalleryFolder>>()
     private val journalsNextUrls = ConcurrentHashMap<String, String>()
 
@@ -176,12 +176,27 @@ object FurAffinityScraper {
         return out.toByteArray()
     }
 
-    private fun cacheUserFolders(username: String, folders: List<GalleryFolder>) {
+    private fun cacheUserFolders(username: String, folders: List<GalleryFolder>, sessionKey: String) {
+        // 空列表通常是解析失败或门页，不得作为「该用户没有文件夹」长期缓存。
+        if (folders.isEmpty()) return
         if (userFoldersCache.size >= MAX_USER_FOLDERS_CACHE) {
             userFoldersCache.clear()
         }
-        userFoldersCache[username.lowercase(Locale.ROOT)] = folders
+        userFoldersCache[userFolderKey(username, sessionKey)] = folders
     }
+
+    /** 文件夹缓存键：用户名 Locale.ROOT 折叠 + 发起请求时的会话指纹。 */
+    private fun userFolderKey(username: String, sessionKey: String): String =
+        username.lowercase(Locale.ROOT) + "|" + sessionKey
+
+    /**
+     * 当前会话指纹（与 [DocumentHtmlCache.keyFor] 同源）。
+     *
+     * 必须在**发起请求之前**取，并随响应一起使用：若在回包后才读 cookie，
+     * 期间切换账号会把 A 的内容以 B 的键写进缓存。
+     */
+    private fun sessionFingerprint(forceNsfw: Boolean? = null): String =
+        DocumentHtmlCache.keyFor(FA_BASE, getCookiesString(forceNsfw)).substringBefore('|')
 
     fun init(context: Context) {
         FurSession.init(context)
@@ -307,14 +322,14 @@ object FurAffinityScraper {
             }
 
             val startedAt = System.currentTimeMillis()
-            val html = httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+            val (html, finalUrl, directive, maxAgeMs) = httpClient.newCall(reqBuilder.build()).awaitUse { response ->
                 val bodyText = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
                 val elapsedMs = System.currentTimeMillis() - startedAt
-                val finalUrl = response.request.url.toString()
+                val landedUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)
 
-                if (finalUrl.contains("/login")) {
-                    AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$finalUrl")
+                if (landedUrl.contains("/login")) {
+                    AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$landedUrl")
                 }
 
                 // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
@@ -322,16 +337,16 @@ object FurAffinityScraper {
                     CloudflareVerdict.CHALLENGE -> {
                         AppLog.warning(
                             "HttpScraper",
-                            "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                            "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $landedUrl headers=[$hdrs]"
                         )
-                        throw CloudflareChallengeException(finalUrl)
+                        throw CloudflareChallengeException(landedUrl)
                     }
                     CloudflareVerdict.BLOCK -> {
                         AppLog.error(
                             "HttpScraper",
-                            "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                            "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $landedUrl headers=[$hdrs]"
                         )
-                        throw CloudflareBlockedException(finalUrl, response.code)
+                        throw CloudflareBlockedException(landedUrl, response.code)
                     }
                     CloudflareVerdict.NONE -> Unit
                 }
@@ -339,25 +354,72 @@ object FurAffinityScraper {
                 if (!response.isSuccessful) {
                     AppLog.warning(
                         "HttpScraper",
-                        "HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                        "HTTP ${response.code} (${elapsedMs}ms) $landedUrl headers=[$hdrs]"
                     )
-                    throw HttpStatusException(response.code, finalUrl)
+                    throw HttpStatusException(response.code, landedUrl)
                 }
 
                 AppLog.debug(
                     "HttpScraper",
-                    "HTTP ${response.code} (${elapsedMs}ms) bytes=${bodyText.length} cacheHit=${response.networkResponse == null} $finalUrl headers=[$hdrs]"
+                    "HTTP ${response.code} (${elapsedMs}ms) bytes=${bodyText.length} cacheHit=${response.networkResponse == null} $landedUrl headers=[$hdrs]"
                 )
-                lastFetchedPageUrl = finalUrl
-                bodyText
+                lastFetchedPageUrl = landedUrl
+                // 多行 Cache-Control 必须合并后再判：只看最后一个 header 会漏掉
+                // 前一行 no-store。`response.header` 只返回首个值，这里用 headers.values。
+                val cacheControl = response.headers.values("Cache-Control").joinToString(", ")
+                val pragma = response.headers.values("Pragma").joinToString(", ")
+                val directive = DocumentHtmlCache.cacheDirective(cacheControl, pragma)
+                val maxAgeMs = DocumentHtmlCache.maxAgeMsOf(cacheControl)
+                CacheSnapshot(bodyText, landedUrl, directive, maxAgeMs)
             }
-            // 只缓存最终落地的 HTML；不缓存访客门页（由各解析层判 GuestBlocked）
-            if (!html.contains("System Message") || !html.contains("Guest")) {
-                documentCache.put(cacheKey, html)
+            val parsed = Jsoup.parse(html, FA_BASE)
+            // 门页/登录页不得写入缓存：不能只看「System Message && Guest」子串，
+            // 它与解析层 isGuestGate 的 DOM 判定不一致；用最终 URL 与 DOM 双侧判定。
+            val gateLike = responseHadLogin(finalUrl) || isGuestGate(parsed) ||
+                (html.contains("System Message") && html.contains("Guest"))
+            // no-cache 必须回源验证：没有 ETag/Last-Modified 可用时等价于不得复用旧正文，
+            // 也不能写入内存缓存。允许缓存的响应才写（访客门页同样不得写入）。
+            val cacheable = !gateLike && cacheableByHeader(directive)
+            when {
+                directive == Cacheability.NO_STORE || !cacheableByHeader(directive) ->
+                    // no-store / no-cache：旧正文立即作废，并驱逐该 URL 全部会话变体。
+                    documentCache.removeMatching {
+                        DocumentHtmlCache.urlOfKey(it) == DocumentHtmlCache.normalizeUrl(url)
+                    }
+                cacheable -> documentCache.put(cacheKey, html, maxAgeMs)
             }
-            Jsoup.parse(html, FA_BASE)
+            parsed
         }
     }
+
+    private data class CacheSnapshot(
+        val html: String,
+        val finalUrl: String,
+        val directive: Cacheability,
+        val maxAgeMs: Long?
+    )
+
+    private fun cacheableByHeader(directive: Cacheability): Boolean =
+        directive == Cacheability.CACHEABLE || directive == Cacheability.CACHEABLE_WITH_MAX_AGE
+
+    /** 关注动作改变 `/user/{name}/` 与用户主页视图：按 URL 形态整类驱逐。 */
+    private fun htmlCacheEvictUserPages(actionUrl: String) {
+        val match = Regex("""/watch/([^/?#]+)/?""").find(actionUrl) ?: return
+        val slug = match.groupValues[1]
+        val needle = DocumentHtmlCache.normalizeUrl("$FA_BASE/user/$slug/")
+        documentCache.removeMatching { DocumentHtmlCache.urlOfKey(it).startsWith(needle) }
+    }
+
+    /** 收藏动作改变 `/view/{id}/` 的收藏态：按作品号驱逐全部会话变体。 */
+    private fun htmlCacheEvictViewPages(actionUrl: String) {
+        val match = Regex("""/fav/(\d+)/?""").find(actionUrl) ?: return
+        val viewNeedle = DocumentHtmlCache.normalizeUrl("$FA_BASE/view/${match.groupValues[1]}/")
+        documentCache.removeMatching { DocumentHtmlCache.urlOfKey(it).startsWith(viewNeedle) }
+    }
+
+    /** 响应最终落地到登录页（被重定向到 /login）不算目标页面内容。 */
+    private fun responseHadLogin(finalUrl: String): Boolean =
+        runCatching { java.net.URI(finalUrl).path.orEmpty() }.getOrDefault(finalUrl).contains("/login")
 
     /**
      * 文档请求的 Referer：**用上一张成功抓取的页面**作为来源页，形成真实的导航
@@ -813,11 +875,23 @@ object FurAffinityScraper {
 
     /** 下拉刷新用：清空该用户的画廊/草稿箱/收藏分页缓存，防止刷新后续页错位。 */
     fun clearUserPagination(username: String) {
+        // 显式刷新：除分页游标外，还要驱逐该用户的画廊文件夹与 HTML 文档缓存。
+        // 只清 nextUrl 不够：文件夹缓存命中会直接返回旧侧栏，HTML 缓存命中会让
+        // 重新请求的页面仍是旧正文。前缀匹配清掉全部会话/NSFW 变体。
         galleryNextUrls.remove(username)
         scrapsNextUrls.remove(username)
         favoritesNextUrls.remove(username)
         folderNextUrls.keys.removeAll { it.startsWith("$username:") }
+        val prefix = "$FA_BASE/gallery/$username/"
+        userFoldersCache.keys.removeAll { it.startsWith(userFolderPrefix(username)) }
+        documentCache.removeMatching { key ->
+            val url = DocumentHtmlCache.urlOfKey(key)
+            url == DocumentHtmlCache.normalizeUrl(prefix) ||
+                url.startsWith(DocumentHtmlCache.normalizeUrl(prefix))
+        }
     }
+
+    private fun userFolderPrefix(username: String): String = username.lowercase(Locale.ROOT) + "|"
 
     private val folderNextUrls = ConcurrentHashMap<String, String>()
 
@@ -887,13 +961,15 @@ object FurAffinityScraper {
             } else {
                 "$FA_BASE/gallery/$username/$effectivePage/"
             }
+            val sessionKey = sessionFingerprint(forceNsfw)
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
 
-            // Gallery Folders 区块就在画廊页侧栏：page 1 顺手解析并缓存，
-            // 用户页的文件夹栏目零额外请求取用
+            // 用户画廊文件夹（画廊页侧栏解析；缓存命中零请求）。
+            // 会话指纹必须在**请求前**取：回包后再读 cookie 会在账号切换时
+            // 把 A 的侧栏写到 B 的键下。
             if (effectivePage == 1) {
-                cacheUserFolders(username, parseGalleryFolders(doc))
+                cacheUserFolders(username, parseGalleryFolders(doc), sessionKey)
             }
 
             val ownerName = extractGalleryOwnerDisplayName(doc, username)
@@ -925,13 +1001,14 @@ object FurAffinityScraper {
 
     /** 取该用户全部画廊文件夹：优先用画廊页已解析的缓存，未命中才补一次 /gallery/{user}/ 请求。 */
     suspend fun getUserGalleryFolders(username: String): List<GalleryFolder> = withContext(Dispatchers.IO) {
-        userFoldersCache[username.lowercase()]?.let { return@withContext it }
+        userFoldersCache[userFolderKey(username, sessionFingerprint(null))]?.let { return@withContext it }
         try {
+            val sessionKey = sessionFingerprint(null)
             val doc = fetchDocument("$FA_BASE/gallery/$username/")
             // 门页不得写入缓存：登录后（或下次会话）应重试真实页面
             if (isGuestGate(doc)) throw GuestBlockedException()
             val folders = parseGalleryFolders(doc)
-            cacheUserFolders(username, folders)
+            cacheUserFolders(username, folders, sessionKey)
             folders
         } catch (e: CancellationException) {
             throw e
@@ -2145,6 +2222,10 @@ object FurAffinityScraper {
                 }
                 val ok = response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
                 if (ok) {
+                    // 关注状态已变：该用户页与首页的 HTML 都立即过期。UserViewModel 在成功后
+                    // 会立刻 loadProfileInternal()，不驱逐就会把旧的 isWatching 写回去。
+                    documentCache.removeUrl("$FA_BASE/")
+                    htmlCacheEvictUserPages(watchUrl)
                     AppLog.info("HttpScraper", "toggleWatch HTTP ${response.code} ok ($finalUrl) headers=[$hdrs]")
                 } else {
                     AppLog.warning("HttpScraper", "toggleWatch failed HTTP ${response.code} finalUrl=$finalUrl headers=[$hdrs]")
@@ -2178,6 +2259,9 @@ object FurAffinityScraper {
                 // 必须复核最终落地 URL，否则收藏被静默判成"成功"
                 val ok = response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
                 if (ok) {
+                    // 收藏状态已变：对应 /view/{id}/ 与当前用户收藏列表都必须失效，
+                    // 否则 MainViewModel 的同步会读回旧 HTML 并覆盖乐观更新。
+                    htmlCacheEvictViewPages(favUrl)
                     AppLog.info("HttpScraper", "toggleFavorite HTTP ${response.code} ok ($finalUrl) headers=[$hdrs]")
                 } else {
                     AppLog.warning("HttpScraper", "toggleFavorite failed HTTP ${response.code} finalUrl=$finalUrl headers=[$hdrs]")

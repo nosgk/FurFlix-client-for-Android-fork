@@ -67,8 +67,12 @@ object Compression {
      *     .build()
      * ```
      */
-    fun install(builder: OkHttpClient.Builder): OkHttpClient.Builder =
-        builder.addInterceptor(BrotliInterceptor)
+    fun install(builder: OkHttpClient.Builder): OkHttpClient.Builder {
+        if (builder.interceptors().none { it === BrotliInterceptor }) {
+            builder.addInterceptor(BrotliInterceptor)
+        }
+        return builder
+    }
 
     /**
      * 当前解压链声明的编码列表（诊断与单测用）。

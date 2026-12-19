@@ -2,6 +2,14 @@ package com.furflix.app.data.remote
 
 import java.util.Locale
 
+/** 响应缓存指令的落地分类。 */
+internal enum class Cacheability {
+    /** 可按页面 TTL 写入内存缓存。 */ CACHEABLE,
+    /** 可缓存，但受响应 `max-age` 约束（短于页面 TTL 时以响应为准）。 */ CACHEABLE_WITH_MAX_AGE,
+    /** 每次复用前须回源；无验证器时不得复用旧正文。 */ NO_CACHE,
+    /** 不得存储。 */ NO_STORE
+}
+
 /**
  * 文档 HTML 的**内存**LRU 缓存（替代原先 8MB 的 OkHttp 磁盘 Cache）。
  *
@@ -43,12 +51,14 @@ internal class DocumentHtmlCache(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
 
-    private data class Entry(val html: String, val storedAtMs: Long)
+    private data class Entry(val html: String, val storedAtMs: Long, val maxAgeMs: Long?)
 
-    private val entries = object : LinkedHashMap<String, Entry>(maxEntries, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
-            size > maxEntries
-    }
+    /**
+     * 访问序 LinkedHashMap。淘汰一律走 [evictOverflow]，**不要**在
+     * `removeEldestEntry` 里做：那个钩子在 `put` 内部被调用，此时
+     * [totalChars] 还没加上新条目，扣减会与调用方的记账互相踩。
+     */
+    private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
 
     private var totalChars = 0L
 
@@ -67,7 +77,10 @@ internal class DocumentHtmlCache(
     @Synchronized
     fun get(key: String, ttlMs: Long): String? {
         val entry = entries[key] ?: return null
-        if (ttlMs <= 0L || clock() - entry.storedAtMs > ttlMs) {
+        // 响应自带的 max-age 与页面类型 TTL 取小：前者是源站的明确声明，
+        // 不能因为应用侧「短窗」更长就继续复用已过期正文。
+        val effectiveTtl = entry.maxAgeMs?.let { minOf(ttlMs, it) } ?: ttlMs
+        if (effectiveTtl <= 0L || clock() - entry.storedAtMs >= effectiveTtl) {
             entries.remove(key)
             totalChars -= entry.html.length
             return null
@@ -77,13 +90,53 @@ internal class DocumentHtmlCache(
 
     /** 写入缓存；正文超过单条字符上限时直接放弃（不值得挤掉其它条目）。 */
     @Synchronized
-    fun put(key: String, html: String) {
+    fun put(key: String, html: String, maxAgeMs: Long? = null) {
         if (html.isEmpty()) return
         if (html.length > maxChars) return
+        if (maxAgeMs != null && maxAgeMs <= 0L) {
+            // 明确的「已不新鲜」：不写入，且不能留下同键的旧正文继续被命中。
+            entries.remove(key)?.let { totalChars -= it.html.length }
+            return
+        }
         entries.remove(key)?.let { totalChars -= it.html.length }
-        entries[key] = Entry(html, clock())
+        entries[key] = Entry(html, clock(), maxAgeMs)
         totalChars += html.length
-        while (totalChars > maxChars && entries.isNotEmpty()) {
+        evictOverflow()
+    }
+
+    /** 按 URL 前缀驱逐（下拉刷新 / 单页强制重取）。返回删除条数。 */
+    @Synchronized
+    fun removeMatching(predicate: (String) -> Boolean): Int {
+        var removed = 0
+        val iterator = entries.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (predicate(entry.key)) {
+                totalChars -= entry.value.html.length
+                iterator.remove()
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /** 只驱逐某个 URL（忽略会话指纹：登出/关注变化后所有会话视图都已过期）。 */
+    @Synchronized
+    fun removeUrl(url: String): Int {
+        val needle = normalizeUrl(url)
+        return removeMatching { urlOfKey(it) == needle }
+    }
+
+    /** 单个会话变体是否仍持有可用正文（诊断/测试用）。 */
+    @Synchronized
+    fun contains(key: String): Boolean = entries.containsKey(key)
+
+    /**
+     * 双约束淘汰：条数与字符数共用一条路径，保证 [totalChars] 永远等于
+     * 当前持有正文长度之和。访问序模式下 `keys.first()` 即最久未用。
+     */
+    private fun evictOverflow() {
+        while ((entries.size > maxEntries || totalChars > maxChars) && entries.isNotEmpty()) {
             val eldestKey = entries.keys.first()
             val removed = entries.remove(eldestKey) ?: break
             totalChars -= removed.html.length
@@ -130,23 +183,86 @@ internal class DocumentHtmlCache(
         }
 
         /**
-         * 缓存键：URL 归一化（去 fragment、统一小写 host）+ cookie 指纹。
+         * 缓存键：URL 归一化（去 fragment、统一小写 host）+ 会话指纹。
          * `query` 必须保留——`/browse/?page=2` 与 `/browse/` 是不同页面。
+         *
+         * 指纹是完整 cookie 串的 SHA-256 前 16 字节（十六进制），不用
+         * `String.hashCode()`：32 位哈希会碰撞，碰撞即等于把「登录/强制 NSFW」
+         * 正文串给另一会话。salt 让指纹不能离线反查弱 cookie 组合。
          */
         fun keyFor(url: String, cookieHeader: String): String {
-            val normalized = url.substringBefore('#').let { raw ->
-                val schemeEnd = raw.indexOf("://")
-                if (schemeEnd < 0) raw else {
-                    val scheme = raw.substring(0, schemeEnd)
-                    val rest = raw.substring(schemeEnd + 3)
-                    val slash = rest.indexOf('/')
-                    val host = if (slash < 0) rest else rest.substring(0, slash)
-                    val tail = if (slash < 0) "" else rest.substring(slash)
-                    "$scheme://${host.lowercase(Locale.ROOT)}$tail"
-                }
-            }
-            val fingerprint = if (cookieHeader.isEmpty()) 0 else cookieHeader.hashCode()
-            return "$fingerprint|$normalized"
+            val normalized = normalizeUrl(url)
+            return "${fingerprint(cookieHeader)}|$normalized"
         }
+
+        /** 缓存键的 URL 部分（用于按页面驱逐，忽略会话指纹）。 */
+        fun urlOfKey(key: String): String = key.substringAfter('|', "")
+
+        /** 与 [keyFor] 相同规则的 URL 归一化（去 fragment、host 小写、保留 query/path）。 */
+        fun normalizeUrl(raw: String): String = raw.substringBefore('#').let { url ->
+            val schemeEnd = url.indexOf("://")
+            if (schemeEnd < 0) url else {
+                val scheme = url.substring(0, schemeEnd)
+                val rest = url.substring(schemeEnd + 3)
+                val slash = rest.indexOf('/')
+                val host = if (slash < 0) rest else rest.substring(0, slash)
+                val tail = if (slash < 0) "" else rest.substring(slash)
+                "$scheme://${host.lowercase(Locale.ROOT)}$tail"
+            }
+        }
+
+        /**
+         * 解析响应缓存指令。`no-store` 不保留；`no-cache`（含 `Pragma: no-cache`）
+         * 每次复用前须回源，本缓存无验证器，故按不可复用处理；`max-age=0` 同样
+         * 视为不新鲜；其余（含没有头的响应、`max-age>0`、`private`）允许按页面 TTL
+         * 缓存，但不得超过 `max-age`。
+         *
+         * 只传单个 header 值会漏掉「前一条 no-store、后一条 private」这种多行
+         * Cache-Control；调用方应传入合并后的值（OkHttp `headers.values("Cache-Control")`）。
+         */
+        fun cacheDirective(cacheControl: String?, pragma: String?): Cacheability {
+            val cc = cacheControl.orEmpty().lowercase(Locale.ROOT)
+            val directives = cc.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val names = directives.map { it.substringBefore('=').trim() }
+            if (names.contains("no-store")) return Cacheability.NO_STORE
+            if (names.contains("no-cache") || pragma.orEmpty().lowercase(Locale.ROOT).contains("no-cache")) {
+                return Cacheability.NO_CACHE
+            }
+            val maxAge = directives.firstNotNullOfOrNull { directive ->
+                if (directive.startsWith("max-age=")) {
+                    directive.substringAfter('=').trim().trim('"').toLongOrNull()
+                } else null
+            }
+            if (maxAge != null && maxAge <= 0L) return Cacheability.NO_CACHE
+            return if (maxAge != null) Cacheability.CACHEABLE_WITH_MAX_AGE else Cacheability.CACHEABLE
+        }
+
+        /** 响应 `max-age` 换算的毫秒值；没有或非法返回 null，`max-age<=0` 返回 0（调用方据此拒绝写入）。 */
+        fun maxAgeMsOf(cacheControl: String?): Long? {
+            val maxAge = cacheControl.orEmpty().lowercase(Locale.ROOT)
+                .split(',').map { it.trim() }
+                .firstNotNullOfOrNull { directive ->
+                    if (directive.startsWith("max-age=")) {
+                        directive.substringAfter('=').trim().trim('"').toLongOrNull()
+                    } else null
+                } ?: return null
+            if (maxAge <= 0L) return 0L
+            return if (maxAge > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else maxAge * 1000L
+        }
+
+        private fun fingerprint(cookieHeader: String): String {
+            if (cookieHeader.isEmpty()) return "anon"
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest((COOKIE_FINGERPRINT_SALT + cookieHeader).toByteArray(Charsets.UTF_8))
+            val out = StringBuilder(digest.size * 2)
+            for (byte in digest) {
+                val value = byte.toInt() and 0xFF
+                out.append(HEX[value ushr 4]).append(HEX[value and 0x0F])
+            }
+            return out.toString()
+        }
+
+        private const val COOKIE_FINGERPRINT_SALT = "furflix-doc-cache-v2:"
+        private val HEX = "0123456789abcdef".toCharArray()
     }
 }

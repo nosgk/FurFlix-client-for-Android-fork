@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -37,7 +38,9 @@ data class FavoritesSearchState(
 class FavoritesSearchEngine(
     private val scope: CoroutineScope,
     private val delayBetweenPagesMs: Long = 150L,
-    private val pagesPerBatch: Int = 50
+    private val pagesPerBatch: Int = 50,
+    /** 页间节流钩子；单测用挂起屏障复现「取消恰好落在节流窗内」。默认等价于 delay。 */
+    private val paceBetweenPages: suspend (Long) -> Unit = { delay(it) }
 ) {
     private val _state = MutableStateFlow(FavoritesSearchState())
     val state: StateFlow<FavoritesSearchState> = _state.asStateFlow()
@@ -50,17 +53,49 @@ class FavoritesSearchEngine(
     private var hasMore: Boolean = true
     private val visitedCursors = HashSet<String>()
 
+    /** 第 1 页是否已由 seed 或扫描提交过；防止两份首屏快照被并集混合。 */
+    private var scanCommittedPage1: Boolean = false
+
     private var scanJob: Job? = null
     private var currentFilter: SubmissionFilterState = SubmissionFilterState()
     private var currentFetcher: (suspend (page: Int, cursorUrl: String?) -> GalleryPagePayload)? = null
+
+    /**
+     * 扫描代际。任何一次「重置缓存 / 停止 / 换筛选 / 起新批次」都会自增；
+     * [scanBatch] 在开始处捕获，之后每次写缓存或状态前都对一次。
+     *
+     * 只靠 `Job.cancel()` 不够：fetcher 是外部传入的挂起函数，取消不一定在被调方
+     * 立刻生效（阻塞 IO、吞掉 CancellationException）；没有代际校验时，旧批次迟到的
+     * 回包会被 `appendPage` 追加到已切换的上下文里，甚至把 `active=false` 的搜索态复活。
+     */
+    private var generation: Int = 0
 
     /** 由首屏正常加载回填第 1 页，避免用户起搜时重复请求第 1 页。 */
     fun seedFirstPage(contextKey: String, payload: GalleryPagePayload) {
         if (contextKey.isBlank()) return
         if (cacheContextKey != contextKey) {
+            // 上下文切换：旧批次的回包不能再写进新上下文，且旧 fetcher/扫描态
+            // 必须解绑，否则 UI 会停在「扫描中」并继续用上一个账号的 fetcher。
+            generation++
+            scanJob?.cancel()
+            scanJob = null
             resetCacheOnly(contextKey)
+            currentFetcher = null
+            // 换上下文后旧扫描已作废：搜索态整体复位，不保留「扫描中」也不保留
+            // 上一个上下文的 matches/hasMore，等新上下文自己 seed/update。
+            _state.value = FavoritesSearchState(
+                active = _state.value.active,
+                scannedPages = pagesScanned,
+                scannedItems = cachedItems.size,
+                hasMorePages = hasMore,
+                matches = emptyList()
+            )
         }
         if (pagesScanned == 0 && payload.page == 1) {
+            // 首屏回填与在飞扫描可能同时到达：只有「扫描尚未提交过第 1 页」才允许
+            // 回填，否则两份不同快照的 ID 求并集会混合新旧条目并覆盖游标。
+            if (scanCommittedPage1) return
+            scanCommittedPage1 = true
             appendPage(payload, pageNum = 1)
             if (_state.value.active) {
                 val matches = applySubmissionFilter(cachedItems, currentFilter)
@@ -86,13 +121,18 @@ class FavoritesSearchEngine(
         fetcher: suspend (page: Int, cursorUrl: String?) -> GalleryPagePayload
     ) {
         if (cacheContextKey != contextKey) {
+            generation++
+            scanJob?.cancel()
+            scanJob = null
             resetCacheOnly(contextKey)
+            currentFetcher = null
         }
         currentFilter = filter
         currentFetcher = fetcher
 
         val shouldTraverse = filter.query.isNotBlank() || filter.type != SubmissionTypeGroup.ALL
         if (!shouldTraverse) {
+            generation++
             scanJob?.cancel()
             scanJob = null
             _state.value = FavoritesSearchState(
@@ -120,17 +160,21 @@ class FavoritesSearchEngine(
 
         scanJob?.cancel()
         if (!hasMore) {
+            generation++
             scanJob = null
             return
         }
+        generation++
+        val epoch = generation
         scanJob = scope.launch {
             if (debounceMs > 0L) delay(debounceMs)
-            scanBatch(pagesPerBatch)
+            scanBatch(pagesPerBatch, epoch)
         }
     }
 
     /** 中途停止扫描，保留当前已命中的全部结果并允许稍后继续。 */
     fun stopScan() {
+        generation++
         scanJob?.cancel()
         scanJob = null
         val cur = _state.value
@@ -143,10 +187,12 @@ class FavoritesSearchEngine(
     fun continueScan() {
         val cur = _state.value
         if (!cur.active || !hasMore || currentFetcher == null) return
+        generation++
+        val epoch = generation
         scanJob?.cancel()
         _state.value = cur.copy(isScanning = true, error = null)
         scanJob = scope.launch {
-            scanBatch(pagesPerBatch)
+            scanBatch(pagesPerBatch, epoch)
         }
     }
 
@@ -155,6 +201,7 @@ class FavoritesSearchEngine(
 
     /** 清空全部缓存与搜索态（下拉刷新 / NSFW 切换 / 账号切换时调用）。 */
     fun invalidate() {
+        generation++
         scanJob?.cancel()
         scanJob = null
         resetCacheOnly("")
@@ -164,6 +211,7 @@ class FavoritesSearchEngine(
     }
 
     private fun resetCacheOnly(newContextKey: String) {
+        generation++
         cacheContextKey = newContextKey
         cachedItems.clear()
         seenIds.clear()
@@ -171,6 +219,7 @@ class FavoritesSearchEngine(
         nextCursorUrl = null
         hasMore = true
         visitedCursors.clear()
+        scanCommittedPage1 = false
     }
 
     private fun appendPage(payload: GalleryPagePayload, pageNum: Int) {
@@ -182,32 +231,50 @@ class FavoritesSearchEngine(
         pagesScanned = pageNum
         val next = payload.nextUrl?.trim()?.takeIf { it.isNotEmpty() }
         nextCursorUrl = next
-        hasMore = payload.hasNext && next != null && next !in visitedCursors && payload.submissions.isNotEmpty()
+        // 本页被本地屏蔽词/NSFW 过滤成空列表时，`hasNext` 与游标依然有效：
+        // 用 submissions 是否为空判断会让后续页永远扫不到。环路由 visitedCursors 保护。
+        hasMore = payload.hasNext && next != null && next !in visitedCursors
     }
 
-    private suspend fun scanBatch(maxPagesInBatch: Int) {
+    private suspend fun scanBatch(maxPagesInBatch: Int, epoch: Int) {
         val fetcher = currentFetcher ?: return
         var fetchedInBatch = 0
         val ctx = currentCoroutineContext()
 
         while (ctx.isActive && hasMore && fetchedInBatch < maxPagesInBatch) {
+            if (epoch != generation) return
             val nextPage = pagesScanned + 1
             val cursor = if (nextPage == 1) null else nextCursorUrl
             if (nextPage > 1) {
-                if (cursor.isNullOrBlank() || !visitedCursors.add(cursor)) {
+                // 延迟之前只做「是否走过」的判定，不写入 visitedCursors：
+                // 若在节流窗里被 stopScan/invalidate 取消，游标不能被永久占用，
+                // 否则 continueScan 会把这一页当成环路直接结束。
+                if (cursor.isNullOrBlank() || cursor in visitedCursors) {
                     hasMore = false
                     break
                 }
-                if (delayBetweenPagesMs > 0L) delay(delayBetweenPagesMs)
+                if (delayBetweenPagesMs > 0L) paceBetweenPages(delayBetweenPagesMs)
+                ctx.ensureActive()
+                if (epoch != generation) return
             }
 
             val payload = try {
                 fetcher(nextPage, cursor)
             } catch (ce: CancellationException) {
-                if (cursor != null) visitedCursors.remove(cursor)
-                throw ce
+                // 若是当前批次自身被取消（stop/invalidate/换上下文），直接把取消继续抛；
+                // 若是 fetcher 内部取消（如 withTimeout）而批次仍有效，只结束本页状态，
+                // 不能让 isScanning 永远停在 true——游标尚未写入 visitedCursors，可重试。
+                if (!ctx.isActive || epoch != generation) throw ce
+                _state.value = _state.value.copy(
+                    isScanning = false,
+                    scannedPages = pagesScanned,
+                    scannedItems = cachedItems.size,
+                    hasMorePages = hasMore,
+                    error = ce.message ?: "Cancelled"
+                )
+                return
             } catch (e: Exception) {
-                if (cursor != null) visitedCursors.remove(cursor)
+                if (epoch != generation) return
                 _state.value = _state.value.copy(
                     isScanning = false,
                     scannedPages = pagesScanned,
@@ -218,6 +285,13 @@ class FavoritesSearchEngine(
                 return
             }
 
+            // 取消后或已换上下文：丢弃这页，既不追加也不动游标
+            if (!ctx.isActive || epoch != generation) return
+            if (nextPage == 1) {
+                if (scanCommittedPage1) return
+                scanCommittedPage1 = true
+            }
+            if (cursor != null) visitedCursors.add(cursor)
             appendPage(payload, pageNum = nextPage)
             fetchedInBatch++
             val matches = applySubmissionFilter(cachedItems, currentFilter)
@@ -232,15 +306,12 @@ class FavoritesSearchEngine(
             )
         }
 
-        val finalMatches = applySubmissionFilter(cachedItems, currentFilter)
-        _state.value = FavoritesSearchState(
-            active = true,
+        if (epoch != generation) return
+        // 批末只改本批次负责的两个字段：整对象重建会把 updateFilter(!shouldTraverse)
+        // 或 invalidate() 刚写入的 active/error 盖回旧值，让已退出的搜索态复活。
+        _state.value = _state.value.copy(
             isScanning = false,
-            scannedPages = pagesScanned,
-            scannedItems = cachedItems.size,
-            hasMorePages = hasMore,
-            matches = finalMatches,
-            error = null
+            hasMorePages = hasMore
         )
     }
 }

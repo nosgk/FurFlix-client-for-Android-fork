@@ -1,6 +1,7 @@
 package com.furflix.app.data.remote
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -123,5 +124,104 @@ class DocumentHtmlCacheTest {
         assertEquals(180_000L, viewTtl)
         assertEquals(25_000L, listTtl)
         assertEquals(30_000L, rootTtl)
+    }
+
+    @Test
+    fun `entry count eviction keeps char count accurate`() {
+        val c = cache({ t0 }, maxEntries = 2, maxChars = 100)
+        c.put("a", "aa")
+        c.put("b", "bb")
+        c.put("c", "cc")
+        assertEquals(2, c.size)
+        assertEquals(4L, c.charCount)
+        assertNull("最久未用的 a 应被淘汰", c.get("a", 10_000L))
+        assertNotNull(c.get("b", 10_000L))
+        assertNotNull(c.get("c", 10_000L))
+    }
+
+    @Test
+    fun `entry and char limits interact without inflating char count`() {
+        val c = cache({ t0 }, maxEntries = 2, maxChars = 4)
+        c.put("a", "aa")
+        c.put("b", "bb")
+        c.put("c", "cc")
+        assertEquals("条数约束先淘汰 a，b/c 仍应保留", 2, c.size)
+        assertEquals(4L, c.charCount)
+        assertNotNull(c.get("b", 10_000L))
+        assertNotNull(c.get("c", 10_000L))
+
+        c.put("d", "dd")
+        assertEquals(2, c.size)
+        assertEquals(4L, c.charCount)
+        assertNull(c.get("b", 10_000L))
+        assertNotNull(c.get("c", 10_000L))
+        assertNotNull(c.get("d", 10_000L))
+    }
+
+    @Test
+    fun `removeUrl evicts only matching url across sessions`() {
+        val url = "https://www.furaffinity.net/gallery/alice/"
+        val other = "https://www.furaffinity.net/gallery/bob/"
+        val c = cache({ t0 })
+        c.put(DocumentHtmlCache.keyFor(url, "a=1"), "alice-1")
+        c.put(DocumentHtmlCache.keyFor(url, "a=2"), "alice-2")
+        c.put(DocumentHtmlCache.keyFor(other, "a=1"), "bob")
+        assertEquals(17L, c.charCount)
+
+        assertEquals(2, c.removeUrl(url))
+        assertEquals(1, c.size)
+        assertEquals(3L, c.charCount)
+        assertFalse(c.contains(DocumentHtmlCache.keyFor(url, "a=1")))
+        assertTrue(c.contains(DocumentHtmlCache.keyFor(other, "a=1")))
+    }
+
+    @Test
+    fun `response no-store and no-cache disable caching while max-age shortens ttl`() {
+        assertEquals(Cacheability.NO_STORE, DocumentHtmlCache.cacheDirective("no-store", null))
+        assertEquals(Cacheability.NO_STORE, DocumentHtmlCache.cacheDirective("private, no-store", null))
+        assertEquals(Cacheability.NO_STORE, DocumentHtmlCache.cacheDirective("max-age=60, no-store", null))
+        assertEquals(Cacheability.NO_CACHE, DocumentHtmlCache.cacheDirective("no-cache", null))
+        assertEquals(Cacheability.NO_CACHE, DocumentHtmlCache.cacheDirective("private, no-cache", null))
+        assertEquals(Cacheability.NO_CACHE, DocumentHtmlCache.cacheDirective("max-age=0", null))
+        assertEquals(Cacheability.NO_CACHE, DocumentHtmlCache.cacheDirective(null, "no-cache"))
+        assertEquals(Cacheability.NO_CACHE, DocumentHtmlCache.cacheDirective("private, max-age=0", null))
+        assertEquals(Cacheability.CACHEABLE_WITH_MAX_AGE, DocumentHtmlCache.cacheDirective("private, max-age=2", null))
+        assertEquals(Cacheability.CACHEABLE, DocumentHtmlCache.cacheDirective("private", null))
+        assertEquals(Cacheability.CACHEABLE, DocumentHtmlCache.cacheDirective(null, null))
+        // Multi-line Cache-Control values are joined by the caller; the joined form must be honored.
+        assertEquals(Cacheability.NO_STORE, DocumentHtmlCache.cacheDirective("no-store, private", null))
+    }
+
+    @Test
+    fun `max-age shortens but never extends the page ttl`() {
+        var now = t0
+        val c = cache({ now })
+        c.put("short", "x", maxAgeMs = 2_000L)
+        now += 2_001L
+        assertNull("max-age 先过期必须未命中", c.get("short", 100_000L))
+
+        now = t0
+        c.put("long", "y", maxAgeMs = 900_000L)
+        now += 1_001L
+        assertNull("页面 TTL 更短时以页面 TTL 为准", c.get("long", 1_000L))
+    }
+
+    @Test
+    fun `put with zero max-age does not store anything`() {
+        val c = cache({ t0 })
+        c.put("k", "x", maxAgeMs = 0L)
+        assertEquals(0, c.size)
+        assertNull(c.get("k", 10_000L))
+    }
+
+    @Test
+    fun `put with zero max-age evicts a previously stored entry for the same key`() {
+        val c = cache({ t0 })
+        c.put("k", "old")
+        assertEquals(3L, c.charCount)
+        c.put("k", "new", maxAgeMs = 0L)
+        assertNull(c.get("k", 10_000L))
+        assertEquals(0, c.size)
+        assertEquals(0L, c.charCount)
     }
 }

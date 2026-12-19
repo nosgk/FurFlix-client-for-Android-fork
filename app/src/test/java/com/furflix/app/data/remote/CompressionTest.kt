@@ -68,6 +68,40 @@ class CompressionTest {
     }
 
     @Test
+    fun `install accepts brotli response and strips content headers`() {
+        // Pre-generated Brotli of "brotli-fixture: hello-brotli" (deterministic fixture, no encoder needed at test time).
+        val compressed = base64("iw2AYnJvdGxpLWZpeHR1cmU6IGhlbGxvLWJyb3RsaQM=")
+        val client = OkHttpClient.Builder()
+            .also { Compression.install(it) }
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_2)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Encoding", "br")
+                    .header("Content-Length", compressed.size.toString())
+                    .body(compressed.toResponseBody())
+                    .build()
+            }
+            .build()
+
+        client.newCall(Request.Builder().url("https://example.invalid/").build()).execute().use { resp ->
+            assertEquals("brotli-fixture: hello-brotli", resp.body.string())
+            assertNull("解压后必须摘掉 Content-Encoding", resp.header("Content-Encoding"))
+            assertNull("解压后长度不再可信，必须摘掉 Content-Length", resp.header("Content-Length"))
+        }
+    }
+
+    @Test
+    fun `install twice does not stack duplicate compression interceptors`() {
+        val builder = OkHttpClient.Builder()
+        Compression.install(builder)
+        Compression.install(builder)
+        assertEquals(1, builder.interceptors().count { it === okhttp3.brotli.BrotliInterceptor })
+    }
+
+    @Test
     fun `installed client sends br and gzip in accept-encoding`() {
         var seen: String? = null
         val client = OkHttpClient.Builder()
@@ -96,4 +130,6 @@ class CompressionTest {
         java.util.zip.GZIPOutputStream(out).use { it.write(text.toByteArray()) }
         return out.toByteArray()
     }
+
+    private fun base64(value: String): ByteArray = java.util.Base64.getDecoder().decode(value)
 }
