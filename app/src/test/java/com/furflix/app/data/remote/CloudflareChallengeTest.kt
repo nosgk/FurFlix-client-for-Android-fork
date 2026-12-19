@@ -245,11 +245,12 @@ class CloudflareChallengeTest {
     // ------------------------------------------------ 弱网：失败冷却（连续 2 次、固定 20s）/ 断网短路
 
     @Test
-    fun `cf retry windows stay within 25s budget`() {
-        // 2026-11-30 超时收紧：任何冷却/复用窗口都不得超过 25s
-        assertTrue(CloudflareGate.INTERACTIVE_CANCEL_COOLDOWN_MS <= 25_000L)
-        assertTrue(CloudflareGate.FAILURE_COOLDOWN_MS <= 25_000L)
-        assertTrue(CloudflareGate.LATE_RESPONSE_REUSE_MS <= 25_000L)
+    fun `cf retry windows stay within the silent-await budget`() {
+        // 2026-12 自动求解上线后回暖预算：冷却/复用窗口仍不超 30s，
+        // 与 Gate 的仅静默等待上限（30s，覆盖静默验证器 22s + UA 读回）对齐
+        assertTrue(CloudflareGate.INTERACTIVE_CANCEL_COOLDOWN_MS <= 30_000L)
+        assertTrue(CloudflareGate.FAILURE_COOLDOWN_MS <= 30_000L)
+        assertTrue(CloudflareGate.LATE_RESPONSE_REUSE_MS <= 30_000L)
     }
 
     @Test

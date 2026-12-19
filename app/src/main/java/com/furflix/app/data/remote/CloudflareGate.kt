@@ -125,6 +125,24 @@ const val CF_PASS_CHECK_JS =
         "return'OK';})();"
 
 /**
+ * `cf_clearance` 是否已落入系统 CookieManager（任一 FA 源站）。
+ *
+ * 这是**过盾已经成功**的最强信号：Turnstile 只在服务端校验通过后才下发这个
+ * cookie。实测环境里它先于页面跳转出现（约提前 4~16 s），所以一旦探到就必须
+ * 让求解器收手——继续输入会把刚通过的会话重新打回挑战页。
+ */
+fun hasCfClearanceCookie(): Boolean = runCatching {
+    listOf(
+        "https://www.furaffinity.net",
+        "https://furaffinity.net",
+        "https://www.furaffinity.net/",
+    ).any { origin ->
+        val raw = android.webkit.CookieManager.getInstance().getCookie(origin) ?: return@any false
+        raw.split(";").any { it.trim().startsWith("cf_clearance=") }
+    }
+}.getOrDefault(false)
+
+/**
  * 交互式挑战探测：复选框挑战在 closed shadow root + 跨域 iframe 里，JS 点不到，
  * 静默路径傻等必超时——探到即提前升级人工（借鉴 gamemale 的早期 interactive 判定）。
  * 返回 INTERACTIVE / MANAGED / NONE。
@@ -205,11 +223,12 @@ sealed class CloudflareGatePhase {
 object CloudflareGate {
 
     /**
-     * 仅静默飞行（后台图片/预取）的等待上限：**25s 封顶**（2026-11-30 超时收紧）。
-     * 静默 WebView 自身 18s 会给结果；即便它升级成人工对话框，后台请求也不该
-     * 陪着用户干等几分钟——到点如实失败，让卡片失败态/预热重试处理。
+     * 仅静默飞行（后台图片/预取）的等待上限：**30s 封顶**。
+     * 静默 WebView 自身 22s 会给结果（含一次 reload 与三轮触摸梯度的自动
+     * 求解窗口）；即便它升级成人工对话框，后台请求也不该陪着用户干等几分钟——
+     * 到点如实失败，让卡片失败态/预热重试处理。
      */
-    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 25_000L
+    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 30_000L
 
     /** 允许人工验证的飞行等待上限（用户亲自操作，按人节奏；较重构前 210s 收紧） */
     private const val AWAIT_TIMEOUT_INTERACTIVE_MS = 180_000L

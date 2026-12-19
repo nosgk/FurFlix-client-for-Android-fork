@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -14,7 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.core.os.HandlerCompat
+import androidx.core.graphics.toColorInt
 import com.furflix.app.data.log.AppLog
 
 /**
@@ -29,56 +28,52 @@ import com.furflix.app.data.log.AppLog
  * 因此本实现：全屏尺寸 + attach 到 decorView + 不透明背景遮挡（用户不可见
  * 但一切照常渲染）。
  *
- * 借鉴 gamemale（Playwright 过盾流程）并适配 Android WebView：
- *  - **预置会话 cookie**（`_seed_context_cookies`）：加载挑战页前把 a/b 等写入 CookieManager；
- *  - **主动轮询**（`_wait_cloudflare_pass`）：不只依赖 onPageFinished——XHR/子帧里的
- *    Turnstile 完成不会触发它；每 [POLL_INTERVAL_MS] 轮询通过判据，连续两次 OK 才放行；
- *  - **中途 reload 一次**（`_pass_cloudflare_in_page` 的重试）：[RELOAD_AT_MS] 仍未决则刷新，
- *    挑战常在后台已签发 clearance，刷新后判据立即接住；
- *  - **早期 interactive 判定**：[INTERACTIVE_PROBE_EARLY_MS] / [INTERACTIVE_PROBE_LATE_MS]
- *    探测 `_cf_chl_opt.cType`，复选框挑战 JS 点不到，立即升级人工而不是傻等到超时；
+ * 验证逻辑（2026-12 重构）全量委托 [CloudflareAutoSolver]：
+ *  - **指纹对齐**：webdriver / plugins / window.chrome / WebGL vendor / permissions；
+ *  - **自动点击「我不是机器人」**：页内复选框走 JS 合成 pointer+mouse 序列；
+ *    跨域 iframe 里的 Turnstile 复选框走 [ChallengeTouchInjector] 的原生
+ *    MotionEvent（唯一被浏览器认作真实用户手势的路径），按 1.2s 节律推进
+ *    确定性动作梯度；
+ *  - **主动轮询 + 连续两次 OK** 判定通过（XHR/子帧里的 Turnstile 完成不会触发
+ *    onPageFinished）；
+ *  - **中途 reload 一次**：挑战常在后台已签发 clearance，刷新后判据立即接住；
  *  - **运行时 UA 提取**：通过后读 `navigator.userAgent` 写回单一来源并持久化，
  *    clearance 按 UA 绑定，冷启动后仍与签发时 UA 一致。
  *
  * 并发纪律：同一时刻只跑一个静默会话。重叠的 start 直接合并（日志后返回），
- * **不再**升级人工对话框——合并由 [CloudflareGate] 的 single-flight 负责；
- * 飞行转入人工/取消时经 [CloudflareGate.silentCanceller] 调 [cancelActive] 销毁本 WebView，
+ * 合并由 [CloudflareGate] 的 single-flight 负责；飞行转入人工/取消时经
+ * [CloudflareGate.silentCanceller] 调 [cancelActive] 销毁本 WebView，
  * 后台与人工两个 WebView 绝不共存。
  */
 @SuppressLint("SetJavaScriptEnabled")
 object CloudflareSilentVerifier {
 
     /**
-     * 静默尝试总超时（2026-11-30 由 22s 收紧）：超过 18s 仍未通过就交还上层——
-     * 允许人工的飞行升级对话框，仅静默的飞行直接失败（Gate 侧等待上限 25s）。
+     * 静默尝试总时长：自动点击把 managed/interactive 的可解概率拉高后给足 22s
+     * （含一次 reload 与三轮触摸梯度），仍不通过就交还上层——允许人工的飞行
+     * 升级对话框，仅静默的飞行直接失败（Gate 侧等待上限 25s）。
      */
-    private const val TIMEOUT_MS = 18_000L
-
-    /** 首次轮询延迟（给 loadUrl 留出提交导航的时间） */
-    private const val FIRST_POLL_DELAY_MS = 1_000L
-
-    /** 通过判据轮询间隔 */
-    private const val POLL_INTERVAL_MS = 750L
-
-    /** 两次 OK 之间的最小间隔：躲开 meta-refresh 链的最后一跳 */
-    private const val MIN_OK_GAP_MS = 400L
-
-    private const val INTERACTIVE_PROBE_EARLY_MS = 3_000L
-    private const val INTERACTIVE_PROBE_LATE_MS = 6_000L
-
-    /** 中途 reload（仅一次） */
-    private const val RELOAD_AT_MS = 10_000L
+    private const val TIMEOUT_MS = 22_000L
 
     /** 通过后读 UA 的回调兜底时限 */
     private const val UA_READ_FALLBACK_MS = 1_500L
 
+    /** 首帧到求解器启动之间的稳定期（视口定尺寸后再探测 rect 才可信） */
+    private const val SOLVER_START_DELAY_MS = 400L
+
     private class Session(val webView: WebView, val container: FrameLayout) {
         var settled = false
         var completed = false
-        var okCount = 0
-        var lastOkAt = 0L
+        var solver: CloudflareAutoSolver? = null
     }
 
+    /**
+     * 当前静默会话。@SuppressLint("StaticFieldLeak") 是有意为之：
+     * 生命周期由 [start]/[cancelActive]/[teardown] 三点式严格管理，每个会话在
+     * 通过、失败或取消任一分支都会 destroy WebView 并清空此引用；最长存活
+     * [TIMEOUT_MS]（22s）。用 Application context 构建，不持有 Activity。
+     */
+    @android.annotation.SuppressLint("StaticFieldLeak")
     @Volatile
     private var active: Session? = null
 
@@ -99,6 +94,7 @@ object CloudflareSilentVerifier {
             val session = active
             if (session != null) {
                 session.settled = true
+                session.solver?.stop()
                 teardown(session)
             }
         }
@@ -107,6 +103,7 @@ object CloudflareSilentVerifier {
 
     private fun teardown(session: Session) {
         mainHandler.removeCallbacksAndMessages(session)
+        session.solver?.stop()
         if (active === session) active = null
         val wv = session.webView
         runCatching { wv.stopLoading() }
@@ -123,7 +120,7 @@ object CloudflareSilentVerifier {
         }
         val activity = com.furflix.app.data.lifecycle.AppLifecycleTracker.currentActivity(appContext)
         if (activity == null || activity.isFinishing || activity.window == null) {
-            // 无前台窗口可挂载：静默路径不可用，直接升级（不白等 18s）
+            // 无前台窗口可挂载：静默路径不可用，直接升级（不白等 22s）
             AppLog.info("CFSilent", "No foreground window for silent verification — promoting")
             CloudflareGate.promoteToInteractive()
             return
@@ -132,26 +129,21 @@ object CloudflareSilentVerifier {
         // 全屏容器 + 不透明背景：真实视口让 Turnstile 容器拿到实际尺寸，
         // 不透明底色保证用户全程看不到挑战页内容
         val container = FrameLayout(appContext).apply {
-            setBackgroundColor(Color.parseColor("#121212"))
+            // 不用 toColorInt：与旧写法保持等价，避免不必要的 core-ktx 依赖面扩大
+            setBackgroundColor("#121212".toColorInt())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val webView = WebView(appContext)
         val session = Session(webView, container)
         active = session
 
-        fun post(delayMs: Long, block: () -> Unit) {
-            HandlerCompat.postDelayed(mainHandler, { if (!session.settled) block() }, session, delayMs)
-        }
-
-        fun settle(passed: Boolean, interactive: Boolean = false) {
+        fun settle(passed: Boolean) {
             if (session.settled) return
             session.settled = true
+            session.solver?.stop()
             if (!passed) {
                 teardown(session)
-                AppLog.warning(
-                    "CFSilent",
-                    "challenge FAILED (interactive=$interactive) — promoting to dialog"
-                )
+                AppLog.warning("CFSilent", "challenge FAILED after auto-solve — promoting to dialog")
                 CloudflareGate.promoteToInteractive()
                 return
             }
@@ -169,7 +161,7 @@ object CloudflareSilentVerifier {
                 AppLog.info("CFSilent", "challenge PASSED silently (cf_chl_rc_ni=${rcNi ?: "n/a"})")
                 CloudflareGate.resolve()
             }
-            HandlerCompat.postDelayed(mainHandler, { complete("") }, session, UA_READ_FALLBACK_MS)
+            Handler(Looper.getMainLooper()).postDelayed({ complete("") }, UA_READ_FALLBACK_MS)
             runCatching {
                 webView.evaluateJavascript("(function(){return navigator.userAgent||'';})()") { raw ->
                     complete(raw?.removeSurrounding("\"")?.trim().orEmpty())
@@ -177,46 +169,19 @@ object CloudflareSilentVerifier {
             }.onFailure { complete("") }
         }
 
-        /** 一轮通过判据：连续两次 OK（间隔 ≥ [MIN_OK_GAP_MS]）才放行。 */
-        fun runPassCheck() {
-            if (session.settled) return
-            CookieManager.getInstance().flush()
-            webView.evaluateJavascript(CF_PASS_CHECK_JS) { result ->
-                if (session.settled) return@evaluateJavascript
-                val r = result?.removeSurrounding("\"")?.trim() ?: ""
-                if (r != "OK") {
-                    session.okCount = 0
-                    return@evaluateJavascript
-                }
-                val now = SystemClock.uptimeMillis()
-                if (session.okCount == 0) {
-                    session.okCount = 1
-                    session.lastOkAt = now
-                } else if (now - session.lastOkAt >= MIN_OK_GAP_MS) {
-                    settle(passed = true)
-                }
-            }
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            // Turnstile 会往 localStorage/sessionStorage 写 challenge 状态
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            // 视口宽=device-width：CSS px 与探测 rect 的单位一致（点击换算前提）
+            useWideViewPort = true
+            loadWithOverviewMode = false
+            builtInZoomControls = false
+            displayZoomControls = false
         }
-
-        fun schedulePoll(delayMs: Long) {
-            post(delayMs) {
-                runPassCheck()
-                schedulePoll(POLL_INTERVAL_MS)
-            }
-        }
-
-        fun probeInteractive() {
-            if (session.settled) return
-            webView.evaluateJavascript(CF_INTERACTIVE_PROBE_JS) { r ->
-                if (session.settled) return@evaluateJavascript
-                if (r?.contains("INTERACTIVE", ignoreCase = true) == true) {
-                    settle(passed = false, interactive = true)
-                }
-            }
-        }
-
-        webView.settings.javaScriptEnabled = true
-        webView.settings.domStorageEnabled = true
         // UA 不覆盖：原生 WebView UA 与平台/TLS 指纹一致（同站实测 FA 照样放行）；
         // 通过后再以 navigator.userAgent 为准写回单一来源并持久化
         UserAgent.update(webView.settings.userAgentString)
@@ -225,6 +190,27 @@ object CloudflareSilentVerifier {
         cookies.setAcceptThirdPartyCookies(webView, true)
         // 预置会话 cookie（登录用户以登录态过盾，签发的 clearance 与后续请求指纹一致）
         FurSession.seedCookiesToCookieManager()
+
+        // solver 在构造时就需要 beforePassCheck 回调，而回调又要引用 solver 本身，
+        // 因此用一个本地可变引量做自引用槽位（只在主线程读，无并发风险）。
+        var solverRef: CloudflareAutoSolver? = null
+
+        val solver = CloudflareAutoSolver(
+            webView = webView,
+            softDeadlineMs = TIMEOUT_MS,
+            onPassed = { settle(passed = true) },
+            onExhausted = { reason ->
+                AppLog.info("CFSilent", "auto-solve gave up: $reason")
+                settle(passed = false)
+            },
+            beforePassCheck = {
+                CookieManager.getInstance().flush()
+                // cf_clearance 已签发 → 让 solver 进入输入锁定期（零点击纯等）
+                if (hasCfClearanceCookie()) solverRef?.onClearanceIssued()
+            }
+        )
+        solverRef = solver
+        session.solver = solver
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -235,7 +221,8 @@ object CloudflareSilentVerifier {
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                 super.onPageFinished(view, finishedUrl)
                 if (session.settled) return
-                post(POLL_INTERVAL_MS) { runPassCheck() }
+                // 导航/重载后文档重建：指纹需重注、OK 计数清零
+                solver.onPageLoaded()
             }
         }
         webView.webChromeClient = WebChromeClient()
@@ -261,16 +248,10 @@ object CloudflareSilentVerifier {
                 )
             )
             webView.loadUrl(url)
+            webView.postDelayed(
+                { if (!session.settled) solver.start() },
+                SOLVER_START_DELAY_MS
+            )
         }
-
-        schedulePoll(FIRST_POLL_DELAY_MS)
-        post(INTERACTIVE_PROBE_EARLY_MS) { probeInteractive() }
-        post(INTERACTIVE_PROBE_LATE_MS) { probeInteractive() }
-        // 补刀：仍未决则 reload 一次——挑战流程常在后台已签发 cf_clearance
-        post(RELOAD_AT_MS) {
-            session.okCount = 0
-            runCatching { webView.reload() }
-        }
-        post(TIMEOUT_MS) { settle(passed = false) }
     }
 }
