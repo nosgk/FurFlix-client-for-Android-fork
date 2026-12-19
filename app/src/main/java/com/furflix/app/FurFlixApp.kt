@@ -79,6 +79,13 @@ class FurFlixApp : Application() {
             ImageLoaderFactory.evictConnectionPool()
             com.furflix.app.data.remote.FaMediaClient.evictConnectionPool()
             com.furflix.app.data.download.DownloadManager.evictConnectionPool()
+            // 过盾是限速器最重要的反馈点：日志里带两车道当前窗口/惩罚剩余，
+            // 用户导日志时能直接看出"是不是被限到最低档了"
+            com.furflix.app.data.log.AppLog.info(
+                "Throttle",
+                "post-clearance doc=${com.furflix.app.data.remote.ScrapeThrottle.stats(com.furflix.app.data.remote.ScrapeThrottle.Lane.DOCUMENT)} " +
+                    "asset=${com.furflix.app.data.remote.ScrapeThrottle.stats(com.furflix.app.data.remote.ScrapeThrottle.Lane.ASSET)}"
+            )
         }
         // 缓存碎片清理：旧版 PDF 临时残留 / 陈旧 .tmp / 文档缓存配额修剪
         CacheJanitor.cleanOnce(this)
