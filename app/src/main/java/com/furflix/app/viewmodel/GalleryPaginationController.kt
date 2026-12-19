@@ -16,6 +16,7 @@ import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.SearchFilters
+import com.furflix.app.data.remote.CloudflareGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -228,9 +229,7 @@ class GalleryPaginationController(
                 val payload = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
                     walkCursorToTargetPage(ctxKey, targetPage, fetcher)
                 } else {
-                    withTimeout(PAGE_FETCH_TIMEOUT_MS) {
-                        fetcher.invoke(targetPage, null)
-                    }
+                    awaitPageFetch(targetPage, null, fetcher)
                 }
                 if (ctxKey != currentContextKey) return@launch
 
@@ -359,9 +358,7 @@ class GalleryPaginationController(
                     }
                     return@launch
                 }
-                val payload = withTimeout(PAGE_FETCH_TIMEOUT_MS) {
-                    fetcher.invoke(targetPage, cursorUrl)
-                }
+                val payload = awaitPageFetch(targetPage, cursorUrl, fetcher)
                 if (ctxKey != currentContextKey) return@launch
 
                 if (payload.submissions.isEmpty() && !payload.hasNext) {
@@ -492,9 +489,7 @@ class GalleryPaginationController(
                     }
 
                     val payload = try {
-                        withTimeout(PAGE_FETCH_TIMEOUT_MS) {
-                            fetcher.invoke(targetPage, cursorUrl)
-                        }
+                        awaitPageFetch(targetPage, cursorUrl, fetcher)
                     } catch (e: TimeoutCancellationException) {
                         preloadFailedPages++
                         preloadCompleted = index + 1
@@ -619,9 +614,7 @@ class GalleryPaginationController(
                     val payload = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
                         walkCursorToTargetPage(ctxKey, targetPage, fetcher)
                     } else {
-                        withTimeout(PAGE_FETCH_TIMEOUT_MS) {
-                            fetcher.invoke(targetPage, null)
-                        }
+                        awaitPageFetch(targetPage, null, fetcher)
                     }
                     if (ctxKey != currentContextKey) return@launch
                     cache.putVisitedPage(ctxKey, payload)
@@ -737,6 +730,55 @@ class GalleryPaginationController(
         isPreloadingCurrentPage = false
     }
 
+    /**
+     * 单页抓取（CF 过盾期间自动续期等待）。
+     *
+     * 2026-12 模拟器端到端实测（推翻"15s 够用"的旧结论）：
+     *   - 19:03:56 `Fetching page=1` 开始的请求命中 CF 挑战；
+     *   - 19:04:06 `cf_clearance observed at tick=11`（零点击签发），
+     *     19:04:08 `reloading (2)` 换内容，19:04:10 `challenge PASSED`（tick=16）；
+     *   - 19:04:11.297 `Page fetch timed out page=1` —— **就在过盾成功之后 0.9s**。
+     * 15s 的旧 `withTimeout(PAGE_FETCH_TIMEOUT_MS)` 把已经成功的过盾连同结果一起判死。
+     *
+     * 因此这里把"过盾等待"从单页 15s 预算里剥离：若超时那一刻 CF 飞行仍在进行
+     * （或本次抓取期间刚签发过 clearance —— epoch 变化），把等待延长并重新计时，
+     * 总预算上限 `PAGE_FETCH_TIMEOUT_MS + CF_OVERHEAD_WINDOW_MS`（90s）。
+     */
+    private suspend fun awaitPageFetch(
+        page: Int,
+        cursorUrl: String?,
+        fetcher: suspend (page: Int, cursorUrl: String?) -> GalleryPagePayload
+    ): GalleryPagePayload {
+        val startedAt = System.currentTimeMillis()
+        val epochBefore = CloudflareGate.clearanceEpoch.value
+        var extensions = 0
+        while (true) {
+            // 每次重试都重新起 15s 窗口：过盾本身花多久（实测 ~16s）不应计入单页预算。
+            // 总耗时上限由 shouldExtendFetchForCf 的 overheadWindow 兜住（避免无限循环）。
+            try {
+                return withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(page, cursorUrl) }
+            } catch (e: TimeoutCancellationException) {
+                val elapsed = System.currentTimeMillis() - startedAt
+                val clearanceIssued = CloudflareGate.clearanceEpoch.value != epochBefore
+                val cfInProgress = CloudflareGate.isFlightActive() || clearanceIssued
+                val extend = GalleryPaginationLogic.shouldExtendFetchForCf(
+                    cfInProgress = cfInProgress,
+                    elapsedMs = elapsed,
+                    pageTimeoutMs = PAGE_FETCH_TIMEOUT_MS,
+                    overheadWindowMs = CF_OVERHEAD_WINDOW_MS
+                )
+                if (!extend) throw e
+                extensions++
+                AppLog.info(
+                    "GalleryPager",
+                    "Page fetch timed out at ${elapsed}ms while CF flight active " +
+                        "(flight=${CloudflareGate.isFlightActive()}, clearanceEpoch=${CloudflareGate.clearanceEpoch.value}/$epochBefore, " +
+                        "extension=$extensions); waiting for CF to finish page=$page"
+                )
+            }
+        }
+    }
+
     private suspend fun walkCursorToTargetPage(
         ctxKey: String,
         targetPage: Int,
@@ -745,12 +787,12 @@ class GalleryPaginationController(
         var anchor = cache.getHighestCachedPageBefore(ctxKey, targetPage)
         var startPayload: GalleryPagePayload? = null
         if (anchor == null) {
-            val first = withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(1, null) }
+            val first = awaitPageFetch(1, null, fetcher)
             cache.putVisitedPage(ctxKey, first)
             anchor = cache.getPage(ctxKey, 1)
             startPayload = first
         } else if (anchor.page == 1 && anchor.nextUrl == null && anchor.hasNext) {
-            val refreshed = withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(1, null) }
+            val refreshed = awaitPageFetch(1, null, fetcher)
             cache.putVisitedPage(ctxKey, refreshed)
             anchor = cache.getPage(ctxKey, 1)
             startPayload = refreshed
@@ -769,9 +811,7 @@ class GalleryPaginationController(
         while (current.page < targetPage && current.hasNext && current.nextUrl != null) {
             val nextPageNum = current.page + 1
             delay(CURSOR_STEP_THROTTLE_MS)
-            val fetched = withTimeout(PAGE_FETCH_TIMEOUT_MS) {
-                fetcher.invoke(nextPageNum, current.nextUrl)
-            }
+            val fetched = awaitPageFetch(nextPageNum, current.nextUrl, fetcher)
             if (ctxKey != currentContextKey) return fetched
             jumpCurrentStep++
             if (nextPageNum < targetPage) {
@@ -805,7 +845,7 @@ class GalleryPaginationController(
             if (!prev.hasNext) return null
             // 冷启动 ListCacheStore 恢复的旧第 1 页快照可能未带 nextUrl：静默补取一次第 1 页拿游标
             if (prev.page == 1) {
-                val refreshed = withTimeout(PAGE_FETCH_TIMEOUT_MS) { fetcher.invoke(1, null) }
+                val refreshed = awaitPageFetch(1, null, fetcher)
                 cache.putVisitedPage(ctxKey, refreshed)
                 return refreshed.nextUrl
             }
@@ -902,10 +942,20 @@ class GalleryPaginationController(
         private const val CURSOR_STEP_THROTTLE_MS = 180L
 
         /**
-         * 单页抓取上限（2026-11-30 由 18s 收紧）：比抓取客户端 callTimeout(25s)
-         * 更早收束，翻页/预加载失败时尽快回到错误卡或下一项。
+         * 单页抓取上限（2026-11-30 由 18s 收紧）。
+         *
+         * 2026-12 端到端实测发现该值只够"正常网络"：命中 CF 挑战时，整条抓取链是
+         * 15s 超时 **包住** 了 16s 的静默过盾（clearance 在 tick=16 签发），
+         * 日志 `Page fetch timed out page=1` 就正好在 clearance 签发后 0.9s 触发
+         * —— 过盾本身已经成功，是被外层超时判死的。因此超过 CF 预算的等待
+         * 必须由 [CF_OVERHEAD_WINDOW_MS] 额外放行：第一次 `withTimeout` 到点前
+         * 若 CF 飞行仍在进行（gate 未 Idle），延长等待到过盾结束并重新计时一次
+         * （[CF_OVERHEAD_WINDOW_MS] 内不重复续期），过盾通过后正常抓取立即返回。
          */
         private const val PAGE_FETCH_TIMEOUT_MS = 15_000L
+
+        /** 过盾期间为同一次页面抓取额外放行的预算（覆盖单次静默过盾 45s + 余量）。 */
+        internal const val CF_OVERHEAD_WINDOW_MS = 75_000L
 
         fun browseContextKey(filters: SearchFilters, nsfw: Boolean, forYou: Boolean = false): String {
             val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }

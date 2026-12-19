@@ -42,6 +42,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.toColorInt
 import com.furflix.app.R
 import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.remote.CF_FINGERPRINT_JS
+import com.furflix.app.data.remote.CF_SHADOW_HOOK_JS
 import com.furflix.app.data.remote.CloudflareAutoSolver
 import com.furflix.app.data.remote.UserAgent
 import com.furflix.app.data.remote.hasCfClearanceCookie
@@ -220,6 +222,12 @@ private fun CloudflareGateWebView(url: String) {
                 settings.loadWithOverviewMode = false
                 settings.builtInZoomControls = false
                 settings.displayZoomControls = false
+                // 焦点：AndroidView 托管的 WebView 在对话框里可能不持窗口焦点，
+                // 无焦点时注入的 MotionEvent 会被丢弃（dispatched=true 但页面无响应）。
+                // 自动点击依赖输入管线，因此必须显式可聚焦并主动请求焦点。
+                isFocusable = true
+                isFocusableInTouchMode = true
+                requestFocus()
                 // WebView 自身底色设深色：加载中/重定向间隙露出的是 WebView 底色
                 // 而非默认白——\"人工验证一片白屏\"的另一半根因
                 setBackgroundColor("#121212".toColorInt())
@@ -239,11 +247,26 @@ private fun CloudflareGateWebView(url: String) {
                         request: WebResourceRequest?
                     ): Boolean = false
 
+                    override fun onPageStarted(
+                        view: WebView?,
+                        startedUrl: String?,
+                        favicon: android.graphics.Bitmap?
+                    ) {
+                        super.onPageStarted(view, startedUrl, favicon)
+                        if (passed.get() || view == null) return
+                        // 必须在页面脚本执行前钩住 attachShadow：Turnstile 的 iframe 装在
+                        // closed shadow root 里，页面跑完再钩就拿不到这个 root 的引用了。
+                        runCatching { view.evaluateJavascript(CF_SHADOW_HOOK_JS, null) }
+                        runCatching { view.evaluateJavascript(CF_FINGERPRINT_JS, null) }
+                    }
+
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         super.onPageFinished(view, finishedUrl)
                         if (passed.get() || view == null) return
-                        // 导航/重载后文档重建：指纹重注 + OK 计数清零；通过判据由
-                        // 求解器的 tick 循环负责，这里只做状态复位
+                        // 导航/重载后文档重建：补一次钩子、指纹重注、控件登台与布局
+                        // 稳定状态清零；通过判据由求解器的 tick 循环负责
+                        runCatching { view.evaluateJavascript(CF_SHADOW_HOOK_JS, null) }
+                        runCatching { view.evaluateJavascript(CF_FINGERPRINT_JS, null) }
                         solverRef?.onPageLoaded()
                     }
                 }

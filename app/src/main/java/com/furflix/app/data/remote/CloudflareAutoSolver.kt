@@ -9,22 +9,38 @@ import com.furflix.app.data.log.AppLog
 /**
  * CF 挑战自动求解战役驱动器（Android WebView 侧接管）。
  *
- * 静默验证器与人工验证对话框**共用**这一份 tick 逻辑，保证两处过盾口径一致：
+ * 静默验证器与人工验证对话框**共用**这一份 tick 逻辑，保证两处过盾口径一致。
  *
- *  1. **指纹对齐**：首 tick 注入 [CF_FINGERPRINT_JS]（幂等），把
- *     `navigator.webdriver` / plugins / `window.chrome` / WebGL vendor /
- *     notifications 权限态补成真实移动 Chrome 形态；
- *  2. **通过判据**：每 tick 跑 [CF_PASS_CHECK_JS]，连续两次 OK（间隔
- *     ≥ [MIN_OK_GAP_MS]）才算过——躲开 challenge 骨架的 meta-refresh 最后一跳；
- *  3. **自动点击**：探测 [CF_PROBE_JS] → 按 [CloudflareChallengeSolver.actionForTick]
- *     的确定性梯度推进。页内复选框走 JS 合成事件；跨域 iframe 里的复选框走
- *     [ChallengeTouchInjector] 的原生触摸（唯一能触发 Turnstile 的路径）；
- *     全流程点击次数由 [CloudflareChallengeSolver.MAX_CLICK_ATTEMPTS] 硬封顶；
- *  4. **输入锁定期**：一旦 [onClearanceIssued] 被调用（`cf_clearance` 已落库），
- *     立刻停止一切点击与重载，只轮询通过判据——实测这是唯一不把会话打回
- *     挑战页的做法（2026-12 桌面 Edge 实测：签发后重载 100% 重新进挑战）；
- *  5. **中途 reload 一次**：仅在尚未拿到 clearance 时执行；
- *  6. **到期如实交回**：软截止不通过 → [onExhausted]，由调用方决定升级人工还是失败。
+ * ## 时序契约（2026-12 CDP 实测锁定，见 [CloudflareChallengeSolver] 文档）
+ *
+ * ```
+ * onPageStarted → 注入 CF_SHADOW_HOOK_JS + CF_FINGERPRINT_JS（必须在页面脚本前）
+ *         │
+ *   ┌─────▼──────────────────────────────────────────────────────┐
+ *   │ 阶段 A：等待控件登台（无点击）                             │
+ *   │   · 每 tick 探测，直到 widgetBox() != null                 │
+ *   │   · 记下首次可见时刻 tVisible                              │
+ *   └─────┬──────────────────────────────────────────────────────┘
+ *         │ 阶段 B：静置 + 布局稳定（无点击）
+ *   ┌─────▼──────────────────────────────────────────────────────┐
+ *   │   · now - tVisible >= MIN_SETTLE_MS (6s)                   │
+ *   │   · 连续两帧 widgetBox 偏差 <= LAYOUT_STABLE_EPSILON_PX    │
+ *   │   · clearance 未签发                                        │
+ *   └─────┬──────────────────────────────────────────────────────┘
+ *         │ 阶段 C：点击 → 纯观察
+ *   ┌─────▼──────────────────────────────────────────────────────┐
+ *   │   · 点 label 带中心（第 N 次叠加带内抖动）                 │
+ *   │   · 此后 CLICK_OBSERVE_MS (8s) 内**零输入**，只判通过      │
+ *   │   · 未过 → 回到阶段 B 再点，最多 MAX_CLICK_ATTEMPTS (4) 次 │
+ *   └─────┬──────────────────────────────────────────────────────┘
+ *         │ 阶段 D：clearance 已签发 → 输入锁定期
+ *   ┌─────▼──────────────────────────────────────────────────────┐
+ *   │   · 停止一切点击与重载，只轮询通过判据                     │
+ *   └────────────────────────────────────────────────────────────┘
+ * ```
+ *
+ * 这四段是从实测反推的：只改"控件出现后等多久"就能把结果从 FAIL 翻成 PASS，
+ * 说明 Turnstile 的矩形先于内部事件绑定出现，早点必被吞。
  *
  * 线程纪律：所有 tick 在 WebView 所属主线程的 Handler 上串行执行；[stop] 可从
  * 任意线程调用且幂等（销毁 WebView 前必须先 stop，避免向已 destroy 的 view 派发）。
@@ -36,7 +52,6 @@ class CloudflareAutoSolver(
     private val onExhausted: (reason: String) -> Unit,
     private val beforePassCheck: () -> Unit = {}
 ) {
-
     private val handler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -49,17 +64,55 @@ class CloudflareAutoSolver(
     private var okCount = 0
     private var lastOkAtMs = 0L
     private var reloaded = false
-    private var fingerprintInjected = false
     private var startedAtMs = 0L
-    private var lastProbe: ChallengeProbe = ChallengeProbe.NONE
+
+    /** 当前探测结果（诊断/日志用，也在点击时提供 visualViewport 参数）。 */
+    var lastProbe: ChallengeProbe = ChallengeProbe.NONE
+        private set
+
+    /** 首次探到可用控件的时刻（`null` = 尚未登台）。 */
+    private var widgetSeenAtMs: Long? = null
+
+    /** 上一帧控件外框，用于布局稳定性判定。 */
+    private var lastWidgetBox: WidgetBox? = null
+
+    /** 已确认布局稳定的时刻（`null` = 尚未稳定）。 */
+    private var layoutSettledAtMs: Long? = null
+
+    /** 点击后纯观察的截止时刻（0 = 不在观察期）。 */
+    private var observeUntilMs = 0L
+
     private var touchTaps = 0
     private var jsClicks = 0
-
-    /** 已发出的点击动作计数（JS 合成 + 原生触摸合计），用于封顶。 */
     private var clickAttempts = 0
-
     /** clearance 首次被观测到的时刻（`null` = 尚未签发）。 */
     private var clearanceSeenAtMs: Long? = null
+
+    /**
+     * clearance 签发后主动换取内容的次数。
+     *
+     * 实测（2026-12 真机 / 模拟器）：`cf_clearance` 会在**零点击**时由页面自身的
+     * 上次挑战流程签发（`cf_clearance observed at tick=0 … taps=0, jsClicks=0, clicks=0`），
+     * 而文档仍停在 "Just a moment..."。此时 `CF_PASS_CHECK_JS` 永远返回 `CHALLENGE`
+     * （`_cf_chl_opt` / `cf-challenge-running` 还在），旧逻辑只轮询不动作，直到软截止
+     * 判 FAILED 并升级人工。必须在 clearance 落地后主动 `reload()` 一次，让浏览器
+     * 带着 cf_clearance 重新请求站点内容。
+     *
+     * 2026-12 实测补充：clearance 后 600ms reload 会在第一次 reload 尚未完成
+     * （onPageLoaded 约 1.8s 后才回调）时触发第二次 reload，日志表现为
+     * `reloading (1)` → `reloading (2)`。延迟已抬到 900ms、预算降为 1 次，
+     * 只换取一次内容即可。
+     */
+    private var clearanceReloads = 0
+
+    /** 阶段标签，仅日志用。 */
+    private fun phase(): String = when {
+        clearanceSeenAtMs != null && clearanceReloads > 0 && reloaded -> "LOCKDOWN_RELOADED"
+        clearanceSeenAtMs != null -> "LOCKDOWN"
+        observeUntilMs > SystemClock.uptimeMillis() -> "OBSERVE"
+        layoutSettledAtMs == null -> "SETTLE"
+        else -> "CLICK_READY"
+    }
 
     fun start() {
         if (running || stopped) return
@@ -75,27 +128,49 @@ class CloudflareAutoSolver(
     }
 
     /**
-     * 页面导航完成（含 reload / meta-refresh）：文档重建后指纹标记与 OK 计数都失效，
-     * 需重新注入与重新计数；tick 计数保留以延续动作梯度（避免重复打到同一动作）。
+     * 页面导航完成（含 reload / meta-refresh）：文档重建后指纹标记、控件登台时刻、
+     * 布局稳定性、OK 计数全部失效，必须重来。
+     *
+     * 刻意保留：`clearanceSeenAtMs`（凭证按站点域签发，重载不撤销）、
+     * `clickAttempts`（防止 reload 循环无限点击）、`reloaded`。
      */
     fun onPageLoaded() {
         if (stopped) return
-        fingerprintInjected = false
+        widgetSeenAtMs = null
+        lastWidgetBox = null
+        layoutSettledAtMs = null
+        observeUntilMs = 0L
         okCount = 0
         lastOkAtMs = 0L
-        // 页面重建后 Turnstile 会重新注入，坐标抖动阶梯从 0 重来。
-        // clearanceSeenAtMs 刻意保留：凭证是站点域的，重载不清除它。
     }
 
-    /** 最近一次探测结果（诊断/日志用） */
+    /** 最近一次探测结果（诊断用）。 */
     fun probe(): ChallengeProbe = lastProbe
 
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (stopped || !running) return
-            if (SystemClock.uptimeMillis() - startedAtMs >= softDeadlineMs) {
+            val now = SystemClock.uptimeMillis()
+            // 硬上限：控件始终不登台（页面挂死 / 非挑战页）时的绝对兑底。
+            // 真机日志：模拟器冷启动时控件在 start() 后 42s 才注入，所以硬上限
+            // 必须留到 softDeadline 的两倍（默认 72s），又不至于挂几分钟。
+            val hardDeadlineMs = softDeadlineMs * 2
+            if (now - startedAtMs >= hardDeadlineMs) {
                 finishExhausted(
-                    "soft deadline ${softDeadlineMs}ms reached (tick=$tick, taps=$touchTaps, jsClicks=$jsClicks)"
+                    "hard deadline ${hardDeadlineMs}ms reached (tick=$tick, phase=${phase()}, " +
+                        "taps=$touchTaps, jsClicks=$jsClicks, clicks=$clickAttempts)"
+                )
+                return
+            }
+            // 软截止从**控件登台**起算：真机日志显示挑战控件会在 solver.start() 后
+            // 42s 才注入（模拟器冷启动 + 慢网），若从 start() 计时会在控件刚出现时
+            // 就已经超预算，导致只点一次就收手。控件未登台则不计软截止。
+            val anchor = widgetSeenAtMs ?: startedAtMs
+            if (now - anchor >= softDeadlineMs) {
+                finishExhausted(
+                    "soft deadline ${softDeadlineMs}ms reached after widget seen " +
+                        "(tick=$tick, phase=${phase()}, taps=$touchTaps, jsClicks=$jsClicks, " +
+                        "clicks=$clickAttempts)"
                 )
                 return
             }
@@ -109,50 +184,120 @@ class CloudflareAutoSolver(
     }
 
     private fun step() {
-        if (!fingerprintInjected) {
-            fingerprintInjected = true
-            runCatching { webView.evaluateJavascript(CF_FINGERPRINT_JS, null) }
-        }
         runCatching { beforePassCheck() }
+        tick++
 
-        // 锁定期：clearance 已签发，Turnstile 正在等服务端回执。
-        // 实测此时任何输入（点击/重载）都会把刚通过的会话打回挑战页，只能纯等。
-        if (clearanceSeenAtMs != null) {
+        // 输入锁定期：clearance 已签发，Turnstile 正在等服务端回执。
+        // 2026-12 实测修正：旧注释说"此时任何输入（点击/重载）都会把刚通过的会话
+        // 打回挑战页"——但实测日志显示，clearance 会在**零点击**时由页面自身签发，
+        // 文档却仍停在 "Just a moment..."（`_cf_chl_opt` 还在，CF_PASS_CHECK_JS
+        // 恒返回 CHALLENGE）。若只轮询，软截止到点会被判 FAILED 并升级人工。
+        // 所以 clearance 落地后要主动 reload 一次（带 cf_clearance 换内容），
+        // 重载后 `onPageLoaded` 重置探测状态，由 PROBE 判据接住通过。
+        val clearanceAt = clearanceSeenAtMs
+        if (clearanceAt != null) {
+            val now = SystemClock.uptimeMillis()
+            val elapsed = now - clearanceAt
+            if (CloudflareChallengeSolver.shouldReloadAfterClearance(elapsed, clearanceReloads)) {
+                clearanceReloads++
+                AppLog.info(
+                    "CFSolve",
+                    "clearance is set but page still on challenge; reloading " +
+                        "($clearanceReloads) to exchange clearance for content"
+                )
+                runCatching { webView.reload() }
+                scheduleNext()
+                return
+            }
             checkCleared()
             return
         }
 
-        val action = CloudflareChallengeSolver.actionForTick(tick)
-        // 先判通过：挑战一旦离开，立即收口，不再多打一次点击
-        runCatching {
-            webView.evaluateJavascript(CF_PASS_CHECK_JS) { result ->
-                if (stopped || !running) return@evaluateJavascript
-                val r = result?.removeSurrounding("\"")?.trim() ?: ""
-                if (r == "OK") {
-                    val now = SystemClock.uptimeMillis()
-                    if (okCount == 0) {
-                        okCount = 1
-                        lastOkAtMs = now
-                    } else if (now - lastOkAtMs >= MIN_OK_GAP_MS) {
-                        finishPassed()
-                        return@evaluateJavascript
+        probeThen { proceedAfterProbe() }
+    }
+
+    /** 拿到最新探测结果后的状态机推进。 */
+    private fun proceedAfterProbe() {
+        val now = SystemClock.uptimeMillis()
+
+        // ① 先判通过：挑战一旦离开立即收口，不再多打一次点击
+        checkPassThen {
+            if (stopped || !running) return@checkPassThen
+
+            val box = lastProbe.widgetBox()
+            if (box != null) {
+                if (widgetSeenAtMs == null) {
+                    widgetSeenAtMs = now
+                    AppLog.info(
+                        "CFSolve",
+                        "widget detected: box=(${box.left.toInt()},${box.top.toInt()}," +
+                            "${box.width.toInt()}x${box.height.toInt()}) " +
+                            "targets=${lastProbe.targets.size} cType=${lastProbe.cType.ifEmpty { "n/a" }}"
+                    )
+                }
+                if (CloudflareChallengeSolver.isLayoutStable(lastWidgetBox, box)) {
+                    if (layoutSettledAtMs == null) {
+                        layoutSettledAtMs = now
+                        AppLog.info(
+                            "CFSolve",
+                            "layout stable after ${now - (widgetSeenAtMs ?: now)}ms " +
+                                "(box=(${box.left.toInt()},${box.top.toInt()}))"
+                        )
                     }
                 } else {
-                    okCount = 0
+                    // 布局还在动：撤销稳定标记，重新等待
+                    layoutSettledAtMs = null
                 }
-                if (stopped || !running) return@evaluateJavascript
-                executeAction(action)
+                lastWidgetBox = box
+            } else if (lastWidgetBox != null) {
+                // 控件消失：回到阶段 A（可能是 Turnstile 重绘）
+                lastWidgetBox = null
+                layoutSettledAtMs = null
             }
-        }.onFailure { executeAction(action) }
+
+            // ② 观察期内零输入
+            if (now < observeUntilMs) {
+                scheduleNext()
+                return@checkPassThen
+            }
+
+            // ③ 判据未满足才评估动作
+            val action = decideAction(now, box)
+            executeAction(action)
+        }
     }
 
     /**
-     * 锁定期专用轮询：只判通过，不发任何输入。
+     * 决定本轮动作。
      *
-     * 实测 clearance 签发后的 4~16 s 里，CF 的 challenge-platform 正在等自家
-     * 服务端的放行回执；额外输入会被当成「人类又点了一下」而从头验证。
+     * 与旧的 `actionForTick` 表驱动不同：这里是**状态驱动**——只有"控件已登台、
+     * 静置够久、布局稳定、不在观察期、点击未超预算"五个条件同时成立才会点击。
+     * [CloudflareChallengeSolver.actionForTick] 仍保留作为确定性参考实现（单测锁定
+     * 梯度形状与预算），运行时不直接照表执行。
      */
+    private fun decideAction(now: Long, box: WidgetBox?): ChallengeAction {
+        val seenAt = widgetSeenAtMs ?: return ChallengeAction.SCAN
+        if (now - seenAt < CloudflareChallengeSolver.MIN_SETTLE_MS) return ChallengeAction.SCAN
+        if (layoutSettledAtMs == null) return ChallengeAction.SCAN
+        if (box == null) return ChallengeAction.SCAN
+
+        if (clickAttempts >= CloudflareChallengeSolver.MAX_CLICK_ATTEMPTS) {
+            return if (!reloaded) ChallengeAction.RELOAD else ChallengeAction.SCAN
+        }
+
+        // 每两次触摸插一次 JS 兜底（同源布局才有意义，成本极低）
+        if (clickAttempts in 1..2 && clickAttempts % 2 == 0) {
+            return ChallengeAction.JS_CLICK_CHECKBOX
+        }
+        return ChallengeAction.TOUCH_LABEL
+    }
+
+    /** 锁定期专用轮询：只判通过，不发任何输入。 */
     private fun checkCleared() {
+        checkPassThen { scheduleNext() }
+    }
+
+    private inline fun checkPassThen(crossinline cont: () -> Unit) {
         runCatching {
             webView.evaluateJavascript(CF_PASS_CHECK_JS) { result ->
                 if (stopped || !running) return@evaluateJavascript
@@ -169,9 +314,10 @@ class CloudflareAutoSolver(
                 } else {
                     okCount = 0
                 }
-                scheduleNext()
+                if (stopped || !running) return@evaluateJavascript
+                cont()
             }
-        }.onFailure { scheduleNext() }
+        }.onFailure { cont() }
     }
 
     /**
@@ -189,74 +335,73 @@ class CloudflareAutoSolver(
     }
 
     private fun executeAction(action: ChallengeAction) {
-        tick++
-        // 点击封顶：实测过盾只需 1~3 次有效点击，超预算后只探测只等不点
-        val clickAllowed = clickAttempts < CloudflareChallengeSolver.MAX_CLICK_ATTEMPTS
         when (action) {
-            ChallengeAction.SCAN -> probeThen { scheduleNext() }
-            ChallengeAction.JS_CLICK_CHECKBOX -> if (!clickAllowed) {
-                AppLog.debug("CFSolve", "JS click budget exhausted ($clickAttempts); scan only")
-                probeThen { scheduleNext() }
-            } else {
-                probeThen {
-                    clickAttempts++
-                    jsClicks++
-                    runCatching {
-                        webView.evaluateJavascript(CF_JS_CLICK_JS) { r ->
-                            AppLog.debug("CFSolve", "JS checkbox click -> ${r?.trim()}")
-                        }
+            ChallengeAction.SCAN -> scheduleNext()
+
+            ChallengeAction.JS_CLICK_CHECKBOX -> {
+                clickAttempts++
+                jsClicks++
+                observeUntilMs = SystemClock.uptimeMillis() + CloudflareChallengeSolver.CLICK_OBSERVE_MS
+                runCatching {
+                    webView.evaluateJavascript(CF_JS_CLICK_JS) { r ->
+                        AppLog.debug("CFSolve", "JS checkbox click -> ${r?.trim()}")
                     }
-                    scheduleNext()
                 }
+                AppLog.info(
+                    "CFSolve",
+                    "JS click attempt=$clickAttempts; observing " +
+                        "${CloudflareChallengeSolver.CLICK_OBSERVE_MS}ms"
+                )
+                scheduleNext()
             }
-            ChallengeAction.TOUCH_CHECKBOX, ChallengeAction.TOUCH_IFRAME_CENTER -> if (!clickAllowed) {
-                AppLog.debug("CFSolve", "touch budget exhausted ($clickAttempts); scan only")
-                probeThen { scheduleNext() }
-            } else {
-                probeThen {
-                    val point = CloudflareChallengeSolver.tapPoint(lastProbe, action, clickAttempts)
-                    if (point != null) {
-                        clickAttempts++
-                        val dispatched = ChallengeTouchInjector.tapCss(
-                            webView,
-                            point.first,
-                            point.second,
-                            cssViewportWidth = lastProbe.viewportWidth
-                        )
-                        if (dispatched) touchTaps++
-                        AppLog.info(
-                            "CFSolve",
-                            "touch action=$action stage=${lastProbe.cType} " +
-                                "targets=${lastProbe.targets.size} " +
-                                "point=(${point.first.toInt()},${point.second.toInt()})css " +
-                                "dispatched=$dispatched attempt=$clickAttempts"
-                        )
-                    } else {
-                        AppLog.debug(
-                            "CFSolve",
-                            "touch action=$action skipped: no plausible target (cType=${lastProbe.cType})"
-                        )
-                    }
+
+            ChallengeAction.TOUCH_LABEL -> {
+                val point = CloudflareChallengeSolver.tapPoint(
+                    lastProbe,
+                    ChallengeAction.TOUCH_LABEL,
+                    clickAttempts
+                )
+                if (point == null) {
+                    // 靶点消失（Turnstile 重绘）：不消耗预算，回到 SETTLE
+                    AppLog.debug("CFSolve", "touch skipped: no widget box in probe")
+                    layoutSettledAtMs = null
+                    lastWidgetBox = null
                     scheduleNext()
+                    return
                 }
+                clickAttempts++
+                observeUntilMs = SystemClock.uptimeMillis() + CloudflareChallengeSolver.CLICK_OBSERVE_MS
+                val dispatched = ChallengeTouchInjector.tapCss(
+                    webView,
+                    point.first,
+                    point.second,
+                    lastProbe
+                )
+                if (dispatched) touchTaps++
+                AppLog.info(
+                    "CFSolve",
+                    "touch attempt=$clickAttempts point=(${point.first.toInt()},${point.second.toInt()})css " +
+                        "dispatched=$dispatched observing ${CloudflareChallengeSolver.CLICK_OBSERVE_MS}ms " +
+                        "(widgets=${lastProbe.targets.size}, phase=${phase()})"
+                )
+                scheduleNext()
             }
+
             ChallengeAction.RELOAD -> {
-                // clearance 已签发时重载会把刚通过的会话打回挑战（实测），直接跳过
-                if (clearanceSeenAtMs != null) {
-                    AppLog.debug("CFSolve", "reload skipped: clearance already issued")
-                    probeThen { scheduleNext() }
-                } else if (reloaded) {
-                    AppLog.debug("CFSolve", "reload already performed; continuing touch gradient")
-                    probeThen { scheduleNext() }
+                if (clearanceSeenAtMs != null || reloaded) {
+                    AppLog.debug("CFSolve", "reload skipped (clearance=${clearanceSeenAtMs != null}, reloaded=$reloaded)")
+                    scheduleNext()
                 } else {
                     reloaded = true
                     okCount = 0
                     lastOkAtMs = 0L
-                    AppLog.info("CFSolve", "reloading challenge page once (no clearance yet)")
+                    observeUntilMs = 0L
+                    AppLog.info("CFSolve", "reloading challenge page once (clicks=$clickAttempts, no clearance yet)")
                     runCatching { webView.reload() }
                     scheduleNext()
                 }
             }
+
             ChallengeAction.GIVE_UP -> finishExhausted("solver gave up at tick=$tick")
         }
     }
@@ -266,14 +411,43 @@ class CloudflareAutoSolver(
         runCatching {
             webView.evaluateJavascript(CF_PROBE_JS) { raw ->
                 if (stopped || !running) return@evaluateJavascript
-                val decoded = raw?.removeSurrounding("\"")?.replace("\\\"", "\"") ?: ""
-                lastProbe = CloudflareChallengeSolver.parseProbe(decoded)
+                lastProbe = CloudflareChallengeSolver.parseProbe(decodeProbeResult(raw))
+                if (lastProbe === ChallengeProbe.NONE || lastProbe.targets.isEmpty()) {
+                    AppLog.debug("CFSolve", "probe empty/undecodable: ${raw?.take(80)}")
+                } else {
+                    // 诊断行：checkboxChecked 是判断"触摸是否真的落到 DOM"的唯一现场证据。
+                    // false + 无 clearance = 事件未到达 renderer；true + 无 clearance = 到了但不被信任。
+                    AppLog.debug(
+                        "CFSolve",
+                        "probe targets=${lastProbe.targets.size} checked=${lastProbe.checkboxChecked} " +
+                            "taps=pd${lastProbe.tapPointerDown}/ts${lastProbe.tapTouchStart}/cl${lastProbe.tapClick} " +
+                            "vp=${lastProbe.viewportWidth.toInt()}x${lastProbe.viewportHeight.toInt()} " +
+                            "vv=${lastProbe.visualViewportWidth.toInt()}x${lastProbe.visualViewportHeight.toInt()}"
+                    )
+                }
                 cont()
             }
         }.onFailure {
             lastProbe = ChallengeProbe.NONE
             cont()
         }
+    }
+
+    /**
+     * `evaluateJavascript` 会返回带外层引号、内部双引号转义的 JSON 字符串。
+     *
+     * 探测回包是纯 ASCII 加数字，未转义时长度可达数百字符；这里做两级解码：
+     * 先去外层引号，再把 `\"` 还原，最后兜掉 `\n` / `\\`。
+     */
+    private fun decodeProbeResult(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text == "null") return ""
+        return text
+            .removeSurrounding("\"")
+            .replace("\\\\", "\\")
+            .replace("\\\"", "\"")
+            .replace("\\n", "")
+            .replace("\\r", "")
     }
 
     private fun finishPassed() {

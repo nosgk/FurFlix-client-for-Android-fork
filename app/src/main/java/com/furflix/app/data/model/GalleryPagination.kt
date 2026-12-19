@@ -123,6 +123,24 @@ object GalleryPaginationLogic {
     }
 
     /**
+     * 页面抓取超时落在 CF 过盾期间时，是否续期等待（2026-12 模拟器端到端实测）。
+     *
+     * 实测：`Page fetch timed out page=1` 发生在 `CF verification passed`（clearance
+     * 签发）后 0.9s —— 外层 15s 的 withTimeout 把已经成功的过盾连结果一起判死。
+     * 把过盾等待从「页面抓取的 15s 预算」里剥离出来：过盾期间（飞行进行中，或本次
+     * 抓取期间刚签发 clearance）允许续期，直到总耗时达到 `pageTimeoutMs + overheadWindowMs`。
+     *
+     * @param cfInProgress 抓取超时时过盾是否仍在进行（飞行未结束 / 本次抓取期间刚签发 clearance）
+     * @param elapsedMs 本次抓取已耗时间（含被续期前的全部尝试）
+     */
+    fun shouldExtendFetchForCf(
+        cfInProgress: Boolean,
+        elapsedMs: Long,
+        pageTimeoutMs: Long,
+        overheadWindowMs: Long
+    ): Boolean = cfInProgress && elapsedMs < pageTimeoutMs + overheadWindowMs
+
+    /**
      * 将已缓存页码集合折叠为紧凑区间串（如 `[1, 2, 3, 4, 6]` → `"1–4, 6"`）。
      */
     fun formatCachedPageRanges(pages: Collection<Int>): String {

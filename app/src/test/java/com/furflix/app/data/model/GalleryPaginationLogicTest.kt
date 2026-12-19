@@ -1,6 +1,8 @@
 package com.furflix.app.data.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GalleryPaginationLogicTest {
@@ -49,5 +51,46 @@ class GalleryPaginationLogicTest {
         assertEquals("1", GalleryPaginationLogic.formatCachedPageRanges(listOf(1)))
         assertEquals("1–4", GalleryPaginationLogic.formatCachedPageRanges(listOf(4, 2, 1, 3, 2)))
         assertEquals("1–3, 5, 7–8", GalleryPaginationLogic.formatCachedPageRanges(listOf(1, 2, 3, 5, 7, 8)))
+    }
+
+    @Test
+    fun `page fetch is extended only while CF flight is still active`() {
+        val pageMs = 15_000L
+        val overhead = 75_000L
+        // 2026-12 模拟器实测：15s 超时时 CF 飞行仍在跑（过盾 16s）→ 必须续期
+        assertTrue(
+            GalleryPaginationLogic.shouldExtendFetchForCf(
+                cfInProgress = true,
+                elapsedMs = pageMs,
+                pageTimeoutMs = pageMs,
+                overheadWindowMs = overhead
+            )
+        )
+        // 过盾结束后超时：正常超时，不再续期（否则慢网络会无限挂起）
+        assertFalse(
+            GalleryPaginationLogic.shouldExtendFetchForCf(
+                cfInProgress = false,
+                elapsedMs = pageMs,
+                pageTimeoutMs = pageMs,
+                overheadWindowMs = overhead
+            )
+        )
+        // 超出总预算（15s + 75s = 90s）→ 不续期，让错误卡可达
+        assertFalse(
+            GalleryPaginationLogic.shouldExtendFetchForCf(
+                cfInProgress = true,
+                elapsedMs = pageMs + overhead,
+                pageTimeoutMs = pageMs,
+                overheadWindowMs = overhead
+            )
+        )
+        assertTrue(
+            GalleryPaginationLogic.shouldExtendFetchForCf(
+                cfInProgress = true,
+                elapsedMs = pageMs + overhead - 1,
+                pageTimeoutMs = pageMs,
+                overheadWindowMs = overhead
+            )
+        )
     }
 }

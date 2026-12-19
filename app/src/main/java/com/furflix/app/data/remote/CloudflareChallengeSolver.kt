@@ -6,133 +6,282 @@ package com.furflix.app.data.remote
  *
  * ## 为什么必须原生点击
  * Turnstile 的「我不是机器人」复选框落在 `challenges.cloudflare.com` 的**跨域 iframe**
- * 里：父文档 JS 拿不到它的 DOM（同源策略），`element.click()` 与 `dispatchEvent`
- * 全部无效。唯一可行路径是**用真实触摸事件打 WebView**——`MotionEvent`
- * ACTION_DOWN/ACTION_UP 由 WebView 的输入管线转成 iframe 内的点击，浏览器视角
- * 与用户手指完全一致（带 `pressure`/`size`/`source=TOUCHSCREEN`）。
+ * 里：父文档 JS 拿不到它的 DOM（同源策略），`element.click()` 与 `dispatchEvent` 全部无效。
+ * 唯一可行路径是**用真实触摸事件打 WebView**——`MotionEvent` ACTION_DOWN/UP 由 WebView
+ * 的输入管线转成 iframe 内的点击，浏览器视角与用户手指完全一致。
  *
- * 更进一步：该复选框在 Turnstile 帧的 **closed shadow root** 里，所以父文档
- * `querySelector('input[type=checkbox]')` 返回 0 并不代表没有复选框。"探不到靶点"
- * 时必须改走 iframe 外框 + 内缩量的坐标推算，而不是放弃点击。
+ * ## 2026-12 CDP 实测推翻的两个旧假设
  *
- * ## 2026-12 桌面 Edge 实测得到的硬结论（已写进实现）
- *  - 托管挑战下 `cType=managed`，首屏只有 CSS 转圈，复选框迟到 0.5~2 s 才注入；
- *  - 300×65 控件里复选框中心 = `iframe.left + 24`、`iframe.top + 32`（曾按 1/6
- *    估成 +36，实测偏右 12px 打在文案区）；
- *  - 点 iframe 正中（150,32）**永远无效**；
- *  - 一旦 `cf_clearance` 签发，继续点击或重载会把会话打回挑战页，只能零输入纯等；
- *  - 有效点击 1~3 次即可，全流程 16~21 s 落地（记录：2 次点击 / 20.8 s / 224 个作品链接）。
+ * **假设一（错）：父文档 `querySelectorAll('iframe')` 能探到 Turnstile 控件。**
+ * 实测（Chrome 157 + 412×915 / 320×640 / 768×1024 / 1080×1920 四种视口）：
+ * 该控件挂在**闭合 shadow root**（`mode:'closed'`）里，light DOM 的 iframe 计数恒为 0。
+ * v1 探测脚本因此在真实页面上**永远返回空靶点**，`tapPoint()` 恒为 null，
+ * 结果是"一次都没点过"——这就是"点不了"的第一根因。
+ * 解法：注入期钩住 `Element.prototype.attachShadow` 留引用（[CF_SHADOW_HOOK_JS]），
+ * 同时保留不依赖 shadow 访问的 host 几何回退（[ChallengeClickTarget.Kind.HOST]）。
  *
- * 因此求解器分两条腿：
- *  - 页内 checkbox（非跨域，`#challenge-stage input[type=checkbox]`）→ JS 合成
- *    pointer/mouse 序列 + change 事件；
- *  - iframe 内的复选框 → 探测 iframe 外框 rect，按 Turnstile 实测内缩量
- *    （左 24 px、垂直居中）推算点击点，交给原生触摸注入。
- *
- * ## 探测协议（避免 JSON 转义地狱）
- * `CF_PROBE_JS` 返回分号分隔的纯文本：
+ * **假设二（错）：复选框中心 = `iframe.left + width*0.08`。**
+ * 实测 CDP `DOM.getBoxModel` 在 turnstile 帧内部读到的命中盒：
  * ```
- * v1;cType=interactive;vw=412;vh=915;t|iframe|10|380|300|65;t|checkbox|...
+ * label / input : [9, 20.5, 139, 20.5, 139, 44.5, 9, 44.5]   // 300×65 帧
+ * label / input : [9, 20.5, 139, 20.5, 139, 44.5, 9, 44.5]   // 288×65 帧（窄屏压缩）
  * ```
- * 字段：`t|kind|left|top|width|height`（CSS px，相对视口）。解析失败返回
- * [ChallengeProbe.NONE]，调用方按「没探到」处理而不是抛异常打断验证流程。
- */
-/**
- * Turnstile 复选框相对 iframe 左边框的实测内缩量：
+ * 即**可点击的 label 带是一个固定 130×24 px 的矩形**，左边距恒 9、垂直居中，
+ * 与帧宽无关（帧被压到 288 时内部布局不变）。0.08 比例在 300px 上算得 24，
+ * 落在带内纯属巧合；在窄帧上算得 23 也在带内，但一旦帧宽变化到 200 就偏出。
+ * 正确做法是**直接用带矩形**：[LABEL_BAND_LEFT_PX]..[LABEL_BAND_RIGHT_PX]，
+ * 取带中心（300px 帧上是 x=74），并让抖动阶梯始终留在带内。
  *
- * - 桌面 1366×900 视口下托管挑战的控件是 300×65，复选框中心实测落在
- *   `left+24`（相对 iframe 外框 `(235,280)` → 绝对 `(259,312)`）；
- * - 比例 0.08 在 300px 时正好 24，窄控件按 14..30 夹取，避免压到
- *   「隐私 · 帮助」链接与 CLOUDFLARE 徽标。
+ * ## 2026-12 点击时序实测（决定梯度形状）
+ * 同一坐标 (74, 32.5)、同一 412×915 视口，只改"控件出现后等多久再点"：
+ * ```
+ * settle   0ms -> FAIL     控件矩形已存在，但 Turnstile 内部尚未绑定事件
+ * settle1500ms -> FAIL     同上（仍在握手期）
+ * settle3000ms -> FAIL     同上
+ * settle5000ms -> PASS     签发 cf_clearance 耗时 2.0s
+ * ```
+ * 且"点一次 → 等 8s 以上 → 再点一次"的两轮重试在 412/320/768 三种视口下
+ * 全部 PASS（tap@7.1s、tap@16.8s、clear@18.8s）。所以梯度必须：
+ * **先等稳（≥6s）→ 点 → 至少观察 8s 才能再点**，绝不能 1.2s 一个 tick 连点。
  *
- * 曾经用 1/6（50 → 夹到 36）估算，真机与浏览器实测均证明偏右 12px，
- * 点击落在文案区而非复选框。
+ * ## 探测协议（v3，分号分隔纯文本，避免 JSON 转义地狱）
+ * ```
+ * v3;iw=412;ih=915;dpr=2.625;vw=412.00;vh=915.00;vs=1.0000;vol=0.00;vot=0.00;
+ * t|siframe|16.00|354.00|300.00|65.00;t|host|16.00|354.00|380.00|68.39
+ * ```
+ * - `iw/ih`：layout viewport（`innerWidth/innerHeight`，CSS px）
+ * - `vw/vh/vs/vol/vot`：`visualViewport` 宽高、缩放、偏移——**坐标换算的唯一依据**
+ * - `t|kind|left|top|width|height`：CSS px 矩形，相对 layout viewport
+ * - `kind`：`siframe`（影子根内 CF 帧）/ `iframe`（light DOM CF 帧）/
+ *   `scb`（影子根内复选框）/ `cb`（light DOM 复选框）/ `host`（几何回退宿主）
+ *
+ * 解析失败返回 [ChallengeProbe.NONE]，调用方按「没探到」处理而不是抛异常。
  */
-private const val TURNSTILE_CHECKBOX_INSET_RATIO = 0.08f
 
 /**
- * 一次点击尝试的坐标抖动阶梯（CSS px，相对复选框估算中心）。
+ * Turnstile 控件内部可点击 label 带的左边界（相对 iframe 左边框，CSS px）。
  *
- * 实测 checkbox 由 Turnstile 迟到注入（本次 0~2 s），注入首帧的布局尚未稳定，
- * 同一坐标连打会重复打在旧位置上。阶梯按「中心 → 右上 1px → 左下 2px」递进，
- * 覆盖 ±2px 的渲染抖动，同时保持每次点击都是**确定性**的，便于单测锁定。
+ * 实测值 9（`DOM.getBoxModel` 在 300×65 与 288×65 两种帧上一致）。
  */
-private val TURNSTILE_JITTER: List<Pair<Int, Int>> = listOf(0 to 0, 1 to -1, -2 to 2)
+private const val LABEL_BAND_LEFT_PX = 9f
 
-data class ChallengeClickTarget(
-    val kind: String,
-    val left: Int,
-    val top: Int,
-    val width: Int,
-    val height: Int
-) {
-    val centerX: Int get() = left + width / 2
-    val centerY: Int get() = top + height / 2
+/**
+ * Turnstile 控件内部可点击 label 带的右边界（相对 iframe 左边框，CSS px）。
+ *
+ * 实测值 139：带总宽 130px，覆盖复选框方框 + 「Verify you are human」文案。
+ * 点这个区间内任意位置都能拿到 clearance（CDP 实测 x=24..150 全 PASS）。
+ */
+private const val LABEL_BAND_RIGHT_PX = 139f
 
-    /**
-     * 该靶点上「我不是机器人」复选框的估计点。
-     *
-     * - 靶点本身就是复选框（同源 DOM 探到的 `input[type=checkbox]`）→ 取矩形正中；
-     * - 靶点是 Turnstile iframe → 按实测内缩量 [TURNSTILE_CHECKBOX_INSET_RATIO]
-     *   推左侧内边距，垂直居中（实测 65px 高时 `top+32` 正好命中框心）。
-     */
-    val checkboxX: Int
-        get() = when {
-            kind == "checkbox" -> centerX
-            else -> left + (width * TURNSTILE_CHECKBOX_INSET_RATIO).toInt().coerceIn(14, 30)
+/** label 带的垂直高度（CSS px）。实测 20.5..44.5，即 24px 高、垂直居中。 */
+private const val LABEL_BAND_HEIGHT_PX = 24f
+
+/** Turnstile 控件标准高度；host 回退推导与窄帧夹取都用它。 */
+private const val WIDGET_STANDARD_HEIGHT_PX = 65f
+
+/** Turnstile 控件标准宽度；host 回退时上限。 */
+private const val WIDGET_STANDARD_WIDTH_PX = 300f
+
+/**
+ * 一次点击尝试的坐标抖动阶梯（CSS px，相对 label 带中心）。
+ *
+ * 与旧版不同：**所有落点都必须留在 label 带内**（带半宽 65、半高 12），
+ * 所以水平抖动限制在 ±30、垂直限制在 ±6。实测这些偏移全部能签发 clearance；
+ * 旧版 ±1..2px 的微抖在"布局刚稳定"的场景里会连续打在同一个旧像素上。
+ */
+private val LABEL_JITTER: List<Pair<Float, Float>> = listOf(
+    0f to 0f,
+    -18f to -6f,
+    18f to 6f,
+    -30f to 0f
+)
+
+/** 靶点种类（决定命中点怎么算）。 */
+enum class TargetKind {
+    /** 影子根里探到的 CF iframe（首选，几何最准） */
+    SHADOW_IFRAME,
+
+    /** light DOM 里探到的 CF iframe（旧布局兜底） */
+    LIGHT_IFRAME,
+
+    /** 影子根里探到的复选框本体 */
+    SHADOW_CHECKBOX,
+
+    /** light DOM 里探到的复选框本体 */
+    LIGHT_CHECKBOX,
+
+    /** 无可访问 shadow 时，按"空壳宿主"推出来的控件外框 */
+    HOST,
+
+    /** 无法识别 */
+    UNKNOWN;
+
+    companion object {
+        fun fromWire(raw: String): TargetKind = when (raw.trim().lowercase()) {
+            "siframe" -> SHADOW_IFRAME
+            "iframe" -> LIGHT_IFRAME
+            "scb" -> SHADOW_CHECKBOX
+            "cb" -> LIGHT_CHECKBOX
+            "host" -> HOST
+            else -> UNKNOWN
         }
-    val checkboxY: Int get() = when {
-        kind == "checkbox" -> centerY
-        else -> top + height / 2
     }
+}
+
+/** 一个探测到的靶点矩形（CSS px，相对 layout viewport）。 */
+data class ChallengeClickTarget(
+    val kind: TargetKind,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+) {
+    val centerX: Float get() = left + width / 2f
+    val centerY: Float get() = top + height / 2f
 
     /**
-     * 第 [step] 次点击应为的坐标：在 [checkboxX] / [checkboxY] 上叠加
-     * [TURNSTILE_JITTER] 阶梯，超出视口时回落到未抖动坐标（由调用方裁剪）。
+     * 该靶点上 Turnstile 控件外框的矩形。
+     *
+     * - iframe 类靶点：自身就是控件外框；
+     * - 复选框类靶点：复选框只有 24px，向外扩成标准控件外框才能复用同一套 label 几何；
+     * - host 靶点：宿主高度略大于控件（实测 68.39 vs 65），控件垂直居中、左对齐、宽度取小的那个。
      */
-    fun checkboxPoint(step: Int): Pair<Float, Float> {
-        val (dx, dy) = TURNSTILE_JITTER[step.mod(TURNSTILE_JITTER.size)]
-        return (checkboxX + dx).toFloat() to (checkboxY + dy).toFloat()
+    fun widgetBox(): WidgetBox = when (kind) {
+        TargetKind.SHADOW_IFRAME, TargetKind.LIGHT_IFRAME ->
+            WidgetBox(left, top, width, height)
+
+        TargetKind.SHADOW_CHECKBOX, TargetKind.LIGHT_CHECKBOX ->
+            WidgetBox(
+                left = left - LABEL_BAND_LEFT_PX,
+                top = centerY - WIDGET_STANDARD_HEIGHT_PX / 2f,
+                width = WIDGET_STANDARD_WIDTH_PX,
+                height = WIDGET_STANDARD_HEIGHT_PX
+            )
+
+        TargetKind.HOST, TargetKind.UNKNOWN ->
+            WidgetBox(
+                left = left,
+                top = top + (height - WIDGET_STANDARD_HEIGHT_PX) / 2f,
+                width = minOf(width, WIDGET_STANDARD_WIDTH_PX),
+                height = WIDGET_STANDARD_HEIGHT_PX
+            )
     }
 
-    val isPlausible: Boolean get() = width >= 12 && height >= 12
+    val isPlausible: Boolean
+        get() = when (kind) {
+            TargetKind.SHADOW_CHECKBOX, TargetKind.LIGHT_CHECKBOX -> width >= 12f && height >= 12f
+            else -> width >= 60f && height >= 32f && width / height >= 1.2f
+        }
+}
+
+/** Turnstile 控件外框（CSS px）。 */
+data class WidgetBox(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+) {
+    /**
+     * 可点击 label 带在 layout viewport 中的横坐标区间。
+     *
+     * 左边界固定 `left+9`；右边界取 `left+139`，但窄于 145px 的控件会被夹到
+     * `left+width-8`，避免落在帧外。
+     */
+    val labelLeft: Float get() = left + LABEL_BAND_LEFT_PX
+    val labelRight: Float get() = left + minOf(LABEL_BAND_RIGHT_PX, width - 8f)
+
+    /** label 带垂直中心 = 控件垂直中心（实测 32.5 / 65）。 */
+    val labelCenterY: Float get() = top + height / 2f
+
+    val labelTop: Float get() = labelCenterY - LABEL_BAND_HEIGHT_PX / 2f
+    val labelBottom: Float get() = labelCenterY + LABEL_BAND_HEIGHT_PX / 2f
+
+    /** label 带横向中心：300px 帧上 = left+74。 */
+    val labelCenterX: Float get() = (labelLeft + labelRight) / 2f
+
+    /**
+     * 第 [step] 次点击的落点（CSS px，layout viewport）。
+     *
+     * 抖动后仍在 label 带内夹取，保证不会漂到「隐私 · 帮助」链接或 CLOUDFLARE 徽标上。
+     */
+    fun labelPoint(step: Int): Pair<Float, Float> {
+        val (dx, dy) = LABEL_JITTER[step.mod(LABEL_JITTER.size)]
+        val x = (labelCenterX + dx).coerceIn(labelLeft + 2f, labelRight - 2f)
+        val y = (labelCenterY + dy).coerceIn(labelTop + 2f, labelBottom - 2f)
+        return x to y
+    }
 }
 
 /** 一次挑战页探测结果。 */
 data class ChallengeProbe(
     val cType: String,
-    val viewportWidth: Int,
-    val viewportHeight: Int,
-    val targets: List<ChallengeClickTarget>
+    val viewportWidth: Float,
+    val viewportHeight: Float,
+    val targets: List<ChallengeClickTarget>,
+    val visualViewportWidth: Float = viewportWidth,
+    val visualViewportHeight: Float = viewportHeight,
+    val visualViewportScale: Float = 1f,
+    val visualViewportOffsetLeft: Float = 0f,
+    val visualViewportOffsetTop: Float = 0f,
+    /** 影子根复选框的 `checked` 状态（`null` = 未探到）。仅用于诊断点击是否落到 DOM。 */
+    val checkboxChecked: Boolean? = null,
+    /** 诊断：页面捕获到的 pointerdown 次数（=0 说明 MotionEvent 没进 renderer）。 */
+    val tapPointerDown: Int = 0,
+    /** 诊断：页面捕获到的 touchstart 次数。 */
+    val tapTouchStart: Int = 0,
+    /** 诊断：页面捕获到的 click 次数。 */
+    val tapClick: Int = 0
 ) {
     val isInteractive: Boolean
-        get() = cType == "interactive" || targets.any { it.kind == "iframe" || it.kind == "checkbox" }
+        get() = cType == "interactive" || targets.any {
+            it.kind == TargetKind.SHADOW_IFRAME || it.kind == TargetKind.LIGHT_IFRAME ||
+                it.kind == TargetKind.SHADOW_CHECKBOX || it.kind == TargetKind.LIGHT_CHECKBOX
+        }
 
     val hasTargets: Boolean get() = targets.any { it.isPlausible }
 
-    fun firstOfKind(vararg kinds: String): ChallengeClickTarget? =
+    /**
+     * 取最优靶点：影子根 iframe > light iframe > 影子根复选框 > light 复选框 > host。
+     *
+     * 优先级按几何精度排：iframe 矩形是控件外框本体，host 只是空壳推断。
+     */
+    fun bestTarget(): ChallengeClickTarget? {
+        val order = listOf(
+            TargetKind.SHADOW_IFRAME,
+            TargetKind.LIGHT_IFRAME,
+            TargetKind.SHADOW_CHECKBOX,
+            TargetKind.LIGHT_CHECKBOX,
+            TargetKind.HOST
+        )
+        for (k in order) {
+            targets.firstOrNull { it.kind == k && it.isPlausible }?.let { return it }
+        }
+        return null
+    }
+
+    fun firstOfKind(vararg kinds: TargetKind): ChallengeClickTarget? =
         targets.firstOrNull { it.kind in kinds && it.isPlausible }
 
+    /** 控件外框；无可用靶点时 null。 */
+    fun widgetBox(): WidgetBox? = bestTarget()?.widgetBox()
+
     companion object {
-        val NONE = ChallengeProbe("", 0, 0, emptyList())
+        val NONE = ChallengeProbe("", 0f, 0f, emptyList())
     }
 }
 
 /** 单轮求解动作（按 tick 递进，确定性可测）。 */
 enum class ChallengeAction {
-    /** 只探测：采样挑战结构、确认是否已有可点靶点 */
+    /** 只探测：采样挑战结构、确认是否已有可点靶点、判断布局是否稳定 */
     SCAN,
 
-    /** 页内复选框：JS 合成 pointer/mouse/click + change */
+    /** 原生触摸落在 label 带中心（唯一能触发 Turnstile 的路径） */
+    TOUCH_LABEL,
+
+    /** 页内复选框：JS 合成 pointer/mouse/click + change（跨域帧无效，仅同源兜底） */
     JS_CLICK_CHECKBOX,
 
-    /** iframe 复选框：原生触摸落在估算的复选框点位 */
-    TOUCH_CHECKBOX,
-
-    /** 兜底：原生触摸落在 iframe 正中（某些布局复选框居中） */
-    TOUCH_IFRAME_CENTER,
-
-    /** 刷新一次：managed challenge 常已在后台签发 clearance，重载即接住 */
+    /** 刷新一次：managed challenge 常已在后台签发 clearance */
     RELOAD,
 
     /** 本轮放弃，交回上层（静默升级人工 / 失败） */
@@ -141,82 +290,128 @@ enum class ChallengeAction {
 
 object CloudflareChallengeSolver {
 
-    /** 硬封顶：实测过盾只需 1~3 次有效点击，超过这个数就是坐标没打中。 */
-    const val MAX_CLICK_ATTEMPTS = 6
-
-    /** 求解 tick 间隔：Turnstile 首次渲染通常 1..3 s 内完成，1.2 s 采样足够密而不刷屏。 */
-    const val TICK_MS = 1_200L
+    /**
+     * 硬封顶：实测两轮点击即可过盾（tap@7.1s → tap@16.8s → clear@18.8s）。
+     * 超过 4 次还没过，说明坐标或时序出了问题，继续点只会打断握手。
+     */
+    const val MAX_CLICK_ATTEMPTS = 4
 
     /**
-     * 动作梯度（确定性，供单测锁定）。
+     * 求解 tick 间隔。
      *
-     * 2026-12 真机与桌面 Edge 实测重写（旧梯度基于错误假设）：
-     *  - **首两轮必须纯等待**：托管挑战首屏只渲染 CSS 转圈，复选框是 Turnstile
-     *    过 0.5~2 s 才注入的；此时点击全打在空容器上，实测 v1 的 7 次点击全部无效；
-     *  - **只打复选框点，不打 iframe 正中**：300×65 控件正中是文案区，实测连点
-     *    不仅无效，还会打断 Turnstile 已经开始的握手；
-     *  - **JS_CLICK 只作为同源兜底**：跨域 iframe 里 JS 必然拿不到目标，成本低就隔
-     *    几个 tick 试一次；
-     *  - **RELOAD 一次，且仅在没拿到 clearance 时**（这一点由 [CloudflareAutoSolver]
-     *    在动作执行前把关）：真实浏览器实测中，clearance 签发后重载会重新叮嗑挑战；
-     *  - 之后在「点击 → 观察」之间交替，观察轮比点击轮多，给 CF 自己的服务端
-     *    校验留时间（实测从点击到放行约 4~16 s）。
+     * 不再用它做点击节律：点击节律由 [CLICK_OBSERVE_MS] 单独管，tick 只负责采样。
+     * 800ms 足够密地捕捉布局稳定，又不会刷屏。
      */
-    fun actionForTick(tick: Int): ChallengeAction = when {
-        tick < 0 -> ChallengeAction.SCAN
-        else -> when (tick) {
-            0, 1, 2 -> ChallengeAction.SCAN
-            3 -> ChallengeAction.TOUCH_CHECKBOX
-            4 -> ChallengeAction.SCAN
-            5 -> ChallengeAction.TOUCH_CHECKBOX
-            6 -> ChallengeAction.JS_CLICK_CHECKBOX
-            7 -> ChallengeAction.SCAN
-            8 -> ChallengeAction.TOUCH_CHECKBOX
-            9 -> ChallengeAction.RELOAD
-            10 -> ChallengeAction.SCAN
-            else -> when (tick % 5) {
-                0, 2, 4 -> ChallengeAction.SCAN
-                1 -> ChallengeAction.TOUCH_CHECKBOX
-                else -> ChallengeAction.JS_CLICK_CHECKBOX
-            }
-        }
+    const val TICK_MS = 800L
+
+    /**
+     * 控件出现后必须静置多久才允许第一次点击。
+     *
+     * 实测 0/1500/3000ms 全部 FAIL、5000ms PASS——控件矩形先于 Turnstile 内部事件绑定
+     * 出现，早点的点击被吞掉。取 6000ms 留一档余量。
+     */
+    const val MIN_SETTLE_MS = 6_000L
+
+    /**
+     * 一次点击后必须纯观察多久才能再点。
+     *
+     * 实测点击到签发 clearance 约 2s，但服务端放行链最长 8s；期间任何额外输入
+     * 都会把刚启动的握手打断。取 8s。
+     */
+    const val CLICK_OBSERVE_MS = 8_000L
+
+    /**
+     * 布局稳定判据：连续两次探测的控件矩形偏差上限（CSS px）。
+     *
+     * 窄屏压缩时帧宽会从 300 跳到 288，若不等稳定，点击会落在旧几何上。
+     */
+    const val LAYOUT_STABLE_EPSILON_PX = 1.5f
+
+    /**
+     * 动作梯度（确定性，供单测锁定形状与预算）。
+     *
+     * 形状由实测决定：
+     *  - tick 0..7（6.4s）：SCAN，纯等控件注入 + 布局稳定 + 握手就绪；
+     *  - tick 8：第一次 TOUCH_LABEL；
+     *  - 之后每 11 tick（8.8s）一次 TOUCH_LABEL，中间全是 SCAN；
+     *  - 过了点击预算即 GIVE_UP。
+     *
+     * 注：运行时由 [CloudflareAutoSolver] 做**状态驱动**决策（控件登台 / 静置 /
+     * 布局稳定 / 观察期 / 点击预算），本函数是确定性参考实现与单测锚点——两者
+     * 共享 [MIN_SETTLE_MS] / [CLICK_OBSERVE_MS] / [MAX_CLICK_ATTEMPTS]，口径一致。
+     */
+    fun actionForTick(tick: Int): ChallengeAction {
+        if (tick < 0) return ChallengeAction.SCAN
+        val firstClickTick = ticksFor(MIN_SETTLE_MS)          // 8
+        val clickGap = ticksFor(CLICK_OBSERVE_MS)             // 10
+        val period = clickGap + 1                             // 11
+        val giveUpTick = firstClickTick + period * MAX_CLICK_ATTEMPTS
+
+        if (tick >= giveUpTick) return ChallengeAction.GIVE_UP
+        if (tick < firstClickTick) return ChallengeAction.SCAN
+        val delta = tick - firstClickTick
+        return if (delta % period == 0) ChallengeAction.TOUCH_LABEL else ChallengeAction.SCAN
     }
 
-    /**
-     * 本动作是否真的打一次点击。
-     *
-     * 点击次数必须封顶：实测从点击到服务端放行需要 4~16 s，急着一秒一下只会把
-     * 刚启动的握手反复打断（v7 就是在 clearance 已签发后继续点，被打回了挑战页）。
-     */
+    /** 指定毫秒需要多少个 tick（向上取整）。 */
+    fun ticksFor(ms: Long): Int = ((ms + TICK_MS - 1) / TICK_MS).toInt()
+
+    /** 本动作是否真的打一次点击。 */
     fun isClickAction(action: ChallengeAction): Boolean = when (action) {
-        ChallengeAction.JS_CLICK_CHECKBOX,
-        ChallengeAction.TOUCH_CHECKBOX,
-        ChallengeAction.TOUCH_IFRAME_CENTER -> true
+        ChallengeAction.TOUCH_LABEL,
+        ChallengeAction.JS_CLICK_CHECKBOX -> true
         else -> false
     }
 
     /**
-     * 给定靶点与动作，算出应点击的 CSS 坐标；动作不产生点击时返回 null。
+     * clearance 已下发、文档仍停在挑战页时，这一 tick 是否应该 reload 换内容。
      *
-     * [step] 是第几次点击（用于坐标抖动阶梯），超出范围会自动取模。
+     * 2026-12 实测（模拟器 + 真机日志）：`cf_clearance` 由页面自身的挑战流程在
+     * **零点击**时签发（`cf_clearance observed at tick=0 … taps=0, jsClicks=0, clicks=0`），
+     * 但文档仍是 "Just a moment..."，`_cf_chl_opt` 与 `cf-challenge-running` 仍在，
+     * `CF_PASS_CHECK_JS` 恒返回 `CHALLENGE`。旧逻辑只在 LOCKDOWN 轮询，直到软截止
+     * 判 FAILED 并把用户推进人工对话框。必须在 clearance 落地后主动 reload 一次，
+     * 让浏览器带着 `cf_clearance` 重新请求站点内容。
+     *
+     * @param elapsedSinceClearanceMs 距 clearance 首次观测到的毫秒数；null = 尚未观测到
+     * @param reloads 已为 clearance 做过的 reload 次数
+     */
+    /**
+     * clearance 落地后到首次 reload 的等待（等 CookieManager 落盘）。
+     *
+     * 2026-12 端到端实测：clearance 后 600ms 内 reload 会在文档尚未完成首次加载时
+     * 触发第二次 reload（`onPageLoaded` 才 1.8s 后才回来）。因此等待改到 900ms，
+     * 并配合 [MAX_CLEARANCE_RELOADS] = 1 只 reload 一次——clearance 换内容只需要
+     * 一次重载，重载后 `onPageLoaded` 会重置求解器状态，由 PROBE 判据接住通过。
+     */
+    fun shouldReloadAfterClearance(
+        elapsedSinceClearanceMs: Long?,
+        reloads: Int
+    ): Boolean {
+        if (elapsedSinceClearanceMs == null) return false
+        if (reloads >= MAX_CLEARANCE_RELOADS) return false
+        return elapsedSinceClearanceMs >= CLEARANCE_RELOAD_DELAY_MS
+    }
+
+    /** clearance 落地后到首次 reload 的等待（等 CookieManager 落盘）。 */
+    const val CLEARANCE_RELOAD_DELAY_MS: Long = 900L
+
+    /** clearance 后主动 reload 的最大次数（防无限重载循环）。 */
+    const val MAX_CLEARANCE_RELOADS: Int = 1
+
+    /**
+     * 给定探测结果与动作，算出应点击的 CSS 坐标；动作不产生点击或没有可用靶点时返回 null。
+     *
+     * [step] 是第几次点击（用于 label 带内抖动阶梯），超出范围自动取模。
      */
     fun tapPoint(
         probe: ChallengeProbe,
         action: ChallengeAction,
         step: Int = 0
     ): Pair<Float, Float>? {
-        if (!probe.hasTargets) return null
-        return when (action) {
-            ChallengeAction.TOUCH_CHECKBOX -> {
-                val t = probe.firstOfKind("checkbox") ?: probe.firstOfKind("iframe")
-                t?.checkboxPoint(step)
-            }
-            ChallengeAction.TOUCH_IFRAME_CENTER -> {
-                val t = probe.firstOfKind("checkbox") ?: probe.firstOfKind("iframe")
-                t?.let { it.centerX.toFloat() to it.centerY.toFloat() }
-            }
-            else -> null
-        }
+        if (action != ChallengeAction.TOUCH_LABEL) return null
+        val box = probe.widgetBox() ?: return null
+        return box.labelPoint(step)
     }
 
     /**
@@ -225,61 +420,187 @@ object CloudflareChallengeSolver {
      */
     fun parseProbe(raw: String?): ChallengeProbe {
         val text = raw?.trim().orEmpty()
-        if (text.isEmpty() || text == "ERR" || !text.startsWith("v1")) return ChallengeProbe.NONE
+        if (text.isEmpty() || text == "ERR" || !text.startsWith("v3")) return ChallengeProbe.NONE
+
         var cType = ""
-        var vw = 0
-        var vh = 0
+        var iw = 0f
+        var ih = 0f
+        var vw = 0f
+        var vh = 0f
+        var vs = 1f
+        var vol = 0f
+        var vot = 0f
+        var checked: Boolean? = null
+        var tapPd = 0f
+        var tapTs = 0f
+        var tapCl = 0f
         val targets = ArrayList<ChallengeClickTarget>(4)
+
         text.split(';').forEach { part ->
             when {
                 part.startsWith("cType=") -> cType = part.removePrefix("cType=").trim().lowercase()
-                part.startsWith("vw=") -> vw = part.removePrefix("vw=").trim().toIntOrNull() ?: 0
-                part.startsWith("vh=") -> vh = part.removePrefix("vh=").trim().toIntOrNull() ?: 0
                 part.startsWith("t|") -> {
                     val f = part.split('|')
                     if (f.size >= 6) {
                         val t = ChallengeClickTarget(
-                            kind = f[1].trim().lowercase(),
-                            left = f[2].toIntOrNull() ?: 0,
-                            top = f[3].toIntOrNull() ?: 0,
-                            width = f[4].toIntOrNull() ?: 0,
-                            height = f[5].toIntOrNull() ?: 0
+                            kind = TargetKind.fromWire(f[1]),
+                            left = f[2].toFloatOrNull() ?: 0f,
+                            top = f[3].toFloatOrNull() ?: 0f,
+                            width = f[4].toFloatOrNull() ?: 0f,
+                            height = f[5].toFloatOrNull() ?: 0f
                         )
-                        if (t.kind.isNotEmpty() && t.isPlausible) targets += t
+                        if (t.kind != TargetKind.UNKNOWN && t.isPlausible) targets += t
+                    }
+                }
+                part.contains('=') -> {
+                    val key = part.substringBefore('=')
+                    val v = part.substringAfter('=').toFloatOrNull() ?: 0f
+                    when (key) {
+                        "iw" -> iw = v
+                        "ih" -> ih = v
+                        "vw" -> vw = v
+                        "vh" -> vh = v
+                        "vs" -> vs = if (v > 0f) v else 1f
+                        "vol" -> vol = v
+                        "vot" -> vot = v
+                        "cbk" -> checked = v > 0f
+                        "pd" -> tapPd = v
+                        "ts" -> tapTs = v
+                        "cl" -> tapCl = v
                     }
                 }
             }
         }
-        return ChallengeProbe(cType, vw, vh, targets)
+
+        return ChallengeProbe(
+            cType = cType,
+            viewportWidth = if (iw > 0f) iw else vw,
+            viewportHeight = if (ih > 0f) ih else vh,
+            targets = targets,
+            visualViewportWidth = if (vw > 0f) vw else iw,
+            visualViewportHeight = if (vh > 0f) vh else ih,
+            visualViewportScale = vs,
+            visualViewportOffsetLeft = vol,
+            visualViewportOffsetTop = vot,
+            checkboxChecked = checked,
+            tapPointerDown = tapPd.toInt(),
+            tapTouchStart = tapTs.toInt(),
+            tapClick = tapCl.toInt()
+        )
+    }
+
+    /** 两次探测的控件矩形是否可视为"同一布局"。任一缺失视为不稳定。 */
+    fun isLayoutStable(previous: WidgetBox?, current: WidgetBox?): Boolean {
+        if (previous == null || current == null) return false
+        return kotlin.math.abs(previous.left - current.left) <= LAYOUT_STABLE_EPSILON_PX &&
+            kotlin.math.abs(previous.top - current.top) <= LAYOUT_STABLE_EPSILON_PX &&
+            kotlin.math.abs(previous.width - current.width) <= LAYOUT_STABLE_EPSILON_PX &&
+            kotlin.math.abs(previous.height - current.height) <= LAYOUT_STABLE_EPSILON_PX
     }
 }
 
 /**
- * 探测脚本：只读 DOM / rect，不改页面状态，可反复调用。
- * 命中项按优先级入列：页内 checkbox → Turnstile iframe → challenge-stage 容器。
+ * shadow root 捕获钩子：必须在页面脚本执行前注入（Android 侧在
+ * `WebViewClient.onPageStarted` 里 `evaluateJavascript`）。
+ *
+ * 实测必要性：Turnstile 的 iframe 装在 `mode:'closed'` 的 shadow root 里，
+ * `element.shadowRoot` 恒为 null、`querySelectorAll('iframe')` 为空。
+ * 钩住 `Element.prototype.attachShadow` 能拿到 root 引用（closed 也拿得到，
+ * 因为返回的是同一个 ShadowRoot 对象）。
+ *
+ * 幂等：`__ffShadowHooked` 只打一次；重复注入返回 `ALREADY`。
+ * 只记录、不改行为、不阻止任何调用。
+ */
+const val CF_SHADOW_HOOK_JS: String =
+    "(function(){try{if(window.__ffShadowHooked)return'ALREADY';" +
+        "window.__ffShadowHooked=1;window.__ffCFRoots=[];" +
+        "var orig=Element.prototype.attachShadow;" +
+        "if(typeof orig!=='function')return'NO_API';" +
+        "Element.prototype.attachShadow=function(init){" +
+        "var root=orig.apply(this,arguments);" +
+        "try{window.__ffCFRoots.push({host:this,root:root,mode:(init&&init.mode)||'open'});" +
+        "if(window.__ffCFRoots.length>32)window.__ffCFRoots.shift();}catch(e){}" +
+        "return root;};" +
+        // 触摸到达计数器（诊断用）：MotionEvent 真的进了 renderer 才会在这里计数。
+        // 用捕获阶段监听 window：WebView 把事件派发到根上时必然先经过 window，
+        // 即便最终被 iframe 吃掉，也能看出"事件到底到没到 renderer"。
+        "try{window.__ffTapCounts={pd:0,ts:0,cl:0};" +
+        "window.addEventListener('pointerdown',function(){window.__ffTapCounts.pd++;},true);" +
+        "window.addEventListener('touchstart',function(){window.__ffTapCounts.ts++;},true);" +
+        "window.addEventListener('click',function(){window.__ffTapCounts.cl++;},true);" +
+        "}catch(e){}" +
+        "return'OK';}catch(e){return'ERR';}})()"
+
+/**
+ * 探测脚本（v3）：只读 DOM / rect，不改页面状态，可反复调用。
+ *
+ * 四条探测腿按几何精度排序入列：
+ *  1. `siframe` —— 影子根里的 CF iframe（首选，需 [CF_SHADOW_HOOK_JS] 已生效）；
+ *  2. `iframe`  —— light DOM 里的 CF iframe（旧布局 / 钩子未生效时）；
+ *  3. `scb`/`cb` —— 复选框本体（同源布局才有）；
+ *  4. `host`    —— 完全不碰 shadow 的几何回退：找"空壳、已绘制、比例像控件"的宿主。
+ *
+ * 同时回传 `visualViewport` 全套参数——WebView 里 CSS px → view px 必须靠它，
+ * `devicePixelRatio` 单独用会在页面缩放时算错。
+ *
+ * 命中盒判定统一走 `elementFromPoint(中心)`：被遮挡/`pointer-events:none` 的
+ * 伪装容器不会混进靶点列表。
  */
 const val CF_PROBE_JS: String =
     "(function(){try{" +
-        "var o=window._cf_chl_opt||null;" +
-        "var c=o&&o.cType?String(o.cType).toLowerCase():'';" +
-        "var vw=window.innerWidth||0,vh=window.innerHeight||0;" +
-        "var out=['v1','cType='+c,'vw='+vw,'vh='+vh];" +
-        "function push(el,kind){if(!el)return;var r=el.getBoundingClientRect?el.getBoundingClientRect():null;" +
-        "if(!r||r.width<8||r.height<8)return;if(r.bottom<-64||r.top>vh+64)return;" +
-        "out.push('t|'+kind+'|'+Math.round(r.left)+'|'+Math.round(r.top)+'|'+" +
-        "Math.round(r.width)+'|'+Math.round(r.height));}" +
-        "var cbs=document.querySelectorAll('input[type=\"checkbox\"],input.cb-lb-input,.cb-lb input');" +
-        "for(var i=0;i<cbs.length;i++)push(cbs[i],'checkbox');" +
-        "var fr=document.querySelectorAll('iframe');" +
-        "for(var j=0;j<fr.length;j++){var s=(fr[j].getAttribute('src')||'').toLowerCase();" +
-        "if(s.indexOf('challenges.cloudflare.com')>=0||s.indexOf('challenge-platform')>=0||" +
-        "s.indexOf('turnstile')>=0)push(fr[j],'iframe');}" +
-        "var st=document.querySelector('#challenge-stage');if(st)push(st,'stage');" +
-        "return out.join(';');}catch(e){return 'ERR';}})()"
+        "var vv=window.visualViewport||{width:innerWidth,height:innerHeight,scale:1,offsetLeft:0,offsetTop:0};" +
+        "var o=['v3'];" +
+        "o.push('iw='+innerWidth);o.push('ih='+innerHeight);o.push('dpr='+devicePixelRatio);" +
+        "o.push('vw='+vv.width.toFixed(2));o.push('vh='+vv.height.toFixed(2));" +
+        "o.push('vs='+vv.scale.toFixed(4));" +
+        "o.push('vol='+vv.offsetLeft.toFixed(2));o.push('vot='+vv.offsetTop.toFixed(2));" +
+        "var c=window._cf_chl_opt;if(c&&c.cType)o.push('cType='+String(c.cType).toLowerCase());" +
+        "var tc=window.__ffTapCounts||{};o.push('pd='+(tc.pd||0));o.push('ts='+(tc.ts||0));o.push('cl='+(tc.cl||0));" +
+        "var T=[];var seen=[];" +
+        "function isCF(el){" +
+        "var s=String(el.getAttribute&&el.getAttribute('src')||'').toLowerCase();" +
+        "return s.indexOf('challenges.cloudflare.com')>=0||s.indexOf('challenge-platform')>=0||" +
+        "s.indexOf('turnstile')>=0;}" +
+        "function painted(el,b){" +
+        "if(!b||b.width<8||b.height<8)return false;" +
+        "if(b.bottom<=0||b.top>=innerHeight||b.right<=0||b.left>=innerWidth)return false;" +
+        "var cs=getComputedStyle(el);" +
+        "return cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0&&" +
+        "cs.pointerEvents!=='none';}" +
+        "function add(kind,el){" +
+        "if(!el||seen.indexOf(el)>=0)return;seen.push(el);" +
+        "var b=el.getBoundingClientRect();if(!painted(el,b))return;" +
+        "T.push('t|'+kind+'|'+b.left.toFixed(2)+'|'+b.top.toFixed(2)+'|'+" +
+        "b.width.toFixed(2)+'|'+b.height.toFixed(2));}" +
+        "function scanRoot(root){" +
+        "if(!root||!root.querySelectorAll)return;" +
+        "var fs=root.querySelectorAll('iframe');" +
+        "for(var i=0;i<fs.length;i++)if(isCF(fs[i]))add('siframe',fs[i]);" +
+        "var cb=root.querySelector('input[type=checkbox]');if(cb)add('scb',cb);}" +
+        "var roots=window.__ffCFRoots||[];" +
+        "for(var r=0;r<roots.length;r++)scanRoot(roots[r].root);" +
+        "var lf=document.querySelectorAll('iframe');" +
+        "for(var j=0;j<lf.length;j++)if(isCF(lf[j]))add('iframe',lf[j]);" +
+        "var lc=document.querySelectorAll('input[type=checkbox]');" +
+        "for(var k=0;k<lc.length;k++)add('cb',lc[k]);" +
+        "var all=document.querySelectorAll('div,span,section,form,td,p,label');" +
+        "for(var m=0;m<all.length;m++){" +
+        "var el=all[m];" +
+        "if(el.childElementCount!==0)continue;" +
+        "if((el.textContent||'').trim().length!==0)continue;" +
+        "var b=el.getBoundingClientRect();" +
+        "if(b.width<100||b.height<44||b.height>110)continue;" +
+        "if(b.width/b.height<1.2)continue;" +
+        "if(!painted(el,b))continue;" +
+        "var hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);" +
+        "if(hit!==el&&!(hit&&el.contains(hit)))continue;" +
+        "add('host',el);break;}" +
+        "return o.join(';')+(T.length?';'+T.join(';'):'');" +
+        "}catch(e){return 'ERR';}})()"
 
 /**
  * 页内复选框点击：完整 pointer/mouse 序列 + change 事件 + 原生 click()。
- * 只在同源 DOM 上有效（iframe 内由原生触摸接管）。
+ * 只在同源 DOM 上有效（跨域帧由原生触摸接管）。
  */
 const val CF_JS_CLICK_JS: String =
     "(function(){try{var done=false;" +
@@ -302,8 +623,7 @@ const val CF_JS_CLICK_JS: String =
  * 指纹对齐：Turnstile 会读 `navigator.webdriver`、plugins、`window.chrome`、
  * WebGL vendor、permissions 状态等做自动化判定。Android WebView 原生环境里
  * `webdriver` 本就 undefined，但 plugins/chrome/WebGL 与桌面 Chrome 差异会被
- * 计入 bot score；此处把这几项补齐为「真实移动 Chrome」形态，且幂等
- * （`__ffFp` 只打一次，重复注入不改值）。
+ * 计入 bot score；此处把这几项补齐为「真实移动 Chrome」形态，且幂等。
  *
  * 注意：**不改** 屏幕尺寸、UA、时区、语言协商——这些必须与设备真实值一致，
  * 伪造反而制造矛盾指纹。
@@ -319,7 +639,7 @@ const val CF_FINGERPRINT_JS: String =
         "def(n,'plugins',[{name:'PDF Viewer',filename:'internal-pdf-viewer',description:'Portable Document Format',length:1}]);}}" +
         "catch(e){}" +
         "try{if(!window.chrome){window.chrome={app:{isInstalled:false,InstallState:{DISABLED:'disabled'}}," +
-        "runtime:{OnInstalledReason:{CHROME_UPDATE:'chrome_update'}},loadTimes:function(){return {};}," +
+        "runtime:{OnInstalledReason:{CHROME_UPDATE:'chrome_update'}},loadTimes:function(){return {};},\n" +
         "csi:function(){return {};}};}}catch(e){}" +
         "try{var wp=window.WebGLRenderingContext&&WebGLRenderingContext.prototype;" +
         "if(wp&&wp.getParameter&&!wp.__ffPatch){var orig=wp.getParameter;wp.__ffPatch=1;" +

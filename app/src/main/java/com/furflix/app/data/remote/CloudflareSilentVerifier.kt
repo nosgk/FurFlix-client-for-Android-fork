@@ -49,11 +49,16 @@ import com.furflix.app.data.log.AppLog
 object CloudflareSilentVerifier {
 
     /**
-     * 静默尝试总时长：自动点击把 managed/interactive 的可解概率拉高后给足 22s
-     * （含一次 reload 与三轮触摸梯度），仍不通过就交还上层——允许人工的飞行
-     * 升级对话框，仅静默的飞行直接失败（Gate 侧等待上限 25s）。
+     * 控件登台后的求解软截止。
+     *
+     * 2026-12 实测重新标定：控件登台后必须静置 ≥6s 才允许第一次点击（早点必被 Turnstile
+     * 吞掉），一次点击后必须纯观察 8s，两轮 ≈22s；再留一次 reload 与令牌恢复的余量，
+     * 总预算 36s。低于这个数会在该过的场景里提前收手，把用户推进人工框。
+     *
+     * 注：该时限从**控件登台**时刻起算（不是从 WebView 启动起算）——模拟器真机日志
+     * 显示控件会在 start() 后 42s 才注入；求解器的硬上限是该值的 2 倍。
      */
-    private const val TIMEOUT_MS = 22_000L
+    private const val TIMEOUT_MS = 36_000L
 
     /** 通过后读 UA 的回调兜底时限 */
     private const val UA_READ_FALLBACK_MS = 1_500L
@@ -71,7 +76,7 @@ object CloudflareSilentVerifier {
      * 当前静默会话。@SuppressLint("StaticFieldLeak") 是有意为之：
      * 生命周期由 [start]/[cancelActive]/[teardown] 三点式严格管理，每个会话在
      * 通过、失败或取消任一分支都会 destroy WebView 并清空此引用；最长存活
-     * [TIMEOUT_MS]（22s）。用 Application context 构建，不持有 Activity。
+     * [TIMEOUT_MS]（控件登台后 36s）。用 Application context 构建，不持有 Activity。
      */
     @android.annotation.SuppressLint("StaticFieldLeak")
     @Volatile
@@ -185,6 +190,13 @@ object CloudflareSilentVerifier {
         // UA 不覆盖：原生 WebView UA 与平台/TLS 指纹一致（同站实测 FA 照样放行）；
         // 通过后再以 navigator.userAgent 为准写回单一来源并持久化
         UserAgent.update(webView.settings.userAgentString)
+        // 焦点：WebView 被插在 decorView 的 index 0（内容页盖在上面），本身不获得用户焦点。
+        // Android 的 WebView 在无窗口焦点时会丢弃注入的 MotionEvent（表现为
+        // dispatched=true 但页面 pointerdown 计数恒为 0），Turnstile 因此永远拿不到点击。
+        // 必须显式声明可聚焦并请求焦点——不影响用户可见内容，只让输入管线接收事件。
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+        webView.requestFocus()
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
         cookies.setAcceptThirdPartyCookies(webView, true)
@@ -218,10 +230,22 @@ object CloudflareSilentVerifier {
                 request: WebResourceRequest?
             ): Boolean = false
 
+            override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, startedUrl, favicon)
+                if (session.settled || view == null) return
+                // 必须在页面脚本执行前钩住 attachShadow：Turnstile 的 iframe 装在
+                // closed shadow root 里，页面跑完再钩就拿不到这个 root 的引用了。
+                runCatching { view.evaluateJavascript(CF_SHADOW_HOOK_JS, null) }
+                runCatching { view.evaluateJavascript(CF_FINGERPRINT_JS, null) }
+            }
+
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                 super.onPageFinished(view, finishedUrl)
                 if (session.settled) return
-                // 导航/重载后文档重建：指纹需重注、OK 计数清零
+                // 导航/重载后文档重建：补一次钩子（onPageStarted 可能早于 document_start）、
+                // 指纹重注、控件登台与布局稳定状态清零
+                runCatching { view?.evaluateJavascript(CF_SHADOW_HOOK_JS, null) }
+                runCatching { view?.evaluateJavascript(CF_FINGERPRINT_JS, null) }
                 solver.onPageLoaded()
             }
         }
@@ -247,6 +271,7 @@ object CloudflareSilentVerifier {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
+            webView.requestFocus()
             webView.loadUrl(url)
             webView.postDelayed(
                 { if (!session.settled) solver.start() },

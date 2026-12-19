@@ -223,12 +223,25 @@ sealed class CloudflareGatePhase {
 object CloudflareGate {
 
     /**
-     * 仅静默飞行（后台图片/预取）的等待上限：**30s 封顶**。
-     * 静默 WebView 自身 22s 会给结果（含一次 reload 与三轮触摸梯度的自动
-     * 求解窗口）；即便它升级成人工对话框，后台请求也不该陪着用户干等几分钟——
-     * 到点如实失败，让卡片失败态/预热重试处理。
+     * 仅静默飞行（后台图片/预取）的等待上限。
+     *
+     * 真机日志（模拟器 API 37 冷启动）显示：挑战控件会在静默 WebView 启动后
+     * 最多 42s 才注入（Turnstile 脚本要等首帧 + 网络往返），而控件登台后还需
+     * 6s 静置 + 两轮点击（每轮 8s 观察）≈ 22s。因此静默总量上限定为 90s：
+     * 覆盖"慢设备冷启动 42s + 求解 22s + 令牌恢复余量"而不至于让后台请求长时间挂着。
+     *
+     * 超时后后台请求如实失败，让卡片失败态/预热重试处理。
      */
-    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 30_000L
+    /**
+     * 静默验证（含 WebView 起停 + 挑战页加载 + 控件等待 + clearance 落地）的总时限。
+     *
+     * 2026-12 模拟器端到端实测：`cf_clearance` 由页面自身 managed challenge 在
+     * **零点击**下约 16s 签发（tick=16），之后 +900ms reload 换内容、reload 后再等
+     * `onPageLoaded` 重建文档（约 1.8s）才会判通过；慢设备冷启动下控件也可能在
+     * start() 后 42s 才注入。90s 覆盖"慢启动 + 静默过盾 + 重载换取内容"全部路径，
+     * 后台请求如实失败时由上层错误卡/重试按钮接住。
+     */
+    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 90_000L
 
     /** 允许人工验证的飞行等待上限（用户亲自操作，按人节奏；较重构前 210s 收紧） */
     private const val AWAIT_TIMEOUT_INTERACTIVE_MS = 180_000L
@@ -574,4 +587,13 @@ object CloudflareGate {
 
     /** 当前是否处于冷却窗口（UI 可据此提示） */
     fun isCoolingDown(): Boolean = clockMs() < cooldownUntilMs
+
+    /**
+     * 当前是否有 CF 验证飞行在进行（静默或人工）。
+     *
+     * 供抓取层的「超时续期」判定：若页面抓取超时恰好落在过盾期间（飞行仍在跑），
+     * 这次超时不是真正失败，应把这次抓取的等待延长到过盾结束
+     * （见 GalleryPaginationController.awaitPageFetch 的 2026-12 实测结论）。
+     */
+    fun isFlightActive(): Boolean = _phase.value !is CloudflareGatePhase.Idle
 }

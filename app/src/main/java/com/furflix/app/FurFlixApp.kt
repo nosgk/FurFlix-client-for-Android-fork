@@ -1,6 +1,7 @@
 package com.furflix.app
 
 import android.app.Application
+import android.webkit.WebView
 import androidx.core.content.pm.PackageInfoCompat
 import coil3.SingletonImageLoader
 import com.furflix.app.data.lifecycle.AppLifecycleTracker
@@ -16,6 +17,13 @@ class FurFlixApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // debug 包开启 WebView 远程调试：Turnstile 的控件装在 closed shadow root 里，
+        // 只能通过 chrome://inspect / CDP 在**应用内真实 WebView** 里读几何与验证点击。
+        // 用 ApplicationInfo.FLAG_DEBUGGABLE 判断而非 BuildConfig（本模块未开 buildConfig 特性）：
+        // release 包 FLAG_DEBUGGABLE 不置位，线上不开放调试端口。
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+        }
         // 单次 DataStore 快照预热 UI 热流状态、缓存配额与日志级别（消除冷启动串行读与首帧视图闪切）
         val repo = FurRepository.getInstance(this@FurFlixApp)
         val startupPrefs = runCatching { repo.warmStartupStateSync() }.getOrNull()
