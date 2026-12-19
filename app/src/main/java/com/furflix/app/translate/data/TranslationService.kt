@@ -3,6 +3,7 @@ package com.furflix.app.translate.data
 import android.content.Context
 import android.os.SystemClock
 import com.furflix.app.data.lifecycle.AppLifecycleTracker
+import com.furflix.app.data.remote.Compression
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,9 @@ class TranslationService private constructor(private val context: Context) {
     private val baseClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        // 翻译响应是长文本（整页 HTML 片段回译），br 比 gzip 再省一成以上；
+        // 解压链同时装 gzip，服务端只支持 gzip 时照样能解
+        .also { Compression.install(it) }
         .build()
 
     // 超时按用户配置派生 client（newBuilder 共享连接池/调度器，开销可忽略）

@@ -81,6 +81,7 @@ object FaMediaClient {
             // 节流挂在最内层：CF 挑战等待（可能数十秒）不占资源车道的并发名额，
             // 而每次真实取流与 CF 后重试各取一次许可（重试不得绕过限速）
             .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.ASSET))
+            .also { Compression.install(it) }
             .build()
     }
 

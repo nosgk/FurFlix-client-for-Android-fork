@@ -138,8 +138,11 @@ object FurAffinityScraper {
             .followSslRedirects(true)
             // 页面抓取失败自动重试 3 次（指数退避）
             .addInterceptor(com.furflix.app.data.remote.RetryInterceptor())
-            // 文档车道节流：RetryInterceptor 在内层，每次重试都会重新取许可
+            // 文档车道节流：RetryInterceptor 在外层，每次重试都会重新取许可
             .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.DOCUMENT))
+            // 压缩解压层必须最靠内（紧跟真实网络）：外层拦截器的 peekBody / 正文
+            // 判定（CF 挑战、Error 503）只能在已解压的文本上工作
+            .also { Compression.install(it) }
             .build()
     }
 

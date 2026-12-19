@@ -33,15 +33,18 @@ import java.util.Locale
  *    Priority 头仍在灰度）。改动前硬写它反而是「多发了一个真浏览器不发的东西」。
  *    文档导航已移除；图片/媒体仍保留（资源请求的 `priority: i` 是 Chromium 常态）。
  *
- * ## 关于 `Accept-Encoding`（重要，别踩）
+ * ## 关于 `Accept-Encoding`
  *
  * 实测同一 URL 的 wire 体积：gzip 25,677 / br 22,707 / identity 117,045，br 比
- * gzip 省 11.6%（列表页）到 49.9%（用户页）；且 `Accept-Encoding: br` 单独请求时
- * FA 确实返回 `Content-Encoding: br`。看起来该把 br 加进去，但**不能加**：
- * `BridgeInterceptor` 只在「自己设置了 Accept-Encoding」时才装透明 gzip 解码器，
- * 一旦调用方手工写该头，OkHttp 会把压缩字节原样交给上层的 `body.string()`，正文
- * 直接变成乱码。而 OkHttp 5.4.0 不带 br 解码器（仓库也没有 okhttp-brotli），
- * 因此保持由 OkHttp 自管 `gzip` 是唯一正确选择。收益存在但拿不到，如实记录。
+ * gzip 省 11.6%（列表页）到 49.9%（用户页）。5.5.x 之前这条收益拿不到：OkHttp
+ * 没有 br 解码器，手工写 `Accept-Encoding` 会让 `BridgeInterceptor` 不再装透明
+ * gzip 解码器，正文变乱码。
+ *
+ * 现已接入官方 `okhttp-brotli:5.5.1`（`CompressionInterceptor(Brotli, Gzip)`，见
+ * [Compression]），由它自行托管 `Accept-Encoding: br,gzip` 并同时解两种编码。
+ * 实测 FA 对任何含 `br` 的 `Accept-Encoding` 都回 `Content-Encoding: br`
+ * （`gzip, deflate, br, zstd` 也回 br），只有列表里完全没有 br 时才回 gzip。
+ * 所以这里**不要**在请求上手工写 `Accept-Encoding`。
  *
  * ## 关于 `Connection: keep-alive`
  *

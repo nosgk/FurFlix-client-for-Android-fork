@@ -119,6 +119,7 @@ object DownloadManager {
             .readTimeout(30, TimeUnit.SECONDS)
             // 资源车道节流：大批量下载时仍保持资源类并发，不绕过限速
             .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.ASSET))
+            .also { com.furflix.app.data.remote.Compression.install(it) }
             .build()
     }
 
