@@ -21,6 +21,8 @@ import com.furflix.app.data.remote.CloudflareGate
 import com.furflix.app.data.remote.FaMediaClient
 import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.data.remote.FurHeaders
+import com.furflix.app.data.remote.ScrapeThrottle
+import com.furflix.app.data.remote.ThrottleInterceptor
 import com.furflix.app.data.remote.UserAgent
 import com.furflix.app.data.remote.isCloudflareChallenge
 import com.furflix.app.data.repository.FurRepository
@@ -115,6 +117,8 @@ object DownloadManager {
             .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // 资源车道节流：大批量下载时仍保持资源类并发，不绕过限速
+            .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.ASSET))
             .build()
     }
 
@@ -139,7 +143,10 @@ object DownloadManager {
         when {
             forceImageHeaders || ext in IMAGE_EXTS -> FurHeaders.applyImageHints(requestBuilder, sameSite)
             ext in AUDIO_EXTS || ext in VIDEO_EXTS -> FurHeaders.applyMediaHints(requestBuilder, sameSite)
-            else -> requestBuilder.header("Accept", "*/*")
+            else -> {
+                // 文档类下载（PDF/ZIP/TXT）：浏览器的附件下载导航语义
+                FurHeaders.applyDownloadHints(requestBuilder, sameSite)
+            }
         }
         if (FaMediaClient.isFaHost(host)) {
             val cookieHeader = FurAffinityScraper.getCookiesString()

@@ -11,10 +11,7 @@ import com.furflix.app.data.model.GalleryPagePayload
 import com.furflix.app.data.model.Journal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.FormBody
@@ -30,7 +27,6 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resumeWithException
 
 /**
  * FA 的“仅注册用户可见”门页：所有者把用户页/画廊/Scraps 设为登录可见，
@@ -101,24 +97,49 @@ object FurAffinityScraper {
     private val userFoldersCache = ConcurrentHashMap<String, List<GalleryFolder>>()
     private val journalsNextUrls = ConcurrentHashMap<String, String>()
 
+    /**
+     * 页面级**内存** HTML 缓存（LRU + 按页面类型分档 TTL）。
+     *
+     * 原先这里是 8MB 的 OkHttp 磁盘 `Cache`，注释声称「FA 的 HTML 带 ETag / Last-Modified」。
+     * 2026-12 实测七类文档页的响应头：`ETag` 全为 null、`Last-Modified` 全为 null、
+     * `Cache-Control: no-cache`、`Content-Length` 全为 null（chunked）、
+     * `Cf-Cache-Status: DYNAMIC`。没有验证器也没有新鲜期，磁盘 Cache **一次命中都
+     * 不可能发生**，只会把每个页面完整写盘再完整读回。连续两次 `browse/` 实测均为
+     * 200 且完整重传 116KB，即为此结论的直接证据。
+     *
+     * 因此改持有解压后的 HTML 于内存：命中即省一次网络往返（实测 browse 单次 RTT
+     * 380–391ms），对「翻回上一页 / 详情↔列表来回」这类秒级回访是纯收益。
+     */
+    private val documentCache = DocumentHtmlCache()
+
+    /** 单个文档正文的解码上限（实测 view/1/ 为 2,043,981 字节，留足余量）。 */
+    private const val MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            // 超时统一收紧（2026-11-30）：单次连接 8s / 读取 10s；callTimeout 把
-            // "单次抓取（含 RetryInterceptor 的退避重试）"整体封顶在 25s 以内，
-            // 弱网下快速失败交给上层错误卡/重试，而不是长时间占着页面加载态。
+            // 超时统一（2026-12 重调）：连接 8s / 读取 12s；callTimeout 把
+            // "单次抓取（含 RetryInterceptor 的退避重试 + 节流排队）"整体封顶在 30s 内。
+            // 读取从 10s 放宽到 12s 是因为大画廊页（72 件 + 内联统计）在弱网下
+            // 偶发 10s 边界超时——超时重试的代价远高于多等 2s。
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
-            // 对齐并发槽位：避免视口统计预热（4 路）+ 相邻预取挤占默认 5 路 per-host 队列
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            // 连接池对齐车道窗口（ASSET.max=16）+ 跨 host（www/d/t/a）并取：
+            // 16 条空闲连接足够覆盖缩略图突发与页面抓取，反复 TCP+TLS 握手是
+            // 首字节延迟的最大单一来源。
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
-                maxRequests = 40
-                maxRequestsPerHost = 12
+                // 调度器只做「不排队太久」的上限；真正的速率由 ScrapeThrottle 的
+                // 车道窗口 + 均匀节律控制（此处放宽不会提高实际出站密度）
+                maxRequests = 64
+                maxRequestsPerHost = 16
             })
             .followRedirects(true)
             .followSslRedirects(true)
             // 页面抓取失败自动重试 3 次（指数退避）
             .addInterceptor(com.furflix.app.data.remote.RetryInterceptor())
+            // 文档车道节流：RetryInterceptor 在内层，每次重试都会重新取许可
+            .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.DOCUMENT))
             .build()
     }
 
@@ -133,27 +154,10 @@ object FurAffinityScraper {
             .build()
     }
 
-    /** 响应协程取消的异步 OkHttp 执行：切页/超时/滑走时立即 cancel 底层在途请求。 */
-    private suspend fun Call.awaitExecute(): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { runCatching { cancel() } }
-        enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) {
-                    cont.resumeWithException(e)
-                }
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                if (cont.isActive) {
-                    cont.resume(response) { _, value, _ -> runCatching { value.close() } }
-                } else {
-                    runCatching { response.close() }
-                }
-            }
-        })
-    }
-
-    /** 有界读取流：超过 [maxBytes] 立即中止并返回 null，防止缺失 Content-Length 的 chunked 响应触发 OOM。 */
+    /**
+     * 有界读取流（二进制链路沿用，保留给既有调用点与单测）。
+     * 超过 [maxBytes] 立即中止并返回 null，防止缺失 Content-Length 的 chunked 响应触发 OOM。
+     */
     internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
         if (maxBytes <= 0) return ByteArray(0)
         val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
@@ -228,6 +232,7 @@ object FurAffinityScraper {
         folderNextUrls.clear()
         userFoldersCache.clear()
         journalsNextUrls.clear()
+        documentCache.clear()
     }
 
     /** 8 位日期路径（//a.furaffinity.net/YYYYMMDD/<user>.gif）实测可能 404，改走规范 slug 直链；9 位以上 Unix 时间戳保留。 */
@@ -270,73 +275,104 @@ object FurAffinityScraper {
         return fallback.takeIf { !it.equals(clean, ignoreCase = true) }
     }
 
-    private suspend fun fetchDocument(url: String, forceNsfw: Boolean? = null): org.jsoup.nodes.Document =
-        withCfGuard(url) {
-            withContext(Dispatchers.IO) {
-                val cookieHeader = getCookiesString(forceNsfw)
-                val reqBuilder = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", USER_AGENT)
-                    .header(
-                        "Accept",
-                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-                    )
-                    .header("Accept-Language", "en-US,en;q=0.9")
-                    .header("Referer", "$FA_BASE/")
-                    .header("Connection", "keep-alive")
-                FurHeaders.applyDocumentHints(reqBuilder)
+    private suspend fun fetchDocument(url: String, forceNsfw: Boolean? = null): org.jsoup.nodes.Document = withCfGuard(url) {
+        withContext(Dispatchers.IO) {
+            val cookieHeader = getCookiesString(forceNsfw)
+            val cacheKey = DocumentHtmlCache.keyFor(url, cookieHeader)
+            val cached = documentCache.get(cacheKey, DocumentHtmlCache.ttlMsFor(url))
+            if (cached != null) {
+                AppLog.debug(
+                    "HttpScraper",
+                    "HTTP document memory-cache HIT (${cached.length} chars) $url"
+                )
+                // 命中也要推进 Referer 链：浏览器回退/重开已看过的页面同样是导航，
+                // 后续请求的 Referer 不应停留在「上一张真正发过请求的页面」
+                lastFetchedPageUrl = url
+                return@withContext Jsoup.parse(cached, FA_BASE)
+            }
+            val previousPage = lastFetchedPageUrl
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", refererFor(url))
+            // 有上一张成功页面才算站内导航（same-origin），否则是首次/直接导航（none）
+            FurHeaders.applyDocumentHints(reqBuilder, sameSiteNavigation = previousPage != null && previousPage != url)
 
-                val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
-                if (cookieHeader.isNotEmpty() && FaMediaClient.isFaHost(host)) {
-                    reqBuilder.header("Cookie", cookieHeader)
+            val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+            if (cookieHeader.isNotEmpty() && FaMediaClient.isFaHost(host)) {
+                reqBuilder.header("Cookie", cookieHeader)
+            }
+
+            val startedAt = System.currentTimeMillis()
+            val html = httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+                val bodyText = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
+                val elapsedMs = System.currentTimeMillis() - startedAt
+                val finalUrl = response.request.url.toString()
+                val hdrs = LogHttpSummary.formatResponseHeaders(response)
+
+                if (finalUrl.contains("/login")) {
+                    AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$finalUrl")
                 }
 
-                val startedAt = System.currentTimeMillis()
-                httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
-                    val html = response.body.string()
-                    val elapsedMs = System.currentTimeMillis() - startedAt
-                    val finalUrl = response.request.url.toString()
-                    val hdrs = LogHttpSummary.formatResponseHeaders(response)
-
-                    if (finalUrl.contains("/login")) {
-                        AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$finalUrl")
-                    }
-
-                    // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
-                    when (classifyCloudflare(response.code, html, response.header("Cf-Mitigated"))) {
-                        CloudflareVerdict.CHALLENGE -> {
-                            AppLog.warning(
-                                "HttpScraper",
-                                "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
-                            )
-                            throw CloudflareChallengeException(finalUrl)
-                        }
-                        CloudflareVerdict.BLOCK -> {
-                            AppLog.error(
-                                "HttpScraper",
-                                "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
-                            )
-                            throw CloudflareBlockedException(finalUrl, response.code)
-                        }
-                        CloudflareVerdict.NONE -> Unit
-                    }
-
-                    if (!response.isSuccessful) {
+                // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
+                when (classifyCloudflare(response.code, bodyText, response.header("Cf-Mitigated"))) {
+                    CloudflareVerdict.CHALLENGE -> {
                         AppLog.warning(
                             "HttpScraper",
-                            "HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                            "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
                         )
-                        throw HttpStatusException(response.code, finalUrl)
+                        throw CloudflareChallengeException(finalUrl)
                     }
-
-                    AppLog.debug(
-                        "HttpScraper",
-                        "HTTP ${response.code} (${elapsedMs}ms) bytes=${html.length} $finalUrl headers=[$hdrs]"
-                    )
-                    Jsoup.parse(html, FA_BASE)
+                    CloudflareVerdict.BLOCK -> {
+                        AppLog.error(
+                            "HttpScraper",
+                            "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                        )
+                        throw CloudflareBlockedException(finalUrl, response.code)
+                    }
+                    CloudflareVerdict.NONE -> Unit
                 }
+
+                if (!response.isSuccessful) {
+                    AppLog.warning(
+                        "HttpScraper",
+                        "HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                    )
+                    throw HttpStatusException(response.code, finalUrl)
+                }
+
+                AppLog.debug(
+                    "HttpScraper",
+                    "HTTP ${response.code} (${elapsedMs}ms) bytes=${bodyText.length} cacheHit=${response.networkResponse == null} $finalUrl headers=[$hdrs]"
+                )
+                lastFetchedPageUrl = finalUrl
+                bodyText
             }
+            // 只缓存最终落地的 HTML；不缓存访客门页（由各解析层判 GuestBlocked）
+            if (!html.contains("System Message") || !html.contains("Guest")) {
+                documentCache.put(cacheKey, html)
+            }
+            Jsoup.parse(html, FA_BASE)
         }
+    }
+
+    /**
+     * 文档请求的 Referer：**用上一张成功抓取的页面**作为来源页，形成真实的导航
+     * 链（首页 → 搜索 → 作品页 → 下一件），这是浏览器点击流的天然副产品，也是
+     * CF 判定「是否从站内导航进入」的强信号。
+     *
+     * 之前所有请求硬写根域 Referer，等于宣称「每个页面都是从首页新开标签进入」，
+     * 与真实浏览行为矛盾。首个请求（无历史）仍回落根域。
+     */
+    private fun refererFor(url: String): String {
+        val prev = lastFetchedPageUrl
+        if (prev != null && prev != url) return prev
+        return "$FA_BASE/"
+    }
+
+    /** 最近一次成功抓取的文档 URL（Referer 链）；仅主线程内使用，@Volatile 保可见。 */
+    @Volatile
+    private var lastFetchedPageUrl: String? = null
 
     /**
      * CF 验证 guard（Single-Flight）：并发命中拦截的多个请求自动合并为单次过盾飞行，
@@ -428,14 +464,9 @@ object FurAffinityScraper {
                 Request.Builder()
                     .url("$FA_BASE/login/")
                     .header("User-Agent", USER_AGENT)
-                    .header(
-                        "Accept",
-                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-                    )
-                    .header("Accept-Language", "en-US,en;q=0.9")
                     .also { FurHeaders.applyDocumentHints(it) }
                     .build()
-            ).awaitExecute().use { it.body.string() }
+            ).awaitUse { it.body.readBoundedText(MAX_DOCUMENT_BYTES) }
             if (html.isEmpty()) return@withContext Result.failure(Exception("Empty response"))
 
             val doc = Jsoup.parse(html)
@@ -457,13 +488,10 @@ object FurAffinityScraper {
                             .build()
                     )
                     .header("User-Agent", USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Referer", "$FA_BASE/login/")
-                    .header("Connection", "keep-alive")
                     .also { FurHeaders.applyFormHints(it) }
                     .build()
-            ).awaitExecute().use { it.body.string() to it.request.url.toString() }
+            ).awaitUse { it.body.readBoundedText(MAX_DOCUMENT_BYTES) to it.request.url.toString() }
 
             if (respUrl.contains("login") &&
                 (respHtml.contains("Login to access") || respHtml.contains("Invalid username"))
@@ -703,7 +731,7 @@ object FurAffinityScraper {
                     }
                     val startedAt = System.currentTimeMillis()
                     val binaryClient = if (maxBytes > 10_000_000) largeBinaryClient else httpClient
-                    binaryClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
+                    binaryClient.newCall(reqBuilder.build()).awaitUse { response ->
                         val elapsedMs = System.currentTimeMillis() - startedAt
                         val hdrs = LogHttpSummary.formatResponseHeaders(response)
                         val mitigated = response.header("Cf-Mitigated")
@@ -724,13 +752,13 @@ object FurAffinityScraper {
                                 "HttpScraper",
                                 "fetchBinary HTTP ${response.code} (${elapsedMs}ms) $url headers=[$hdrs]"
                             )
-                            return@withContext null
+                            return@awaitUse null
                         }
                         val body = response.body
                         val declaredLen = body.contentLength()
                         if (declaredLen > maxBytes) {
                             AppLog.warning("HttpScraper", "fetchBinary skipped: contentLength=$declaredLen > $maxBytes ($url)")
-                            return@withContext null
+                            return@awaitUse null
                         }
                         val bytes = body.byteStream().use { readBoundedBytes(it, maxBytes) }
                         if (bytes == null) {
@@ -2104,8 +2132,8 @@ object FurAffinityScraper {
                 val cookies = getCookiesString()
                 if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
             }
-            httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
-                val body = response.body.string()
+            httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+                val body = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
                 val finalUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
@@ -2135,8 +2163,8 @@ object FurAffinityScraper {
                 val cookies = getCookiesString()
                 if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
             }
-            httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
-                val body = response.body.string()
+            httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+                val body = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
                 val finalUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {

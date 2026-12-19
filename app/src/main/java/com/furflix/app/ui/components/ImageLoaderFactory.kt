@@ -285,6 +285,9 @@ object ImageLoaderFactory {
                 response
             }
             .addInterceptor(ImageLoadProgressInterceptor())
+            // 资源车道节流挂最内层：图片 CF 过盾等待不占窗口名额，
+            // 每次真实取图（含缩略图多档降级与 CF 重试）都单独取许可
+            .addInterceptor(com.furflix.app.data.remote.ThrottleInterceptor(lane = com.furflix.app.data.remote.ScrapeThrottle.Lane.ASSET))
             .build()
         okHttpClient = client
 
