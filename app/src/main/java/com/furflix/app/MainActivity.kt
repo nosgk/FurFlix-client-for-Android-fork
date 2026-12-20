@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.furflix.app.data.remote.parseFaLink
+import com.furflix.app.data.remote.hasCfClearanceCookie
 import com.furflix.app.ui.navigation.FurFlixNavGraph
 import com.furflix.app.ui.screens.SplashScreen
 import com.furflix.app.ui.theme.AppWallpaperBackdrop
@@ -44,6 +45,25 @@ class MainActivity : AppCompatActivity() {
 
     /** 外部 VIEW intent 与剪贴板弹窗共用的链接事件通道（NavGraph 消费后置回 null） */
     private val deepLinkUri = MutableStateFlow<Uri?>(null)
+
+    /** 启动后台 CF 预热只做一次（同进程内），避免每次回前台重复拉起 */
+    private var cfPrewarmRequested = false
+
+    override fun onResume() {
+        super.onResume()
+        // 打开软件即在后台预过 CF：无 clearance 时拉起静默 WebView，
+        // 有挑战就自动识别并点击人机验证框；无挑战快速收尾，不打扰用户。
+        // 必须 post 到 decorView：ActivityLifecycleCallbacks.onActivityResumed 在
+        // onResume 返回后才派发，此刻直接调用会拿不到前台 Activity 而误升级人工框。
+        if (!cfPrewarmRequested) {
+            cfPrewarmRequested = true
+            window?.decorView?.post {
+                if (!isFinishing && !hasCfClearanceCookie()) {
+                    com.furflix.app.data.remote.CloudflareGate.prewarm("https://www.furaffinity.net/")
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()

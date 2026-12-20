@@ -133,6 +133,77 @@ class CloudflareChallengeSolverTest {
     }
 
     @Test
+    fun `non standard iframe sizes keep every jitter point inside widget`() {
+        // 分辨率 / 字体缩放 / 横屏导致的非标准帧：所有候选落点必须留在控件矩形内
+        val sizes = listOf(
+            300f to 65f,
+            288f to 65f,
+            220f to 52f,
+            180f to 40f,
+            120f to 65f,
+            100f to 65f,
+            380f to 100f,
+            412f to 70f,
+            160f to 32f
+        )
+        for ((w, h) in sizes) {
+            val box = WidgetBox(left = 16f, top = 354f, width = w, height = h)
+            for (step in 0..15) {
+                val (x, y) = box.labelPoint(step)
+                assertTrue("${w}x$h step=$step x=$x 越出控件", x >= box.left + 1f && x <= box.left + w - 1f)
+                assertTrue("${w}x$h step=$step y=$y 越出控件", y >= box.top + 1f && y <= box.top + h - 1f)
+                assertTrue("${w}x$h step=$step x=$x 不在 label 带内", x >= box.labelLeft - 0.01f && x <= box.labelRight + 0.01f)
+                assertTrue("${w}x$h step=$step y=$y 不在 label 带内", y >= box.labelTop - 0.01f && y <= box.labelBottom + 0.01f)
+            }
+        }
+    }
+
+    @Test
+    fun `short and tall widgets anchor label band inside their frame`() {
+        // 矮控件：band 收窄并保持居中
+        val short = WidgetBox(left = 0f, top = 100f, width = 300f, height = 40f)
+        assertEquals(120f, short.labelCenterY, 0.01f)
+        assertTrue(short.labelTop >= 100f)
+        assertTrue(short.labelBottom <= 140f)
+
+        // 高控件（compact/扩展布局）：锚在顶部 32.5px 处，不落到下方空白区
+        val tall = WidgetBox(left = 0f, top = 100f, width = 300f, height = 120f)
+        assertEquals(132.5f, tall.labelCenterY, 0.01f)
+        assertTrue(tall.labelTop >= 100f)
+        assertTrue(tall.labelBottom <= 220f)
+    }
+
+    @Test
+    fun `checkbox tap point hits the checkbox center instead of fixed band`() {
+        val probe = CloudflareChallengeSolver.parseProbe(
+            "v3;iw=412;ih=915;t|scb|25.00|374.50|24.00|24.00"
+        )
+        val target = probe.bestTarget()!!
+        assertEquals(TargetKind.SHADOW_CHECKBOX, target.kind)
+        for (step in 0..3) {
+            val (x, y) = CloudflareChallengeSolver.tapPoint(probe, ChallengeAction.TOUCH_LABEL, step)!!
+            assertTrue("step=$step x=$x 越出复选框", x >= target.left + 1f && x <= target.left + target.width - 1f)
+            assertTrue("step=$step y=$y 越出复选框", y >= target.top + 1f && y <= target.top + target.height - 1f)
+        }
+        // 第 0 档正好是复选框中心
+        val center = CloudflareChallengeSolver.tapPoint(probe, ChallengeAction.TOUCH_LABEL, 0)!!
+        assertEquals(37f, center.first, 0.01f)
+        assertEquals(386.5f, center.second, 0.01f)
+    }
+
+    @Test
+    fun `host fallback respects non standard host dimensions`() {
+        // 窄宿主（宽 180、高 50）：控件框不得超出宿主
+        val narrowHost = ChallengeClickTarget(TargetKind.HOST, 10f, 200f, 180f, 50f)
+        val box = narrowHost.widgetBox()
+        assertEquals(180f, box.width, 0.01f)
+        assertEquals(50f, box.height, 0.01f)
+        assertTrue(box.labelRight <= narrowHost.left + narrowHost.width)
+        assertTrue(box.labelPoint(0).first in narrowHost.left..(narrowHost.left + narrowHost.width))
+        assertTrue(box.labelPoint(0).second in narrowHost.top..(narrowHost.top + narrowHost.height))
+    }
+
+    @Test
     fun `extremely narrow widget clamps label band inside its frame`() {
         // 100 宽控件：139 会超出帧，右边界夹到 left+92
         val box = WidgetBox(left = 0f, top = 0f, width = 100f, height = 65f)
@@ -380,6 +451,7 @@ class CloudflareChallengeSolverTest {
         assertTrue("必须保留 light DOM 兜底", CF_PROBE_JS.contains("querySelectorAll('iframe')"))
         assertTrue("必须回传 visualViewport", CF_PROBE_JS.contains("visualViewport"))
         assertTrue("必须回传 host 回退", CF_PROBE_JS.contains("'host'"))
+        assertTrue("必须识别 cf-turnstile / data-sitekey 容器", CF_PROBE_JS.contains("cf-turnstile"))
         // 只读：不得出现写 DOM 或点击的调用
         assertFalse(CF_PROBE_JS.contains(".click("))
         assertFalse(CF_PROBE_JS.contains("innerHTML="))

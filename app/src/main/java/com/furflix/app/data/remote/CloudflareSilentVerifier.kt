@@ -152,6 +152,16 @@ object CloudflareSilentVerifier {
                 CloudflareGate.promoteToInteractive()
                 return
             }
+            // 预热页面没有出现挑战（页面正常通过但没签发 clearance）：静默收尾，
+            // 不写 UA、不广播 clearanceEpoch、不计失败。
+            val prewarm = CloudflareGate.isPrewarmFlight()
+            val hasClearance = hasCfClearanceCookie()
+            if (prewarm && !hasClearance) {
+                teardown(session)
+                AppLog.info("CFSilent", "pre-verification page has no challenge; finishing quietly")
+                CloudflareGate.finishPrewarmWithoutChallenge()
+                return
+            }
             // 通过：销毁前先读运行时 UA（clearance 按 UA 绑定），再收尾
             fun complete(jsUa: String) {
                 if (session.completed) return

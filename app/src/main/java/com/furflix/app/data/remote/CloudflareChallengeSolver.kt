@@ -83,6 +83,19 @@ private const val WIDGET_STANDARD_HEIGHT_PX = 65f
 private const val WIDGET_STANDARD_WIDTH_PX = 300f
 
 /**
+ * 控件尺寸相对标准 300×65 的允许缩放区间。
+ *
+ * 非标准帧（窄屏压缩、系统字体缩放、横屏自定义尺寸）按 min(width/300, height/65)
+ * 推导内部 label 带，避免固定 9..139 / 24px 落到真实控件之外。
+ */
+private const val WIDGET_MIN_SCALE = 0.25f
+private const val WIDGET_MAX_SCALE = 4f
+
+/** 标准控件内复选框中心相对控件左上角的偏移（实测 24×24 复选框位于 9..33 / 20.5..44.5）。 */
+private const val CHECKBOX_CENTER_X_PX = 21f
+private const val CHECKBOX_CENTER_Y_PX = 32.5f
+
+/**
  * 一次点击尝试的坐标抖动阶梯（CSS px，相对 label 带中心）。
  *
  * 与旧版不同：**所有落点都必须留在 label 带内**（带半宽 65、半高 12），
@@ -150,21 +163,43 @@ data class ChallengeClickTarget(
         TargetKind.SHADOW_IFRAME, TargetKind.LIGHT_IFRAME ->
             WidgetBox(left, top, width, height)
 
-        TargetKind.SHADOW_CHECKBOX, TargetKind.LIGHT_CHECKBOX ->
+        TargetKind.SHADOW_CHECKBOX, TargetKind.LIGHT_CHECKBOX -> {
+            // 复选框实际尺寸决定内部缩放：24px 对应标准 300×65 控件，
+            // 小尺寸（如 12px）按 0.5 倍还原，大尺寸按比例放大。
+            val scale = (minOf(width, height) / 24f).coerceIn(WIDGET_MIN_SCALE, WIDGET_MAX_SCALE)
             WidgetBox(
-                left = left - LABEL_BAND_LEFT_PX,
-                top = centerY - WIDGET_STANDARD_HEIGHT_PX / 2f,
-                width = WIDGET_STANDARD_WIDTH_PX,
-                height = WIDGET_STANDARD_HEIGHT_PX
+                left = centerX - CHECKBOX_CENTER_X_PX * scale,
+                top = centerY - CHECKBOX_CENTER_Y_PX * scale,
+                width = WIDGET_STANDARD_WIDTH_PX * scale,
+                height = WIDGET_STANDARD_HEIGHT_PX * scale
             )
+        }
 
-        TargetKind.HOST, TargetKind.UNKNOWN ->
+        TargetKind.HOST, TargetKind.UNKNOWN -> {
+            // 宿主可能比控件宽/高（实测 380×68.39 包住 300×65）：
+            // 控件左对齐、垂直居中，宽高都不超过宿主自身。
+            val w = minOf(width, WIDGET_STANDARD_WIDTH_PX).coerceAtLeast(60f)
+            val h = minOf(height, WIDGET_STANDARD_HEIGHT_PX).coerceAtLeast(32f)
             WidgetBox(
                 left = left,
-                top = top + (height - WIDGET_STANDARD_HEIGHT_PX) / 2f,
-                width = minOf(width, WIDGET_STANDARD_WIDTH_PX),
-                height = WIDGET_STANDARD_HEIGHT_PX
+                top = top + (height - h) / 2f,
+                width = w,
+                height = h
             )
+        }
+    }
+
+    /** 复选框靶点的点击落点：直接取复选框本体中心，再在框内做小幅抖动。 */
+    fun checkboxPoint(step: Int): Pair<Float, Float> {
+        val scale = (minOf(width, height) / 24f).coerceIn(WIDGET_MIN_SCALE, WIDGET_MAX_SCALE)
+        val (dx, dy) = LABEL_JITTER[step.mod(LABEL_JITTER.size)]
+        val maxDx = (width / 2f - 1.5f).coerceAtLeast(0f)
+        val maxDy = (height / 2f - 1.5f).coerceAtLeast(0f)
+        val x = (centerX + (dx * scale).coerceIn(-maxDx, maxDx))
+            .coerceIn(left + 1f, left + width - 1f)
+        val y = (centerY + (dy * scale).coerceIn(-maxDy, maxDy))
+            .coerceIn(top + 1f, top + height - 1f)
+        return x to y
     }
 
     val isPlausible: Boolean
@@ -182,19 +217,46 @@ data class WidgetBox(
     val height: Float
 ) {
     /**
+     * 控件相对标准 300×65 的缩放比（仅用于复选框还原与诊断）。
+     *
+     * 注意：Turnstile iframe 内部 label 带是固定 CSS px 布局，帧宽从 300 压到
+     * 288 时内部仍是 9..139（2026-12 CDP 实测），因此 label 带按实际宽高
+     * **夹取**而不是等比缩放。
+     */
+    val scale: Float
+        get() {
+            val sw = if (width > 0f) width / WIDGET_STANDARD_WIDTH_PX else 1f
+            val sh = if (height > 0f) height / WIDGET_STANDARD_HEIGHT_PX else 1f
+            return minOf(sw, sh).coerceIn(WIDGET_MIN_SCALE, WIDGET_MAX_SCALE)
+        }
+
+    /** label 带垂直高度：标准 24px，控件矮于 28px 时收窄，避免越出帧。 */
+    private val bandHeight: Float get() = LABEL_BAND_HEIGHT_PX.coerceAtMost((height - 4f).coerceAtLeast(4f))
+
+    /** label 带垂直中心：标准控件居中；高控件（compact 布局）锚在顶部 32.5px 处。 */
+    private val bandCenterY: Float
+        get() {
+            val raw = if (height <= 80f) top + height / 2f else top + CHECKBOX_CENTER_Y_PX
+            val half = bandHeight / 2f
+            return raw.coerceIn(top + half, (top + height - half).coerceAtLeast(top + half))
+        }
+
+    /**
      * 可点击 label 带在 layout viewport 中的横坐标区间。
      *
-     * 左边界固定 `left+9`；右边界取 `left+139`，但窄于 145px 的控件会被夹到
-     * `left+width-8`，避免落在帧外。
+     * 左边界 `left+9`（极窄控件按 10% 宽收）；右边界取 `left+139`，但始终夹在
+     * 控件右缘内（留 8px），避免落在帧外。标准 300×65 上仍是 left+9 .. left+139。
      */
-    val labelLeft: Float get() = left + LABEL_BAND_LEFT_PX
-    val labelRight: Float get() = left + minOf(LABEL_BAND_RIGHT_PX, width - 8f)
+    val labelLeft: Float get() = left + minOf(LABEL_BAND_LEFT_PX, width * 0.1f).coerceAtLeast(1f)
+    val labelRight: Float
+        get() = left + minOf(LABEL_BAND_RIGHT_PX, (width - 8f).coerceAtLeast(1f))
+            .coerceAtLeast(labelLeft + 1f)
 
     /** label 带垂直中心 = 控件垂直中心（实测 32.5 / 65）。 */
-    val labelCenterY: Float get() = top + height / 2f
+    val labelCenterY: Float get() = bandCenterY
 
-    val labelTop: Float get() = labelCenterY - LABEL_BAND_HEIGHT_PX / 2f
-    val labelBottom: Float get() = labelCenterY + LABEL_BAND_HEIGHT_PX / 2f
+    val labelTop: Float get() = bandCenterY - bandHeight / 2f
+    val labelBottom: Float get() = bandCenterY + bandHeight / 2f
 
     /** label 带横向中心：300px 帧上 = left+74。 */
     val labelCenterX: Float get() = (labelLeft + labelRight) / 2f
@@ -202,12 +264,15 @@ data class WidgetBox(
     /**
      * 第 [step] 次点击的落点（CSS px，layout viewport）。
      *
-     * 抖动后仍在 label 带内夹取，保证不会漂到「隐私 · 帮助」链接或 CLOUDFLARE 徽标上。
+     * 抖动后仍在 label 带内夹取，保证不会漂到「隐私 · 帮助」链接或
+     * CLOUDFLARE 徽标上，也不会因为控件变小而越界。
      */
     fun labelPoint(step: Int): Pair<Float, Float> {
         val (dx, dy) = LABEL_JITTER[step.mod(LABEL_JITTER.size)]
-        val x = (labelCenterX + dx).coerceIn(labelLeft + 2f, labelRight - 2f)
-        val y = (labelCenterY + dy).coerceIn(labelTop + 2f, labelBottom - 2f)
+        val insetX = minOf(2f, (labelRight - labelLeft) / 4f).coerceAtLeast(0f)
+        val insetY = minOf(2f, (labelBottom - labelTop) / 4f).coerceAtLeast(0f)
+        val x = (labelCenterX + dx).coerceIn(labelLeft + insetX, labelRight - insetX)
+        val y = (labelCenterY + dy).coerceIn(labelTop + insetY, labelBottom - insetY)
         return x to y
     }
 }
@@ -410,7 +475,12 @@ object CloudflareChallengeSolver {
         step: Int = 0
     ): Pair<Float, Float>? {
         if (action != ChallengeAction.TOUCH_LABEL) return null
-        val box = probe.widgetBox() ?: return null
+        val target = probe.bestTarget() ?: return null
+        // 复选框本体可点：直接打它的几何中心，不依赖固定 label 带。
+        if (target.kind == TargetKind.SHADOW_CHECKBOX || target.kind == TargetKind.LIGHT_CHECKBOX) {
+            return target.checkboxPoint(step)
+        }
+        val box = target.widgetBox()
         return box.labelPoint(step)
     }
 
@@ -583,18 +653,30 @@ const val CF_PROBE_JS: String =
         "for(var j=0;j<lf.length;j++)if(isCF(lf[j]))add('iframe',lf[j]);" +
         "var lc=document.querySelectorAll('input[type=checkbox]');" +
         "for(var k=0;k<lc.length;k++)add('cb',lc[k]);" +
+        "var tcs=document.querySelectorAll('[class*=cf-turnstile],[data-sitekey],iframe[title*=Turnstile],iframe[title*=Cloudflare]');" +
+        "for(var q=0;q<tcs.length;q++){" +
+        "var te=tcs[q];if(te.tagName==='IFRAME'&&!isCF(te)){" +
+        "var ts=String(te.getAttribute('src')||'').toLowerCase();" +
+        "if(ts.indexOf('challenges.cloudflare.com')<0)continue;}" +
+        "var tb=te.getBoundingClientRect();" +
+        "if(te.tagName!=='IFRAME'&&(tb.width<100||tb.height<32))continue;" +
+        "if(te.tagName!=='IFRAME'){" +
+        "var inner=te.querySelector('iframe');" +
+        "if(inner&&isCF(inner))add('iframe',inner);" +
+        "}else add('iframe',te);}" +
         "var all=document.querySelectorAll('div,span,section,form,td,p,label');" +
+        "var hostPicked=false;" +
         "for(var m=0;m<all.length;m++){" +
         "var el=all[m];" +
         "if(el.childElementCount!==0)continue;" +
         "if((el.textContent||'').trim().length!==0)continue;" +
         "var b=el.getBoundingClientRect();" +
-        "if(b.width<100||b.height<44||b.height>110)continue;" +
+        "if(b.width<100||b.height<44||b.height>140)continue;" +
         "if(b.width/b.height<1.2)continue;" +
         "if(!painted(el,b))continue;" +
         "var hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);" +
         "if(hit!==el&&!(hit&&el.contains(hit)))continue;" +
-        "add('host',el);break;}" +
+        "add('host',el);hostPicked=true;break;}" +
         "return o.join(';')+(T.length?';'+T.join(';'):'');" +
         "}catch(e){return 'ERR';}})()"
 
