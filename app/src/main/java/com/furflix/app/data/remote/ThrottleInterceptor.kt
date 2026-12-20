@@ -6,21 +6,17 @@ import okhttp3.Response
 import java.io.IOException
 
 /**
- * OkHttp 侧的节流落点：把 [ScrapeThrottle] 的 AIMD 窗口 + 均匀节律套到**每一次**
- * 出站调用上（含登录、翻页、二进制、媒体、下载），而不必在每个调用点手写
- * `withPermit`——少一处遗漏就是一个绕过限速的口子。
+ * OkHttp 侧的节流落点：把 [ScrapeThrottle] 的 AIMD 窗口 + 优先级调度 + 均匀节律
+ * 套到**每一次**出站调用上（含登录、翻页、二进制、媒体、下载）。
  *
- * 车道由客户端决定：
- *  - 文档抓取客户端传 [ScrapeThrottle.Lane.DOCUMENT]（拟人导航节律）；
- *  - 图片/媒体/下载客户端传 [ScrapeThrottle.Lane.ASSET]（浏览器并发拉资源的高吞吐车道）。
+ * 优先级读取规则：
+ *  - 优先读 OkHttp `request.tag(ScrapeThrottle.Priority::class.java)`；
+ *  - 默认 [ScrapeThrottle.Priority.FOREGROUND]（用户可见交互请求）；
+ *  - 后台预热/预填请求（如 `CardStatsPrefetcher`、`GalleryThumbnailPreheater`、后页预加载）
+ *    标记为 [ScrapeThrottle.Priority.BACKGROUND]，在前台点击到来时自动让出并发与带宽。
  *
- * 只对 FA 域生效：第三方主机（翻译 API、视频嵌入站点）有自己的配额模型，
- * 套用站内节律只会无谓拖慢。
- *
- * 归档按**响应状态**判定（不是按异常）：拦截器拿到的是正常 `Response`，
- * 429/5xx/CF 判决在这里就能读出并立刻收缩窗口，比等上层抛异常更早一步。
- * 作为 OkHttp 的 application interceptor，它在 [RetryInterceptor] 内层，
- * 每次重试都会重新取一次许可——「原地重试」不会绕过限速。
+ * 取消感知：在等待惩罚窗/窗口/节律期间即时检查 `chain.call().isCanceled()`，切页或取消
+ * 立即释放工作线程，不占并发名额也不记入失败惩罚。
  */
 class ThrottleInterceptor(
     private val lane: ScrapeThrottle.Lane = ScrapeThrottle.Lane.DOCUMENT,
@@ -32,16 +28,29 @@ class ThrottleInterceptor(
         if (faHostOnly && !FaMediaClient.isFaHost(request.url.host)) {
             return chain.proceed(request)
         }
-        // 拦截器运行在 OkHttp 自己的线程池：runBlocking 只阻塞该工作线程，
-        // 不牵动主线程（FaMediaClient 的 CF 过盾已在用同一模式）。
+        val call = chain.call()
+        if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+            throw IOException("Canceled")
+        }
+        val priority = request.tag(ScrapeThrottle.Priority::class.java)
+            ?: ScrapeThrottle.Priority.FOREGROUND
+
         return runBlocking {
-            ScrapeThrottle.acquire(lane)
+            ScrapeThrottle.acquire(
+                lane = lane,
+                priority = priority,
+                isCanceled = { call.isCanceled() }
+            )
             val started = System.currentTimeMillis()
             val response: Response
             try {
                 response = chain.proceed(request)
             } catch (e: IOException) {
-                ScrapeThrottle.onFailure(lane)
+                if (call.isCanceled() || e.message?.contains("Canceled", ignoreCase = true) == true) {
+                    ScrapeThrottle.onCanceled(lane)
+                } else {
+                    ScrapeThrottle.onFailure(lane)
+                }
                 throw e
             } catch (e: Throwable) {
                 ScrapeThrottle.onFailure(lane)
@@ -54,8 +63,7 @@ class ThrottleInterceptor(
                 mitigated == "challenge" -> ScrapeThrottle.onThrottled(lane, hardBlock = false)
                 response.code == 429 -> ScrapeThrottle.onThrottled(lane, hardBlock = false)
                 response.code == 513 -> ScrapeThrottle.onThrottled(lane, hardBlock = true)
-                // FA 应用层限流错误页（503，实测第 4/7 次连发命中，无 Retry-After）：
-                // 视同限流信号立即收缩窗口进惩罚窗，而不是每 3 次才 shrink 的 onFailure
+                // FA 应用层限流错误页（503，无 Retry-After）：立即收缩窗口进惩罚窗
                 response.code == 503 -> {
                     val isFaError = runCatching { response.peekBody(2_048).string() }
                         .getOrDefault("")

@@ -93,6 +93,7 @@ class RetryInterceptor(
 
         var response: Response? = null
         var lastError: IOException? = null
+        var fastRetriedStaleReset = false
         repeat(attempts) { attempt ->
             if (call.isCanceled() || Thread.currentThread().isInterrupted) {
                 response?.close()
@@ -141,17 +142,25 @@ class RetryInterceptor(
                 response = candidate
                 return candidate
             } catch (e: IOException) {
-                if (isCallCanceled(call, e)) {
+                if (isCallCanceled(call, e) || e is CrawlerBodyLimitException) {
                     throw e
                 }
                 lastError = e
                 if (attempt < attempts - 1) {
-                    val backoffMs = backoffFor(attempt)
+                    val staleReset = !fastRetriedStaleReset && isStalePooledStreamError(e)
+                    val backoffMs = if (staleReset) {
+                        fastRetriedStaleReset = true
+                        0L
+                    } else {
+                        backoffFor(attempt)
+                    }
                     AppLog.warning(
                         "HttpRetry",
                         "IO ${e.javaClass.simpleName} retry ${attempt + 1}/$maxRetries in ${backoffMs}ms: $url (${e.message})"
                     )
-                    sleepCancellable(call, backoffMs)
+                    if (backoffMs > 0L) {
+                        sleepCancellable(call, backoffMs)
+                    }
                 } else {
                     AppLog.error(
                         "HttpRetry",
@@ -180,6 +189,21 @@ class RetryInterceptor(
         if (call.isCanceled() || Thread.currentThread().isInterrupted) return true
         val msg = error.message ?: return false
         return msg.contains("Canceled", ignoreCase = true)
+    }
+
+    /**
+     * 连接池陈旧连接引发的 HTTP/2 流重置或半关闭 EOF：首次允许 0ms 立即切新连接重发，
+     * 省去无谓的 300ms 退避等待（单次调用最多快重一次，避免雪崩）。
+     */
+    private fun isStalePooledStreamError(error: IOException): Boolean {
+        val name = error.javaClass.simpleName
+        if (name == "StreamResetException" || name == "ConnectionShutdownException") {
+            return true
+        }
+        val msg = error.message.orEmpty()
+        return msg.contains("unexpected end of stream", ignoreCase = true) ||
+            msg.contains("ERR_HTTP2_PING_FAILED", ignoreCase = true) ||
+            msg.contains("ERR_QUIC_PROTOCOL_ERROR", ignoreCase = true)
     }
 
     private fun sleepCancellable(call: okhttp3.Call, totalMs: Long) {

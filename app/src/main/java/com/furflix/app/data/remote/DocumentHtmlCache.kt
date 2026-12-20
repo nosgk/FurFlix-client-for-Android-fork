@@ -250,6 +250,19 @@ internal class DocumentHtmlCache(
             return if (maxAge > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else maxAge * 1000L
         }
 
+        /**
+         * 进程内按会话指纹隔离的短窗私有缓存准入判定：
+         *  - `no-store` 与显式 `max-age=0` 一律禁止写入并驱逐旧条目；
+         *  - FA 全站 7 类页面均回 `Cache-Control: no-cache`（意在禁止共享 CDN/代理缓存用户态
+         *    HTML），本缓存严格按完整 Cookie SHA-256 指纹隔离、仅存于进程内存 25–180s，
+         *    且收藏/关注/刷新/登出时显式驱逐，允许缓存以消除秒级回访的 380ms 整页往返。
+         */
+        fun allowsPrivateShortCache(directive: Cacheability, maxAgeMs: Long?): Boolean {
+            if (directive == Cacheability.NO_STORE) return false
+            if (maxAgeMs != null && maxAgeMs <= 0L) return false
+            return true
+        }
+
         private fun fingerprint(cookieHeader: String): String {
             if (cookieHeader.isEmpty()) return "anon"
             val digest = java.security.MessageDigest.getInstance("SHA-256")

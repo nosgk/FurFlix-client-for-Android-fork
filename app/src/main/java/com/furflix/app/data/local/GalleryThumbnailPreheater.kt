@@ -36,14 +36,15 @@ data class ThumbnailWarmingSpec(
 /**
  * 后台静默缩略图预热器：
  * - 严格只预热缩略图（[Submission.thumbnailUrl] 协商档位），绝不触碰详情原图；
- * - 单页内限制最大并发为 [MAX_CONCURRENT_THUMBNAILS]（5 路），避免打满网络与内存；
+ * - 单页内限制最大并发为 [MAX_CONCURRENT_THUMBNAILS]（10 路，适配 HTTP/2 & HTTP/3 多路复用），
+ *   并透传 [com.furflix.app.data.remote.ScrapeThrottle.Priority.BACKGROUND] 让前台可视卡片随时抢占；
  * - 全局内存 Set 去重，跳过已预热过的同 URL+保真口径缩略图；
  * - 单张失败按 [ThumbnailRetryPolicy] 自动补拉（1.5s/3.5s/6s + 抖动）；补拉耗尽后
  *   只忽略该张，绝不阻塞整页/后续页预热；响应协程取消立即中止（含重试等待）。
  */
 object GalleryThumbnailPreheater {
 
-    const val MAX_CONCURRENT_THUMBNAILS = 5
+    const val MAX_CONCURRENT_THUMBNAILS = 10
 
     /**
      * 单张缩略图预热的等待上限（2026-11-30 由 6s 收紧）：超过 5s 视为本次失败，
@@ -134,13 +135,15 @@ object GalleryThumbnailPreheater {
                         .diskCacheKey(item.url)
                         .apply {
                             if (!spec.thumbnailFidelity) memoryCacheKey(item.url)
-                            if (item.nativeUrl.isNotBlank()) {
-                                httpHeaders(
-                                    NetworkHeaders.Builder()
-                                        .set(DynamicThumbnail.NATIVE_THUMB_HEADER, item.nativeUrl)
-                                        .build()
+                            val headersBuilder = NetworkHeaders.Builder()
+                                .set(
+                                    com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_HEADER,
+                                    com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_BACKGROUND
                                 )
+                            if (item.nativeUrl.isNotBlank()) {
+                                headersBuilder.set(DynamicThumbnail.NATIVE_THUMB_HEADER, item.nativeUrl)
                             }
+                            httpHeaders(headersBuilder.build())
                         }
                         .applyFidelity(spec.thumbnailFidelity)
                         .build()

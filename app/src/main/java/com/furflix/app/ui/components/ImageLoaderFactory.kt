@@ -45,8 +45,9 @@ object ImageLoaderFactory {
         }
     }
 
-    /** CF 验证通过后驱逐图片链路连接池，避免旧 TCP 连接带着被拒历史继续 403。 */
+    /** CF 验证通过后驱逐图片链路连接池与原生 HTTP/3 引擎，避免旧连接带着被拒历史继续 403。 */
     fun evictConnectionPool() {
+        com.furflix.app.data.remote.ScraperTransport.evictAll()
         runCatching { okHttpClient?.connectionPool?.evictAll() }
         AppLog.debug("HttpImage", "Image connection pool evicted")
     }
@@ -60,10 +61,22 @@ object ImageLoaderFactory {
         AppLog.info("HttpImage", "ImageLoader reset (memory+disk cache and pool cleared)")
     }
 
+    private fun resolvePriority(original: Request): com.furflix.app.data.remote.ScrapeThrottle.Priority {
+        val header = original.header(com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_HEADER)
+        return if (header.equals(com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_BACKGROUND, ignoreCase = true)) {
+            com.furflix.app.data.remote.ScrapeThrottle.Priority.BACKGROUND
+        } else {
+            com.furflix.app.data.remote.ScrapeThrottle.Priority.FOREGROUND
+        }
+    }
+
     private fun buildFaImageRequest(original: Request): Request {
         val host = original.url.host
+        val priority = resolvePriority(original)
         val builder = original.newBuilder()
             .removeHeader(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
+            .removeHeader(com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_HEADER)
+            .tag(com.furflix.app.data.remote.ScrapeThrottle.Priority::class.java, priority)
             .header("User-Agent", UserAgent.requestUa())
             .header("Referer", "https://www.furaffinity.net/")
         // 图片端 Fetch Metadata 拟真：*.furaffinity.net 为 same-site，其余域为 cross-site，
@@ -183,14 +196,11 @@ object ImageLoaderFactory {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(25, TimeUnit.SECONDS)
-            // 连接池保活对齐并发上限：快速滑动/回滚时 t.furaffinity.net 的空闲
-            // 连接仍在池内，省去反复 TCP+TLS 握手（首字节可提前数百毫秒）
-            .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
-            // 画廊缩略图几乎全在 t.furaffinity.net 单一 host：OkHttp 默认每 host
-            // 5 并发会让首屏互相排队，提到 16 保障当前浏览画面优先吃满带宽
+            // 画廊缩略图几乎全在 t.furaffinity.net 单一 host：对齐 ASSET.max=24 与
+            // HTTP/2 & HTTP/3 多路复用，释放首屏图墙与预热的吞吐能力
             .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 48
-                maxRequestsPerHost = 12
+                maxRequests = 64
+                maxRequestsPerHost = 24
             })
             .addInterceptor { chain ->
                 // 前后台联动闸门（必须最先挂）：退到后台时一切图片网络请求在
@@ -223,6 +233,7 @@ object ImageLoaderFactory {
                 } else {
                     original.newBuilder()
                         .removeHeader(com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER)
+                        .removeHeader(com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_HEADER)
                         .build()
                 }
                 val startedAt = System.currentTimeMillis()
@@ -288,8 +299,8 @@ object ImageLoaderFactory {
             // 资源车道节流挂最内层：图片 CF 过盾等待不占窗口名额，
             // 每次真实取图（含缩略图多档降级与 CF 重试）都单独取许可
             .addInterceptor(com.furflix.app.data.remote.ThrottleInterceptor(lane = com.furflix.app.data.remote.ScrapeThrottle.Lane.ASSET))
-            // br/gzip 解压链同样挂在最内层：外层 CF 判定读到的必须是已解压文本
-            .also { com.furflix.app.data.remote.Compression.install(it) }
+            // 统一传输底座挂最内层：API 34+ 原生 HTTP/3 QUIC，其余回落 OkHttp + Zstd/Br/Gzip + 共享 DNS/池
+            .also { com.furflix.app.data.remote.ScraperTransport.install(it) }
             .build()
         okHttpClient = client
 

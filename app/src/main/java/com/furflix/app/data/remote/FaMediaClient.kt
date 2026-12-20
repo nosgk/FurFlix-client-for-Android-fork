@@ -4,7 +4,6 @@ import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.log.LogHttpSummary
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -29,7 +28,6 @@ object FaMediaClient {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -81,7 +79,7 @@ object FaMediaClient {
             // 节流挂在最内层：CF 挑战等待（可能数十秒）不占资源车道的并发名额，
             // 而每次真实取流与 CF 后重试各取一次许可（重试不得绕过限速）
             .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.ASSET))
-            .also { Compression.install(it) }
+            .also { ScraperTransport.install(it) }
             .build()
     }
 
@@ -107,6 +105,7 @@ object FaMediaClient {
 
     /** CF 验证通过后驱逐媒体链路连接池。 */
     fun evictConnectionPool() {
+        ScraperTransport.evictAll()
         runCatching { httpClient.connectionPool.evictAll() }
         AppLog.debug("HttpMedia", "Media connection pool evicted")
     }

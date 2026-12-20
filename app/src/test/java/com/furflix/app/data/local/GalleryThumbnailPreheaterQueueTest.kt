@@ -20,8 +20,8 @@ class GalleryThumbnailPreheaterQueueTest {
     )
 
     @Test
-    fun `warmWithBoundedPool caps active concurrency at 5 and isolates single failure`() = runBlocking {
-        val items = (1..16).map { sub(it.toString()) }
+    fun `warmWithBoundedPool caps active concurrency at MAX_CONCURRENT_THUMBNAILS and isolates single failure`() = runBlocking {
+        val items = (1..24).map { sub(it.toString()) }
         val active = AtomicInteger(0)
         val peak = AtomicInteger(0)
         val warmedIds = ConcurrentHashMap.newKeySet<String>()
@@ -56,8 +56,9 @@ class GalleryThumbnailPreheaterQueueTest {
             onSubmissionWarmed = { id -> warmedIds.add(id) }
         )
 
-        assertTrue("Expected bounded concurrency <= 5, got ${peak.get()}", peak.get() in 1..5)
-        assertEquals(14, warmedIds.size)
+        val maxConc = GalleryThumbnailPreheater.MAX_CONCURRENT_THUMBNAILS
+        assertTrue("Expected bounded concurrency <= $maxConc, got ${peak.get()}", peak.get() in 1..maxConc)
+        assertEquals(22, warmedIds.size)
         assertEquals(2, result.failedCount)
         assertTrue("4" !in warmedIds)
         assertTrue("9" !in warmedIds)

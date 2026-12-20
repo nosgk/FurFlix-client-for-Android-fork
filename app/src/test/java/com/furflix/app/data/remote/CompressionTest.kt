@@ -32,8 +32,11 @@ import org.junit.Test
 class CompressionTest {
 
     @Test
-    fun `chain advertises br and gzip in that order`() {
-        assertEquals("br,gzip", Compression.advertisedEncodings())
+    fun `chain advertises br and gzip (and zstd when native codec available)`() {
+        val expected = if (Compression.isZstdAvailable) "zstd,br,gzip" else "br,gzip"
+        assertEquals(expected, Compression.advertisedEncodings())
+        assertTrue(Compression.supportsBrotli())
+        assertEquals(Compression.isZstdAvailable, Compression.supportsZstd())
     }
 
     @Test
@@ -98,7 +101,7 @@ class CompressionTest {
         val builder = OkHttpClient.Builder()
         Compression.install(builder)
         Compression.install(builder)
-        assertEquals(1, builder.interceptors().count { it === okhttp3.brotli.BrotliInterceptor })
+        assertEquals(1, builder.interceptors().count { it is okhttp3.CompressionInterceptor })
     }
 
     @Test

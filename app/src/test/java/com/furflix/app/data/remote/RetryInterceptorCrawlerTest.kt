@@ -117,4 +117,49 @@ class RetryInterceptorCrawlerTest {
         val body = "hello".toResponseBody()
         assertEquals("hello", body.readBoundedText(50))
     }
+
+    @Test
+    fun `body limit exception is never retried`() {
+        val hits = intArrayOf(0)
+        val client = OkHttpClient.Builder()
+            .addInterceptor(RetryInterceptor(maxRetries = 3, jitterMs = { 0L }))
+            .addInterceptor {
+                hits[0]++
+                throw CrawlerBodyLimitException(1024)
+            }
+            .build()
+        val err = runCatching {
+            client.newCall(Request.Builder().url("https://www.furaffinity.net/view/1/").build()).execute()
+        }.exceptionOrNull()
+        assertTrue("超限异常应原样抛出", err is CrawlerBodyLimitException)
+        assertEquals("超限正文重试无意义，只允许 1 次尝试", 1, hits[0])
+    }
+
+    @Test
+    fun `stale pooled stream reset performs immediate 0ms fast retry`() {
+        val hits = intArrayOf(0)
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                RetryInterceptor(
+                    maxRetries = 2,
+                    backoffScheduleMs = longArrayOf(2_000L),
+                    jitterMs = { 0L }
+                )
+            )
+            .addInterceptor { chain ->
+                val attempt = hits[0]++
+                if (attempt == 0) {
+                    throw java.io.EOFException("unexpected end of stream on https://www.furaffinity.net/")
+                }
+                statusResponse(chain.request(), 200, "recovered")
+            }
+            .build()
+        val started = System.currentTimeMillis()
+        client.newCall(Request.Builder().url("https://www.furaffinity.net/browse/").build()).execute().use { resp ->
+            val elapsed = System.currentTimeMillis() - started
+            assertEquals(200, resp.code)
+            assertEquals(2, hits[0])
+            assertTrue("陈旧连接重置应走 0ms 快重而非等待 2000ms，实测=${elapsed}ms", elapsed < 1_000L)
+        }
+    }
 }

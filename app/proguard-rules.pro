@@ -18,6 +18,13 @@
 # Keep JSoup
 -keeppackagenames org.jsoup.nodes
 
+# Android 14+ (API 34+) native HTTP/3 QUIC HttpEngine (guarded by SDK_INT >= 34)
+-dontwarn android.net.http.**
+
+# OkHttp Zstd (zstd-kmp JNI bindings)
+-keep class com.squareup.zstd.** { *; }
+-dontwarn com.squareup.zstd.**
+
 # PDFBox-Android:字体/字形资源与 JNI 桥接靠反射与资源名定位,R8 重命名或
 # 收缩会让它加载标准字体时抛异常(表现为 PDF 文本抽取整篇失败)。
 # BouncyCastle 同为反射驱动(加密 PDF 的安全处理器),一并保留签名与注解。

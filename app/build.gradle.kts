@@ -134,19 +134,18 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-gif:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.squareup.okhttp3:logging-interceptor:5.5.1")
-    // br 解压：OkHttp 5.5 起提供 CompressionInterceptor，官方 okhttp-brotli 把
-    // Brotli + Gzip 一起装进同一条解压链（见 BrotliInterceptor 的构造：
-    // arrayOf(Brotli, Gzip)），所以引用它之后仍能解 FA 可能返回的 gzip。
-    // 实测 FA 对任何含 br 的 Accept-Encoding 都返回 Content-Encoding: br，
-    // 对只有 gzip 的请求返回 gzip——两种编码都必须能解。
+    // br + zstd + gzip 解压：OkHttp 5.5 起提供 CompressionInterceptor，联合装配
+    // Zstd + Brotli + Gzip 三套解码器（OkHttp 降级路径使用；Android 14+ HttpEngine
+    // 路径由系统原生 C++ 引擎负责 br/gzip/HTTP3 协商）。
     implementation("com.squareup.okhttp3:okhttp-brotli:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.5.1")
 
-    implementation("org.jsoup:jsoup:1.22.2")
+    implementation("org.jsoup:jsoup:1.24.1")
 
     // PDF 文本层抽取（文档查看器：复制/翻译 PDF 文字）。系统 PdfRenderer 只能
     // 栅格化页面、拿不到文字，故引 Apache PDFBox 的 Android 移植版（Apache 2.0）。

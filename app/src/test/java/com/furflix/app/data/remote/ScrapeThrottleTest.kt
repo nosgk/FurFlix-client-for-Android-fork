@@ -196,4 +196,43 @@ class ScrapeThrottleTest {
         ScrapeThrottle.onSuccess(doc)
         assertTrue(ScrapeThrottle.currentWindow(doc) > shrunk)
     }
+
+    @Test
+    fun `ewma rtt tracks latency smoothly`() {
+        ScrapeThrottle.resetForTest(FakeClock())
+        runBlocking { ScrapeThrottle.acquire(doc) }
+        ScrapeThrottle.onSuccess(doc, 200L)
+        assertEquals(200L, ScrapeThrottle.stats(doc).ewmaRttMs)
+        runBlocking { ScrapeThrottle.acquire(doc) }
+        ScrapeThrottle.onSuccess(doc, 400L)
+        // (200 * 3 + 400) / 4 = 250
+        assertEquals(250L, ScrapeThrottle.stats(doc).ewmaRttMs)
+    }
+
+    @Test
+    fun `canceled acquire aborts immediately without leaking in-flight permit`() = runBlocking {
+        val clock = FakeClock()
+        ScrapeThrottle.resetForTest(clock)
+        ScrapeThrottle.setPenaltyForTest(clock.now + 10_000L)
+        var checks = 0
+        val error = runCatching {
+            ScrapeThrottle.acquire(
+                lane = doc,
+                priority = ScrapeThrottle.Priority.FOREGROUND,
+                isCanceled = { ++checks >= 2 }
+            )
+        }.exceptionOrNull()
+        assertTrue("取消应立即抛 IOException: $error", error is java.io.IOException)
+        assertEquals("取消不得泄漏并发名额", 0, ScrapeThrottle.stats(doc).inFlight)
+    }
+
+    @Test
+    fun `withScrapePriority propagates priority through coroutine context`() = runBlocking {
+        assertEquals(ScrapeThrottle.Priority.FOREGROUND, currentScrapePriority())
+        val inside = withScrapePriority(ScrapeThrottle.Priority.BACKGROUND) {
+            currentScrapePriority()
+        }
+        assertEquals(ScrapeThrottle.Priority.BACKGROUND, inside)
+        assertEquals(ScrapeThrottle.Priority.FOREGROUND, currentScrapePriority())
+    }
 }

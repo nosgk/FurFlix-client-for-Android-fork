@@ -17,11 +17,15 @@ import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.SearchFilters
 import com.furflix.app.data.remote.CloudflareGate
+import com.furflix.app.data.remote.ScrapeThrottle
+import com.furflix.app.data.remote.withScrapePriority
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -469,70 +473,126 @@ class GalleryPaginationController(
             emitState()
 
             var lastFetchFailure: String? = null
+            // 流水线预取槽：预热第 k 页缩略图（t.furaffinity.net）的同时，后台并发拉取第 k+1 页 HTML
+            // （www.furaffinity.net），两个主机与两条限速车道（ASSET/DOCUMENT）完全重叠消除串行空等
+            var prefetchedPageNum: Int? = null
+            var prefetchedDeferred: Deferred<Result<GalleryPagePayload>>? = null
             try {
-                for ((index, targetPage) in targetPages.withIndex()) {
-                    if (!isActive || ctxKey != currentContextKey) break
-                    AppLifecycleTracker.suspendUntilForeground()
+                withScrapePriority(ScrapeThrottle.Priority.BACKGROUND) {
+                    for ((index, targetPage) in targetPages.withIndex()) {
+                        if (!isActive || ctxKey != currentContextKey) break
+                        AppLifecycleTracker.suspendUntilForeground()
 
-                    if (index > 0) {
-                        delay(PRELOAD_PAGE_THROTTLE_MS)
-                    }
+                        val pendingDeferred = if (prefetchedPageNum == targetPage) {
+                            val d = prefetchedDeferred
+                            prefetchedPageNum = null
+                            prefetchedDeferred = null
+                            d
+                        } else {
+                            prefetchedDeferred?.cancel()
+                            prefetchedPageNum = null
+                            prefetchedDeferred = null
+                            null
+                        }
 
-                    val cursorUrl = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
-                        resolveCursorForPage(ctxKey, targetPage, fetcher)
-                    } else {
-                        null
-                    }
-                    if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1 && cursorUrl == null) {
-                        reachedEndByPreload = true
-                        break
-                    }
+                        val payload = if (pendingDeferred != null) {
+                            val outcome = pendingDeferred.await()
+                            outcome.getOrElse { e ->
+                                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                                preloadFailedPages++
+                                preloadCompleted = index + 1
+                                lastFetchFailure = if (e is TimeoutCancellationException) {
+                                    context.getString(R.string.gallery_preload_error_timeout)
+                                } else {
+                                    formatError(e)
+                                }
+                                if (currentMode == GalleryPaginationMode.CURSOR) break
+                                emitState()
+                                continue
+                            }
+                        } else {
+                            if (index > 0) {
+                                delay(PRELOAD_PAGE_THROTTLE_MS)
+                            }
+                            val cursorUrl = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
+                                resolveCursorForPage(ctxKey, targetPage, fetcher)
+                            } else {
+                                null
+                            }
+                            if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1 && cursorUrl == null) {
+                                reachedEndByPreload = true
+                                break
+                            }
+                            try {
+                                awaitPageFetch(targetPage, cursorUrl, fetcher)
+                            } catch (e: TimeoutCancellationException) {
+                                preloadFailedPages++
+                                preloadCompleted = index + 1
+                                lastFetchFailure = context.getString(R.string.gallery_preload_error_timeout)
+                                if (currentMode == GalleryPaginationMode.CURSOR) break
+                                emitState()
+                                continue
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                preloadFailedPages++
+                                preloadCompleted = index + 1
+                                lastFetchFailure = formatError(e)
+                                if (currentMode == GalleryPaginationMode.CURSOR) break
+                                emitState()
+                                continue
+                            }
+                        }
+                        if (ctxKey != currentContextKey) break
 
-                    val payload = try {
-                        awaitPageFetch(targetPage, cursorUrl, fetcher)
-                    } catch (e: TimeoutCancellationException) {
-                        preloadFailedPages++
+                        if (payload.submissions.isEmpty() && !payload.hasNext) {
+                            reachedEndByPreload = true
+                            break
+                        }
+
+                        cache.putPreloadedPage(ctxKey, payload)
+
+                        // 若仍有后续目标页且服务端报告 hasNext：立即异步启动下一页 HTML 预取，
+                        // 与当前页 72 张缩略图预热并行执行（游标模式直接复用本页刚返回的 payload.nextUrl）
+                        val nextTargetPage = targetPages.getOrNull(index + 1)
+                        val nextCursor = if (currentMode == GalleryPaginationMode.CURSOR) payload.nextUrl else null
+                        val canPipelineNext = nextTargetPage != null &&
+                            payload.hasNext &&
+                            (currentMode != GalleryPaginationMode.CURSOR || nextCursor != null)
+                        if (canPipelineNext) {
+                            prefetchedPageNum = nextTargetPage
+                            prefetchedDeferred = async {
+                                delay(PRELOAD_PAGE_THROTTLE_MS)
+                                AppLifecycleTracker.suspendUntilForeground()
+                                try {
+                                    Result.success(awaitPageFetch(nextTargetPage, nextCursor, fetcher))
+                                } catch (e: CancellationException) {
+                                    if (e is TimeoutCancellationException) Result.failure(e) else throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            }
+                        }
+
+                        val warmResult = GalleryThumbnailPreheater.warmPageThumbnails(
+                            context = context,
+                            submissions = payload.submissions,
+                            spec = warmingSpec
+                        ) { subId ->
+                            cache.markThumbWarmed(ctxKey, targetPage, subId)
+                        }
+                        preloadFailedThumbs += warmResult.failedCount
+                        if (ctxKey != currentContextKey) break
+                        cache.markPagePreheatCompleted(ctxKey, targetPage)
+                        GalleryPageCache.persistAsync(context)
                         preloadCompleted = index + 1
-                        lastFetchFailure = context.getString(R.string.gallery_preload_error_timeout)
-                        if (currentMode == GalleryPaginationMode.CURSOR) break
+                        if (!payload.hasNext) {
+                            reachedEndByPreload = true
+                            emitState()
+                            break
+                        }
                         emitState()
-                        continue
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        preloadFailedPages++
-                        preloadCompleted = index + 1
-                        lastFetchFailure = formatError(e)
-                        if (currentMode == GalleryPaginationMode.CURSOR) break
-                        emitState()
-                        continue
                     }
-                    if (ctxKey != currentContextKey) break
-
-                    if (payload.submissions.isEmpty() && !payload.hasNext) {
-                        reachedEndByPreload = true
-                        break
-                    }
-
-                    cache.putPreloadedPage(ctxKey, payload)
-                    val warmResult = GalleryThumbnailPreheater.warmPageThumbnails(
-                        context = context,
-                        submissions = payload.submissions,
-                        spec = warmingSpec
-                    ) { subId ->
-                        cache.markThumbWarmed(ctxKey, targetPage, subId)
-                    }
-                    preloadFailedThumbs += warmResult.failedCount
-                    if (ctxKey != currentContextKey) break
-                    cache.markPagePreheatCompleted(ctxKey, targetPage)
-                    GalleryPageCache.persistAsync(context)
-                    preloadCompleted = index + 1
-                    if (!payload.hasNext) {
-                        reachedEndByPreload = true
-                        emitState()
-                        break
-                    }
-                    emitState()
                 }
                 if (ctxKey == currentContextKey) {
                     AppLog.info(
@@ -568,6 +628,7 @@ class GalleryPaginationController(
                     preloadError = formatError(e)
                 }
             } finally {
+                prefetchedDeferred?.cancel()
                 if (ctxKey == currentContextKey) {
                     isPreloading = false
                     emitState()
@@ -938,8 +999,8 @@ class GalleryPaginationController(
     }
 
     companion object {
-        private const val PRELOAD_PAGE_THROTTLE_MS = 400L
-        private const val CURSOR_STEP_THROTTLE_MS = 180L
+        private const val PRELOAD_PAGE_THROTTLE_MS = 220L
+        private const val CURSOR_STEP_THROTTLE_MS = 140L
 
         /**
          * 单页抓取上限（2026-11-30 由 18s 收紧）。
