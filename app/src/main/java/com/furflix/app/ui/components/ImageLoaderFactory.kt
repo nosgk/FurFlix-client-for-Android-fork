@@ -285,6 +285,11 @@ object ImageLoaderFactory {
                 response
             }
             .addInterceptor(ImageLoadProgressInterceptor())
+            // 资源车道节流挂最内层：图片 CF 过盾等待不占窗口名额，
+            // 每次真实取图（含缩略图多档降级与 CF 重试）都单独取许可
+            .addInterceptor(com.furflix.app.data.remote.ThrottleInterceptor(lane = com.furflix.app.data.remote.ScrapeThrottle.Lane.ASSET))
+            // br/gzip 解压链同样挂在最内层：外层 CF 判定读到的必须是已解压文本
+            .also { com.furflix.app.data.remote.Compression.install(it) }
             .build()
         okHttpClient = client
 

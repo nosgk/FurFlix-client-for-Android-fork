@@ -578,7 +578,7 @@
     <string name="login_overlay_title">安全连接</string>
     <string name="login_overlay_desc">正在验证浏览器,请稍候…</string>
     <string name="cf_gate_title">安全验证</string>
-    <string name="cf_gate_desc">Fur Affinity 要求通过一次浏览器检查。请在下方完成,完成后会自动继续加载。</string>
+    <string name="cf_gate_desc">Fur Affinity 要求通过一次浏览器检查。正在自动完成,通过后会自动继续;若长时间未过,也可手动点一下复选框。</string>
     <string name="cf_silent_banner">正在后台自动完成连接验证…</string>
     <string name="cf_silent_manual">人工过验证</string>
     <string name="home_not_logged_in">未登录,部分内容可能无法查看。</string>

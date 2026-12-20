@@ -125,6 +125,24 @@ const val CF_PASS_CHECK_JS =
         "return'OK';})();"
 
 /**
+ * `cf_clearance` 是否已落入系统 CookieManager（任一 FA 源站）。
+ *
+ * 这是**过盾已经成功**的最强信号：Turnstile 只在服务端校验通过后才下发这个
+ * cookie。实测环境里它先于页面跳转出现（约提前 4~16 s），所以一旦探到就必须
+ * 让求解器收手——继续输入会把刚通过的会话重新打回挑战页。
+ */
+fun hasCfClearanceCookie(): Boolean = runCatching {
+    listOf(
+        "https://www.furaffinity.net",
+        "https://furaffinity.net",
+        "https://www.furaffinity.net/",
+    ).any { origin ->
+        val raw = android.webkit.CookieManager.getInstance().getCookie(origin) ?: return@any false
+        raw.split(";").any { it.trim().startsWith("cf_clearance=") }
+    }
+}.getOrDefault(false)
+
+/**
  * 交互式挑战探测：复选框挑战在 closed shadow root + 跨域 iframe 里，JS 点不到，
  * 静默路径傻等必超时——探到即提前升级人工（借鉴 gamemale 的早期 interactive 判定）。
  * 返回 INTERACTIVE / MANAGED / NONE。
@@ -205,11 +223,25 @@ sealed class CloudflareGatePhase {
 object CloudflareGate {
 
     /**
-     * 仅静默飞行（后台图片/预取）的等待上限：**25s 封顶**（2026-11-30 超时收紧）。
-     * 静默 WebView 自身 18s 会给结果；即便它升级成人工对话框，后台请求也不该
-     * 陪着用户干等几分钟——到点如实失败，让卡片失败态/预热重试处理。
+     * 仅静默飞行（后台图片/预取）的等待上限。
+     *
+     * 真机日志（模拟器 API 37 冷启动）显示：挑战控件会在静默 WebView 启动后
+     * 最多 42s 才注入（Turnstile 脚本要等首帧 + 网络往返），而控件登台后还需
+     * 6s 静置 + 两轮点击（每轮 8s 观察）≈ 22s。因此静默总量上限定为 90s：
+     * 覆盖"慢设备冷启动 42s + 求解 22s + 令牌恢复余量"而不至于让后台请求长时间挂着。
+     *
+     * 超时后后台请求如实失败，让卡片失败态/预热重试处理。
      */
-    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 25_000L
+    /**
+     * 静默验证（含 WebView 起停 + 挑战页加载 + 控件等待 + clearance 落地）的总时限。
+     *
+     * 2026-12 模拟器端到端实测：`cf_clearance` 由页面自身 managed challenge 在
+     * **零点击**下约 16s 签发（tick=16），之后 +900ms reload 换内容、reload 后再等
+     * `onPageLoaded` 重建文档（约 1.8s）才会判通过；慢设备冷启动下控件也可能在
+     * start() 后 42s 才注入。90s 覆盖"慢启动 + 静默过盾 + 重载换取内容"全部路径，
+     * 后台请求如实失败时由上层错误卡/重试按钮接住。
+     */
+    private const val AWAIT_TIMEOUT_SILENT_ONLY_MS = 90_000L
 
     /** 允许人工验证的飞行等待上限（用户亲自操作，按人节奏；较重构前 210s 收紧） */
     private const val AWAIT_TIMEOUT_INTERACTIVE_MS = 180_000L
@@ -274,6 +306,16 @@ object CloudflareGate {
     private var activeDeferred: CompletableDeferred<Boolean>? = null
     private var currentFlightAllowInteractive = false
 
+    /**
+     * 本次飞行是否只是应用启动时的后台预热（prewarm）。
+     *
+     * 预热飞行失败/无挑战时只静默收尾：不弹人工框、不计失败冷却，
+     * 避免启动预检把正常的请求触发验证链路毒化。真实请求合并进来时
+     * 该标志会立即清掉，飞行恢复为普通验证。
+     */
+    @Volatile
+    private var currentFlightIsPrewarm = false
+
     /** 验证回执代次：每次 resolve/cancel/失败自增 */
     @Volatile
     private var resolutionSeq = 0L
@@ -295,6 +337,7 @@ object CloudflareGate {
             activeDeferred?.complete(false)
             activeDeferred = null
             currentFlightAllowInteractive = false
+            currentFlightIsPrewarm = false
             resolutionSeq = 0L
             lastResolutionPassed = false
             lastResolvedAtMs = 0L
@@ -313,10 +356,15 @@ object CloudflareGate {
     /**
      * 在已持锁状态下开启飞行（调用方保证当前 Idle）。返回创建的 deferred。
      */
-    private fun startFlightLocked(url: String, allowInteractive: Boolean): CompletableDeferred<Boolean> {
+    private fun startFlightLocked(
+        url: String,
+        allowInteractive: Boolean,
+        prewarm: Boolean = false
+    ): CompletableDeferred<Boolean> {
         val d = CompletableDeferred<Boolean>()
         activeDeferred = d
         currentFlightAllowInteractive = allowInteractive
+        currentFlightIsPrewarm = prewarm
         _phase.value = CloudflareGatePhase.Silent(url)
         return d
     }
@@ -385,7 +433,9 @@ object CloudflareGate {
                 needLaunch = true
             } else {
                 val existing = activeDeferred ?: return false
-                // 已有飞行：合并等待；任一方允许人工则整次飞行可升级人工
+                // 已有飞行：合并等待；真实请求合并到启动预热上时，把预热升级为普通验证
+                if (currentFlightIsPrewarm) currentFlightIsPrewarm = false
+                // 任一方允许人工则整次飞行可升级人工
                 if (allowInteractive) currentFlightAllowInteractive = true
                 deferred = existing
                 merged = true
@@ -416,6 +466,51 @@ object CloudflareGate {
     }
 
     /** 兼容旧入口：抓取协程报告命中拦截；已有待处理验证时保持首个（幂等） */
+    /**
+     * 应用启动时的后台 CF 预热：仅在 Idle 且无冷却时开启一次静默飞行。
+     *
+     * 与 [acquireAndAwait] 的区别：预热没有等待者，也不允许人工升级；
+     * 无挑战时由静默验证器调 [finishPrewarmWithoutChallenge] 快速收尾，
+     * 失败时由 [promoteToInteractive] 的预热分支静默中止，不进入失败冷却。
+     */
+    fun prewarm(url: String) {
+        var needLaunch = false
+        val networkOk = networkAvailable?.invoke() ?: true
+        synchronized(this) {
+            if (_phase.value !is CloudflareGatePhase.Idle) return
+            if (clockMs() < cooldownUntilMs) return
+            if (!networkOk) return
+            if (silentLauncher == null) return
+            startFlightLocked(url, allowInteractive = false, prewarm = true)
+            needLaunch = true
+        }
+        if (needLaunch) {
+            AppLog.info("CFGate", "Launching startup pre-verification for $url")
+            launchSilent(url, allowInteractive = false)
+        }
+    }
+
+    /** 当前飞行是否仍为启动预热（真实请求合并后会变为 false）。 */
+    fun isPrewarmFlight(): Boolean = currentFlightIsPrewarm
+
+    /**
+     * 预热页面没有出现挑战（正常页面直接通过）：静默收尾，不产生 clearance 回执、
+     * 不计失败、不进冷却。若飞行已升级为真实验证则忽略。
+     */
+    fun finishPrewarmWithoutChallenge() {
+        var cancel = false
+        synchronized(this) {
+            if (_phase.value !is CloudflareGatePhase.Silent || !currentFlightIsPrewarm) return
+            currentFlightIsPrewarm = false
+            _phase.value = CloudflareGatePhase.Idle
+            activeDeferred?.complete(false)
+            activeDeferred = null
+            cancel = true
+        }
+        AppLog.info("CFGate", "Startup pre-verification finished: no challenge on page")
+        if (cancel) silentCanceller?.invoke()
+    }
+
     fun request(url: String) {
         var needLaunch = false
         synchronized(this) {
@@ -423,6 +518,7 @@ object CloudflareGate {
                 startFlightLocked(url, allowInteractive = true)
                 needLaunch = true
             } else {
+                currentFlightIsPrewarm = false
                 currentFlightAllowInteractive = true
             }
         }
@@ -448,12 +544,20 @@ object CloudflareGate {
     fun promoteToInteractive() {
         var tearDownSilent = false
         var failIt = false
+        var abortPrewarm = false
         var promotedUrl = ""
         synchronized(this) {
             val current = _phase.value
             if (current is CloudflareGatePhase.Silent) {
                 promotedUrl = current.url
-                if (currentFlightAllowInteractive) {
+                if (currentFlightIsPrewarm) {
+                    // 预热失败只静默中止：不弹框、不计失败、不进冷却
+                    currentFlightIsPrewarm = false
+                    _phase.value = CloudflareGatePhase.Idle
+                    activeDeferred?.complete(false)
+                    activeDeferred = null
+                    abortPrewarm = true
+                } else if (currentFlightAllowInteractive) {
                     _phase.value = CloudflareGatePhase.Interactive(current.url)
                     tearDownSilent = true
                 } else {
@@ -461,7 +565,10 @@ object CloudflareGate {
                 }
             }
         }
-        if (failIt) {
+        if (abortPrewarm) {
+            AppLog.info("CFGate", "Startup pre-verification aborted quietly ($promotedUrl)")
+            silentCanceller?.invoke()
+        } else if (failIt) {
             AppLog.info("CFGate", "Silent-only CF flight failed without interactive fallback ($promotedUrl)")
             failFlight()
         } else if (tearDownSilent) {
@@ -492,6 +599,7 @@ object CloudflareGate {
             _phase.value = CloudflareGatePhase.Idle
             activeDeferred?.complete(false)
             activeDeferred = null
+            currentFlightIsPrewarm = false
             cancelSilent = true
         }
         AppLog.warning(
@@ -515,6 +623,7 @@ object CloudflareGate {
             _clearanceEpoch.value = nextEpoch
             activeDeferred?.complete(true)
             activeDeferred = null
+            currentFlightIsPrewarm = false
         }
         AppLog.info("CFGate", "CF verification passed (clearanceEpoch=$nextEpoch)")
         try {
@@ -544,6 +653,7 @@ object CloudflareGate {
             _phase.value = CloudflareGatePhase.Idle
             activeDeferred?.complete(false)
             activeDeferred = null
+            currentFlightIsPrewarm = false
         }
         if (hadFlight) {
             AppLog.info("CFGate", "Interactive CF verification cancelled by user; cooldown=${INTERACTIVE_CANCEL_COOLDOWN_MS}ms")
@@ -555,4 +665,13 @@ object CloudflareGate {
 
     /** 当前是否处于冷却窗口（UI 可据此提示） */
     fun isCoolingDown(): Boolean = clockMs() < cooldownUntilMs
+
+    /**
+     * 当前是否有 CF 验证飞行在进行（静默或人工）。
+     *
+     * 供抓取层的「超时续期」判定：若页面抓取超时恰好落在过盾期间（飞行仍在跑），
+     * 这次超时不是真正失败，应把这次抓取的等待延长到过盾结束
+     * （见 GalleryPaginationController.awaitPageFetch 的 2026-12 实测结论）。
+     */
+    fun isFlightActive(): Boolean = _phase.value !is CloudflareGatePhase.Idle
 }

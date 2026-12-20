@@ -567,7 +567,7 @@
     <string name="login_overlay_title">Secure connection</string>
     <string name="login_overlay_desc">Please wait while we verify your browser…</string>
     <string name="cf_gate_title">Security verification</string>
-    <string name="cf_gate_desc">Fur Affinity requires a browser check. Complete it below — loading resumes automatically.</string>
+    <string name="cf_gate_desc">Fur Affinity requires a browser check. It is being solved automatically — loading resumes on its own, or tap the checkbox yourself if it stalls.</string>
     <string name="cf_silent_banner">Verifying connection in background…</string>
     <string name="cf_silent_manual">Manual check</string>
     <string name="home_not_logged_in">Not logged in. Some content may be unavailable.</string>

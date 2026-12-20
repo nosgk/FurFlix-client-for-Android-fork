@@ -11,10 +11,7 @@ import com.furflix.app.data.model.GalleryPagePayload
 import com.furflix.app.data.model.Journal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.FormBody
@@ -30,7 +27,6 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resumeWithException
 
 /**
  * FA 的“仅注册用户可见”门页：所有者把用户页/画廊/Scraps 设为登录可见，
@@ -97,28 +93,56 @@ object FurAffinityScraper {
     private val scrapsNextUrls = ConcurrentHashMap<String, String>()
     private val favoritesNextUrls = ConcurrentHashMap<String, String>()
 
-    /** 用户画廊文件夹缓存（/gallery/{user}/ 侧栏区块；键 = 小写 username） */
+    /** 用户画廊文件夹缓存（侧栏解析结果；键 = 小写 username + 会话指纹，空结果不落缓存）。 */
     private val userFoldersCache = ConcurrentHashMap<String, List<GalleryFolder>>()
     private val journalsNextUrls = ConcurrentHashMap<String, String>()
 
+    /**
+     * 页面级**内存** HTML 缓存（LRU + 按页面类型分档 TTL）。
+     *
+     * 原先这里是 8MB 的 OkHttp 磁盘 `Cache`，注释声称「FA 的 HTML 带 ETag / Last-Modified」。
+     * 2026-12 实测七类文档页的响应头：`ETag` 全为 null、`Last-Modified` 全为 null、
+     * `Cache-Control: no-cache`、`Content-Length` 全为 null（chunked）、
+     * `Cf-Cache-Status: DYNAMIC`。没有验证器也没有新鲜期，磁盘 Cache **一次命中都
+     * 不可能发生**，只会把每个页面完整写盘再完整读回。连续两次 `browse/` 实测均为
+     * 200 且完整重传 116KB，即为此结论的直接证据。
+     *
+     * 因此改持有解压后的 HTML 于内存：命中即省一次网络往返（实测 browse 单次 RTT
+     * 380–391ms），对「翻回上一页 / 详情↔列表来回」这类秒级回访是纯收益。
+     */
+    private val documentCache = DocumentHtmlCache()
+
+    /** 单个文档正文的解码上限（实测 view/1/ 为 2,043,981 字节，留足余量）。 */
+    private const val MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            // 超时统一收紧（2026-11-30）：单次连接 8s / 读取 10s；callTimeout 把
-            // "单次抓取（含 RetryInterceptor 的退避重试）"整体封顶在 25s 以内，
-            // 弱网下快速失败交给上层错误卡/重试，而不是长时间占着页面加载态。
+            // 超时统一（2026-12 重调）：连接 8s / 读取 12s；callTimeout 把
+            // "单次抓取（含 RetryInterceptor 的退避重试 + 节流排队）"整体封顶在 30s 内。
+            // 读取从 10s 放宽到 12s 是因为大画廊页（72 件 + 内联统计）在弱网下
+            // 偶发 10s 边界超时——超时重试的代价远高于多等 2s。
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
-            // 对齐并发槽位：避免视口统计预热（4 路）+ 相邻预取挤占默认 5 路 per-host 队列
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            // 连接池对齐车道窗口（ASSET.max=16）+ 跨 host（www/d/t/a）并取：
+            // 16 条空闲连接足够覆盖缩略图突发与页面抓取，反复 TCP+TLS 握手是
+            // 首字节延迟的最大单一来源。
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
-                maxRequests = 40
-                maxRequestsPerHost = 12
+                // 调度器只做「不排队太久」的上限；真正的速率由 ScrapeThrottle 的
+                // 车道窗口 + 均匀节律控制（此处放宽不会提高实际出站密度）
+                maxRequests = 64
+                maxRequestsPerHost = 16
             })
             .followRedirects(true)
             .followSslRedirects(true)
             // 页面抓取失败自动重试 3 次（指数退避）
             .addInterceptor(com.furflix.app.data.remote.RetryInterceptor())
+            // 文档车道节流：RetryInterceptor 在外层，每次重试都会重新取许可
+            .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.DOCUMENT))
+            // 压缩解压层必须最靠内（紧跟真实网络）：外层拦截器的 peekBody / 正文
+            // 判定（CF 挑战、Error 503）只能在已解压的文本上工作
+            .also { Compression.install(it) }
             .build()
     }
 
@@ -133,27 +157,10 @@ object FurAffinityScraper {
             .build()
     }
 
-    /** 响应协程取消的异步 OkHttp 执行：切页/超时/滑走时立即 cancel 底层在途请求。 */
-    private suspend fun Call.awaitExecute(): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { runCatching { cancel() } }
-        enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) {
-                    cont.resumeWithException(e)
-                }
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                if (cont.isActive) {
-                    cont.resume(response) { _, value, _ -> runCatching { value.close() } }
-                } else {
-                    runCatching { response.close() }
-                }
-            }
-        })
-    }
-
-    /** 有界读取流：超过 [maxBytes] 立即中止并返回 null，防止缺失 Content-Length 的 chunked 响应触发 OOM。 */
+    /**
+     * 有界读取流（二进制链路沿用，保留给既有调用点与单测）。
+     * 超过 [maxBytes] 立即中止并返回 null，防止缺失 Content-Length 的 chunked 响应触发 OOM。
+     */
     internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
         if (maxBytes <= 0) return ByteArray(0)
         val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
@@ -169,12 +176,27 @@ object FurAffinityScraper {
         return out.toByteArray()
     }
 
-    private fun cacheUserFolders(username: String, folders: List<GalleryFolder>) {
+    private fun cacheUserFolders(username: String, folders: List<GalleryFolder>, sessionKey: String) {
+        // 空列表通常是解析失败或门页，不得作为「该用户没有文件夹」长期缓存。
+        if (folders.isEmpty()) return
         if (userFoldersCache.size >= MAX_USER_FOLDERS_CACHE) {
             userFoldersCache.clear()
         }
-        userFoldersCache[username.lowercase(Locale.ROOT)] = folders
+        userFoldersCache[userFolderKey(username, sessionKey)] = folders
     }
+
+    /** 文件夹缓存键：用户名 Locale.ROOT 折叠 + 发起请求时的会话指纹。 */
+    private fun userFolderKey(username: String, sessionKey: String): String =
+        username.lowercase(Locale.ROOT) + "|" + sessionKey
+
+    /**
+     * 当前会话指纹（与 [DocumentHtmlCache.keyFor] 同源）。
+     *
+     * 必须在**发起请求之前**取，并随响应一起使用：若在回包后才读 cookie，
+     * 期间切换账号会把 A 的内容以 B 的键写进缓存。
+     */
+    private fun sessionFingerprint(forceNsfw: Boolean? = null): String =
+        DocumentHtmlCache.keyFor(FA_BASE, getCookiesString(forceNsfw)).substringBefore('|')
 
     fun init(context: Context) {
         FurSession.init(context)
@@ -228,6 +250,7 @@ object FurAffinityScraper {
         folderNextUrls.clear()
         userFoldersCache.clear()
         journalsNextUrls.clear()
+        documentCache.clear()
     }
 
     /** 8 位日期路径（//a.furaffinity.net/YYYYMMDD/<user>.gif）实测可能 404，改走规范 slug 直链；9 位以上 Unix 时间戳保留。 */
@@ -270,73 +293,151 @@ object FurAffinityScraper {
         return fallback.takeIf { !it.equals(clean, ignoreCase = true) }
     }
 
-    private suspend fun fetchDocument(url: String, forceNsfw: Boolean? = null): org.jsoup.nodes.Document =
-        withCfGuard(url) {
-            withContext(Dispatchers.IO) {
-                val cookieHeader = getCookiesString(forceNsfw)
-                val reqBuilder = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", USER_AGENT)
-                    .header(
-                        "Accept",
-                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-                    )
-                    .header("Accept-Language", "en-US,en;q=0.9")
-                    .header("Referer", "$FA_BASE/")
-                    .header("Connection", "keep-alive")
-                FurHeaders.applyDocumentHints(reqBuilder)
+    private suspend fun fetchDocument(url: String, forceNsfw: Boolean? = null): org.jsoup.nodes.Document = withCfGuard(url) {
+        withContext(Dispatchers.IO) {
+            val cookieHeader = getCookiesString(forceNsfw)
+            val cacheKey = DocumentHtmlCache.keyFor(url, cookieHeader)
+            val cached = documentCache.get(cacheKey, DocumentHtmlCache.ttlMsFor(url))
+            if (cached != null) {
+                AppLog.debug(
+                    "HttpScraper",
+                    "HTTP document memory-cache HIT (${cached.length} chars) $url"
+                )
+                // 命中也要推进 Referer 链：浏览器回退/重开已看过的页面同样是导航，
+                // 后续请求的 Referer 不应停留在「上一张真正发过请求的页面」
+                lastFetchedPageUrl = url
+                return@withContext Jsoup.parse(cached, FA_BASE)
+            }
+            val previousPage = lastFetchedPageUrl
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", refererFor(url))
+            // 有上一张成功页面才算站内导航（same-origin），否则是首次/直接导航（none）
+            FurHeaders.applyDocumentHints(reqBuilder, sameSiteNavigation = previousPage != null && previousPage != url)
 
-                val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
-                if (cookieHeader.isNotEmpty() && FaMediaClient.isFaHost(host)) {
-                    reqBuilder.header("Cookie", cookieHeader)
+            val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+            if (cookieHeader.isNotEmpty() && FaMediaClient.isFaHost(host)) {
+                reqBuilder.header("Cookie", cookieHeader)
+            }
+
+            val startedAt = System.currentTimeMillis()
+            val (html, finalUrl, directive, maxAgeMs) = httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+                val bodyText = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
+                val elapsedMs = System.currentTimeMillis() - startedAt
+                val landedUrl = response.request.url.toString()
+                val hdrs = LogHttpSummary.formatResponseHeaders(response)
+
+                if (landedUrl.contains("/login")) {
+                    AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$landedUrl")
                 }
 
-                val startedAt = System.currentTimeMillis()
-                httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
-                    val html = response.body.string()
-                    val elapsedMs = System.currentTimeMillis() - startedAt
-                    val finalUrl = response.request.url.toString()
-                    val hdrs = LogHttpSummary.formatResponseHeaders(response)
-
-                    if (finalUrl.contains("/login")) {
-                        AppLog.warning("FurScraper", "Redirected to /login (session missing or expired) url=$finalUrl")
-                    }
-
-                    // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
-                    when (classifyCloudflare(response.code, html, response.header("Cf-Mitigated"))) {
-                        CloudflareVerdict.CHALLENGE -> {
-                            AppLog.warning(
-                                "HttpScraper",
-                                "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
-                            )
-                            throw CloudflareChallengeException(finalUrl)
-                        }
-                        CloudflareVerdict.BLOCK -> {
-                            AppLog.error(
-                                "HttpScraper",
-                                "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
-                            )
-                            throw CloudflareBlockedException(finalUrl, response.code)
-                        }
-                        CloudflareVerdict.NONE -> Unit
-                    }
-
-                    if (!response.isSuccessful) {
+                // Cf-Mitigated 是 CF 自己的判决响应头(challenge/block),权威证据优先采纳
+                when (classifyCloudflare(response.code, bodyText, response.header("Cf-Mitigated"))) {
+                    CloudflareVerdict.CHALLENGE -> {
                         AppLog.warning(
                             "HttpScraper",
-                            "HTTP ${response.code} (${elapsedMs}ms) $finalUrl headers=[$hdrs]"
+                            "CF CHALLENGE HTTP ${response.code} (${elapsedMs}ms) $landedUrl headers=[$hdrs]"
                         )
-                        throw HttpStatusException(response.code, finalUrl)
+                        throw CloudflareChallengeException(landedUrl)
                     }
-
-                    AppLog.debug(
-                        "HttpScraper",
-                        "HTTP ${response.code} (${elapsedMs}ms) bytes=${html.length} $finalUrl headers=[$hdrs]"
-                    )
-                    Jsoup.parse(html, FA_BASE)
+                    CloudflareVerdict.BLOCK -> {
+                        AppLog.error(
+                            "HttpScraper",
+                            "CF BLOCK HTTP ${response.code} (${elapsedMs}ms) $landedUrl headers=[$hdrs]"
+                        )
+                        throw CloudflareBlockedException(landedUrl, response.code)
+                    }
+                    CloudflareVerdict.NONE -> Unit
                 }
+
+                if (!response.isSuccessful) {
+                    AppLog.warning(
+                        "HttpScraper",
+                        "HTTP ${response.code} (${elapsedMs}ms) $landedUrl headers=[$hdrs]"
+                    )
+                    throw HttpStatusException(response.code, landedUrl)
+                }
+
+                AppLog.debug(
+                    "HttpScraper",
+                    "HTTP ${response.code} (${elapsedMs}ms) bytes=${bodyText.length} cacheHit=${response.networkResponse == null} $landedUrl headers=[$hdrs]"
+                )
+                lastFetchedPageUrl = landedUrl
+                // 多行 Cache-Control 必须合并后再判：只看最后一个 header 会漏掉
+                // 前一行 no-store。`response.header` 只返回首个值，这里用 headers.values。
+                val cacheControl = response.headers.values("Cache-Control").joinToString(", ")
+                val pragma = response.headers.values("Pragma").joinToString(", ")
+                val directive = DocumentHtmlCache.cacheDirective(cacheControl, pragma)
+                val maxAgeMs = DocumentHtmlCache.maxAgeMsOf(cacheControl)
+                CacheSnapshot(bodyText, landedUrl, directive, maxAgeMs)
             }
+            val parsed = Jsoup.parse(html, FA_BASE)
+            // 门页/登录页不得写入缓存：不能只看「System Message && Guest」子串，
+            // 它与解析层 isGuestGate 的 DOM 判定不一致；用最终 URL 与 DOM 双侧判定。
+            val gateLike = responseHadLogin(finalUrl) || isGuestGate(parsed) ||
+                (html.contains("System Message") && html.contains("Guest"))
+            // no-cache 必须回源验证：没有 ETag/Last-Modified 可用时等价于不得复用旧正文，
+            // 也不能写入内存缓存。允许缓存的响应才写（访客门页同样不得写入）。
+            val cacheable = !gateLike && cacheableByHeader(directive)
+            when {
+                directive == Cacheability.NO_STORE || !cacheableByHeader(directive) ->
+                    // no-store / no-cache：旧正文立即作废，并驱逐该 URL 全部会话变体。
+                    documentCache.removeMatching {
+                        DocumentHtmlCache.urlOfKey(it) == DocumentHtmlCache.normalizeUrl(url)
+                    }
+                cacheable -> documentCache.put(cacheKey, html, maxAgeMs)
+            }
+            parsed
         }
+    }
+
+    private data class CacheSnapshot(
+        val html: String,
+        val finalUrl: String,
+        val directive: Cacheability,
+        val maxAgeMs: Long?
+    )
+
+    private fun cacheableByHeader(directive: Cacheability): Boolean =
+        directive == Cacheability.CACHEABLE || directive == Cacheability.CACHEABLE_WITH_MAX_AGE
+
+    /** 关注动作改变 `/user/{name}/` 与用户主页视图：按 URL 形态整类驱逐。 */
+    private fun htmlCacheEvictUserPages(actionUrl: String) {
+        val match = Regex("""/watch/([^/?#]+)/?""").find(actionUrl) ?: return
+        val slug = match.groupValues[1]
+        val needle = DocumentHtmlCache.normalizeUrl("$FA_BASE/user/$slug/")
+        documentCache.removeMatching { DocumentHtmlCache.urlOfKey(it).startsWith(needle) }
+    }
+
+    /** 收藏动作改变 `/view/{id}/` 的收藏态：按作品号驱逐全部会话变体。 */
+    private fun htmlCacheEvictViewPages(actionUrl: String) {
+        val match = Regex("""/fav/(\d+)/?""").find(actionUrl) ?: return
+        val viewNeedle = DocumentHtmlCache.normalizeUrl("$FA_BASE/view/${match.groupValues[1]}/")
+        documentCache.removeMatching { DocumentHtmlCache.urlOfKey(it).startsWith(viewNeedle) }
+    }
+
+    /** 响应最终落地到登录页（被重定向到 /login）不算目标页面内容。 */
+    private fun responseHadLogin(finalUrl: String): Boolean =
+        runCatching { java.net.URI(finalUrl).path.orEmpty() }.getOrDefault(finalUrl).contains("/login")
+
+    /**
+     * 文档请求的 Referer：**用上一张成功抓取的页面**作为来源页，形成真实的导航
+     * 链（首页 → 搜索 → 作品页 → 下一件），这是浏览器点击流的天然副产品，也是
+     * CF 判定「是否从站内导航进入」的强信号。
+     *
+     * 之前所有请求硬写根域 Referer，等于宣称「每个页面都是从首页新开标签进入」，
+     * 与真实浏览行为矛盾。首个请求（无历史）仍回落根域。
+     */
+    private fun refererFor(url: String): String {
+        val prev = lastFetchedPageUrl
+        if (prev != null && prev != url) return prev
+        return "$FA_BASE/"
+    }
+
+    /** 最近一次成功抓取的文档 URL（Referer 链）；仅主线程内使用，@Volatile 保可见。 */
+    @Volatile
+    private var lastFetchedPageUrl: String? = null
 
     /**
      * CF 验证 guard（Single-Flight）：并发命中拦截的多个请求自动合并为单次过盾飞行，
@@ -428,14 +529,9 @@ object FurAffinityScraper {
                 Request.Builder()
                     .url("$FA_BASE/login/")
                     .header("User-Agent", USER_AGENT)
-                    .header(
-                        "Accept",
-                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-                    )
-                    .header("Accept-Language", "en-US,en;q=0.9")
                     .also { FurHeaders.applyDocumentHints(it) }
                     .build()
-            ).awaitExecute().use { it.body.string() }
+            ).awaitUse { it.body.readBoundedText(MAX_DOCUMENT_BYTES) }
             if (html.isEmpty()) return@withContext Result.failure(Exception("Empty response"))
 
             val doc = Jsoup.parse(html)
@@ -457,13 +553,10 @@ object FurAffinityScraper {
                             .build()
                     )
                     .header("User-Agent", USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Referer", "$FA_BASE/login/")
-                    .header("Connection", "keep-alive")
                     .also { FurHeaders.applyFormHints(it) }
                     .build()
-            ).awaitExecute().use { it.body.string() to it.request.url.toString() }
+            ).awaitUse { it.body.readBoundedText(MAX_DOCUMENT_BYTES) to it.request.url.toString() }
 
             if (respUrl.contains("login") &&
                 (respHtml.contains("Login to access") || respHtml.contains("Invalid username"))
@@ -703,7 +796,7 @@ object FurAffinityScraper {
                     }
                     val startedAt = System.currentTimeMillis()
                     val binaryClient = if (maxBytes > 10_000_000) largeBinaryClient else httpClient
-                    binaryClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
+                    binaryClient.newCall(reqBuilder.build()).awaitUse { response ->
                         val elapsedMs = System.currentTimeMillis() - startedAt
                         val hdrs = LogHttpSummary.formatResponseHeaders(response)
                         val mitigated = response.header("Cf-Mitigated")
@@ -724,13 +817,13 @@ object FurAffinityScraper {
                                 "HttpScraper",
                                 "fetchBinary HTTP ${response.code} (${elapsedMs}ms) $url headers=[$hdrs]"
                             )
-                            return@withContext null
+                            return@awaitUse null
                         }
                         val body = response.body
                         val declaredLen = body.contentLength()
                         if (declaredLen > maxBytes) {
                             AppLog.warning("HttpScraper", "fetchBinary skipped: contentLength=$declaredLen > $maxBytes ($url)")
-                            return@withContext null
+                            return@awaitUse null
                         }
                         val bytes = body.byteStream().use { readBoundedBytes(it, maxBytes) }
                         if (bytes == null) {
@@ -782,11 +875,23 @@ object FurAffinityScraper {
 
     /** 下拉刷新用：清空该用户的画廊/草稿箱/收藏分页缓存，防止刷新后续页错位。 */
     fun clearUserPagination(username: String) {
+        // 显式刷新：除分页游标外，还要驱逐该用户的画廊文件夹与 HTML 文档缓存。
+        // 只清 nextUrl 不够：文件夹缓存命中会直接返回旧侧栏，HTML 缓存命中会让
+        // 重新请求的页面仍是旧正文。前缀匹配清掉全部会话/NSFW 变体。
         galleryNextUrls.remove(username)
         scrapsNextUrls.remove(username)
         favoritesNextUrls.remove(username)
         folderNextUrls.keys.removeAll { it.startsWith("$username:") }
+        val prefix = "$FA_BASE/gallery/$username/"
+        userFoldersCache.keys.removeAll { it.startsWith(userFolderPrefix(username)) }
+        documentCache.removeMatching { key ->
+            val url = DocumentHtmlCache.urlOfKey(key)
+            url == DocumentHtmlCache.normalizeUrl(prefix) ||
+                url.startsWith(DocumentHtmlCache.normalizeUrl(prefix))
+        }
     }
+
+    private fun userFolderPrefix(username: String): String = username.lowercase(Locale.ROOT) + "|"
 
     private val folderNextUrls = ConcurrentHashMap<String, String>()
 
@@ -856,13 +961,15 @@ object FurAffinityScraper {
             } else {
                 "$FA_BASE/gallery/$username/$effectivePage/"
             }
+            val sessionKey = sessionFingerprint(forceNsfw)
             val doc = fetchDocument(url, forceNsfw)
             if (isGuestGate(doc)) throw GuestBlockedException()
 
-            // Gallery Folders 区块就在画廊页侧栏：page 1 顺手解析并缓存，
-            // 用户页的文件夹栏目零额外请求取用
+            // 用户画廊文件夹（画廊页侧栏解析；缓存命中零请求）。
+            // 会话指纹必须在**请求前**取：回包后再读 cookie 会在账号切换时
+            // 把 A 的侧栏写到 B 的键下。
             if (effectivePage == 1) {
-                cacheUserFolders(username, parseGalleryFolders(doc))
+                cacheUserFolders(username, parseGalleryFolders(doc), sessionKey)
             }
 
             val ownerName = extractGalleryOwnerDisplayName(doc, username)
@@ -894,13 +1001,14 @@ object FurAffinityScraper {
 
     /** 取该用户全部画廊文件夹：优先用画廊页已解析的缓存，未命中才补一次 /gallery/{user}/ 请求。 */
     suspend fun getUserGalleryFolders(username: String): List<GalleryFolder> = withContext(Dispatchers.IO) {
-        userFoldersCache[username.lowercase()]?.let { return@withContext it }
+        userFoldersCache[userFolderKey(username, sessionFingerprint(null))]?.let { return@withContext it }
         try {
+            val sessionKey = sessionFingerprint(null)
             val doc = fetchDocument("$FA_BASE/gallery/$username/")
             // 门页不得写入缓存：登录后（或下次会话）应重试真实页面
             if (isGuestGate(doc)) throw GuestBlockedException()
             val folders = parseGalleryFolders(doc)
-            cacheUserFolders(username, folders)
+            cacheUserFolders(username, folders, sessionKey)
             folders
         } catch (e: CancellationException) {
             throw e
@@ -2104,8 +2212,8 @@ object FurAffinityScraper {
                 val cookies = getCookiesString()
                 if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
             }
-            httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
-                val body = response.body.string()
+            httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+                val body = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
                 val finalUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
@@ -2114,6 +2222,10 @@ object FurAffinityScraper {
                 }
                 val ok = response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
                 if (ok) {
+                    // 关注状态已变：该用户页与首页的 HTML 都立即过期。UserViewModel 在成功后
+                    // 会立刻 loadProfileInternal()，不驱逐就会把旧的 isWatching 写回去。
+                    documentCache.removeUrl("$FA_BASE/")
+                    htmlCacheEvictUserPages(watchUrl)
                     AppLog.info("HttpScraper", "toggleWatch HTTP ${response.code} ok ($finalUrl) headers=[$hdrs]")
                 } else {
                     AppLog.warning("HttpScraper", "toggleWatch failed HTTP ${response.code} finalUrl=$finalUrl headers=[$hdrs]")
@@ -2135,8 +2247,8 @@ object FurAffinityScraper {
                 val cookies = getCookiesString()
                 if (cookies.isNotEmpty()) reqBuilder.header("Cookie", cookies)
             }
-            httpClient.newCall(reqBuilder.build()).awaitExecute().use { response ->
-                val body = response.body.string()
+            httpClient.newCall(reqBuilder.build()).awaitUse { response ->
+                val body = response.body.readBoundedText(MAX_DOCUMENT_BYTES)
                 val finalUrl = response.request.url.toString()
                 val hdrs = LogHttpSummary.formatResponseHeaders(response)
                 if (classifyCloudflare(response.code, body, response.header("Cf-Mitigated")) == CloudflareVerdict.CHALLENGE) {
@@ -2147,6 +2259,9 @@ object FurAffinityScraper {
                 // 必须复核最终落地 URL，否则收藏被静默判成"成功"
                 val ok = response.isSuccessful && !response.request.url.encodedPath.contains("/login/")
                 if (ok) {
+                    // 收藏状态已变：对应 /view/{id}/ 与当前用户收藏列表都必须失效，
+                    // 否则 MainViewModel 的同步会读回旧 HTML 并覆盖乐观更新。
+                    htmlCacheEvictViewPages(favUrl)
                     AppLog.info("HttpScraper", "toggleFavorite HTTP ${response.code} ok ($finalUrl) headers=[$hdrs]")
                 } else {
                     AppLog.warning("HttpScraper", "toggleFavorite failed HTTP ${response.code} finalUrl=$finalUrl headers=[$hdrs]")
