@@ -280,11 +280,8 @@ jobs:
             echo "apk_size=$apk_size"
           } >> "$GITHUB_OUTPUT"
 
-      # 正式/预发布构建的产物会直接上传至 GitHub Release（不占 Actions Artifact 配额）；
-      # 因此非试运行模式下容错处理，避免私有仓库 0.5 GB Artifact 配额耗尽阻断发布。
       - name: 上传构建产物
-        id: upload_artifact
-        continue-on-error: ${{ !inputs.dry_run }}
+        if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.artifact_name }}
@@ -408,15 +405,11 @@ jobs:
       - name: 写入运行摘要
         env:
           DRY_RUN: ${{ inputs.dry_run }}
-          ARTIFACT_OUTCOME: ${{ steps.upload_artifact.outcome }}
         run: |
           {
             cat release_notes.md
             if [ "$DRY_RUN" = "true" ]; then
               echo ""
               echo "> ℹ️ Dry run 模式：仅上传了 Actions Artifact，未创建 Tag 与 GitHub Release。"
-            elif [ "$ARTIFACT_OUTCOME" != "success" ]; then
-              echo ""
-              echo "> ⚠️ Actions Artifact 上传未成功（可能受私有仓库存储配额限制），构建产物已完整上传至 GitHub Release。"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
