@@ -2,14 +2,20 @@ package com.furflix.app.data.local
 
 import android.content.Context
 import com.furflix.app.data.log.AppLog
+import com.furflix.app.data.model.CustomTagPreference
 import com.furflix.app.data.model.ExplorationLevel
 import com.furflix.app.data.model.LocalRecommendationEngine
 import com.furflix.app.data.model.RecommendationRecordOps
 import com.furflix.app.data.model.RecommendationSeed
 import com.furflix.app.data.model.RecommendationSignalSource
 import com.furflix.app.data.model.RecommendationStoreState
+import com.furflix.app.data.model.ReserveStatsMode
 import com.furflix.app.data.model.Submission
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +40,10 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
 
     private var loaded = false
     private var state = RecommendationStoreState()
+
+    /** Monotonically increasing revision emitted on every local store write for real-time UI sync. */
+    private val _stateRevision = MutableStateFlow(0L)
+    val stateRevision: StateFlow<Long> = _stateRevision.asStateFlow()
 
     private fun storageFile(): File = File(appContext.filesDir, FILE_NAME)
 
@@ -69,7 +79,9 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             s.ignoredBounceTags.isEmpty() &&
             s.ignoredBounceArtists.isEmpty() &&
             s.explorationLevel == ExplorationLevel.BALANCED.key &&
-            s.activityLog.isEmpty()
+            s.activityLog.isEmpty() &&
+            s.customTags.isEmpty() &&
+            s.reserveStatsMode == ReserveStatsMode.RESERVE.key
 
     private fun persistLocked(next: RecommendationStoreState) {
         val target = storageFile()
@@ -92,6 +104,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     }
 
     private suspend fun updateState(transform: (RecommendationStoreState) -> RecommendationStoreState) {
+        var changed = false
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 ensureLoadedLocked()
@@ -99,8 +112,12 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
                 if (updated != state) {
                     state = updated
                     persistLocked(updated)
+                    changed = true
                 }
             }
+        }
+        if (changed) {
+            _stateRevision.update { it + 1L }
         }
     }
 
@@ -121,7 +138,11 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         if (submission.id.isBlank()) return
         val incoming = LocalRecommendationEngine.seedFromSubmission(submission, source, nowMs)
         updateState { cur ->
-            val nextLog = if (source == RecommendationSignalSource.FAVORITED || source == RecommendationSignalSource.DOWNLOADED) {
+            val shouldLogActivity = source == RecommendationSignalSource.FAVORITED ||
+                source == RecommendationSignalSource.DOWNLOADED ||
+                source == RecommendationSignalSource.HISTORY ||
+                source == RecommendationSignalSource.DEEP_DWELL
+            val nextLog = if (shouldLogActivity) {
                 RecommendationRecordOps.appendActivityEvent(
                     existing = cur.activityLog,
                     event = RecommendationRecordOps.eventFromSubmission(submission, source, dwellMs = 0L, tsMs = nowMs),
@@ -269,6 +290,55 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         updateState { cur -> cur.copy(explorationLevel = level.key) }
     }
 
+    suspend fun setReserveStatsMode(mode: ReserveStatsMode) {
+        updateState { cur -> cur.copy(reserveStatsMode = mode.key) }
+    }
+
+    suspend fun upsertCustomTag(
+        rawTag: String,
+        weight: Float,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val clean = LocalRecommendationEngine.normalizeTag(rawTag)
+        if (clean.isEmpty()) return false
+        val clamped = CustomTagPreference(clean, weight, nowMs).normalizedWeight()
+        updateState { cur ->
+            val prev = cur.customTags.firstOrNull { it.tag == clean }
+            val filtered = cur.customTags.filterNot { it.tag == clean }
+            val nextItem = CustomTagPreference(
+                tag = clean,
+                weight = clamped,
+                addedAtMs = prev?.addedAtMs?.takeIf { it > 0L } ?: nowMs
+            )
+            // Adding a tag as a custom preference also un-suppresses it so the user's explicit intent wins.
+            cur.copy(
+                customTags = (listOf(nextItem) + filtered).take(CustomTagPreference.MAX_CUSTOM_TAGS),
+                suppressedTags = cur.suppressedTags.filterNot { it == clean }
+            )
+        }
+        return true
+    }
+
+    suspend fun removeCustomTag(rawTag: String) {
+        val clean = LocalRecommendationEngine.normalizeTag(rawTag)
+        if (clean.isEmpty()) return
+        updateState { cur ->
+            cur.copy(customTags = cur.customTags.filterNot { it.tag == clean })
+        }
+    }
+
+    suspend fun clearCustomTags() {
+        updateState { cur -> cur.copy(customTags = emptyList()) }
+    }
+
+    suspend fun replaceCustomTags(tags: List<CustomTagPreference>) {
+        val clean = tags.mapNotNull { pref ->
+            val norm = LocalRecommendationEngine.normalizeTag(pref.tag)
+            if (norm.isEmpty()) null else CustomTagPreference(norm, pref.normalizedWeight(), pref.addedAtMs)
+        }.distinctBy { it.tag }.take(CustomTagPreference.MAX_CUSTOM_TAGS)
+        updateState { cur -> cur.copy(customTags = clean) }
+    }
+
     suspend fun removeSubmissions(ids: Collection<String>) {
         if (ids.isEmpty()) return
         updateState { cur ->
@@ -279,11 +349,14 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     suspend fun clear() {
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                ensureLoadedLocked()
+                val keepMode = state.reserveStatsMode
                 loaded = true
-                state = RecommendationStoreState()
+                state = RecommendationStoreState(reserveStatsMode = keepMode)
                 persistLocked(state)
             }
         }
+        _stateRevision.update { it + 1L }
     }
 
     companion object {

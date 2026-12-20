@@ -50,6 +50,8 @@ class FurFlixApp : Application() {
         // 全链路 UA 单一来源先于任何网络组件就绪（cf_clearance 的 UA 绑定
         // 要求抓取/图片/下载与验证 WebView 同 UA，见 UserAgent KDoc）
         com.furflix.app.data.remote.UserAgent.init(this)
+        // 统一传输底座初始化：API 34+ 启用系统原生 HTTP/3 QUIC HttpEngine + 后台预热 FA 核心域 DNS
+        com.furflix.app.data.remote.ScraperTransport.init(this)
         FurAffinityScraper.init(this)
         runCatching {
             ImageLoaderFactory.diskCacheLimitBytes =
@@ -80,19 +82,21 @@ class FurFlixApp : Application() {
                     caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             }.getOrDefault(true)
         }
-        // 验证通过即驱逐全链路 OkHttp 连接池（抓取 / 图片 / 媒体流 / 下载）：
+        // 验证通过即驱逐全链路连接池（原生 HTTP/3 引擎轮换 + 共享 OkHttp 连接池清空）：
         // 旧连接带被拒历史，不清池重试仍 403
         com.furflix.app.data.remote.CloudflareGate.onResolved = {
+            com.furflix.app.data.remote.ScraperTransport.evictAll()
             com.furflix.app.data.remote.FurAffinityScraper.evictConnectionPool()
             ImageLoaderFactory.evictConnectionPool()
             com.furflix.app.data.remote.FaMediaClient.evictConnectionPool()
             com.furflix.app.data.download.DownloadManager.evictConnectionPool()
-            // 过盾是限速器最重要的反馈点：日志里带两车道当前窗口/惩罚剩余，
-            // 用户导日志时能直接看出"是不是被限到最低档了"
+            // 过盾是限速器最重要的反馈点：日志里带两车道当前窗口/惩罚剩余及传输层统计
             com.furflix.app.data.log.AppLog.info(
                 "Throttle",
                 "post-clearance doc=${com.furflix.app.data.remote.ScrapeThrottle.stats(com.furflix.app.data.remote.ScrapeThrottle.Lane.DOCUMENT)} " +
-                    "asset=${com.furflix.app.data.remote.ScrapeThrottle.stats(com.furflix.app.data.remote.ScrapeThrottle.Lane.ASSET)}"
+                    "asset=${com.furflix.app.data.remote.ScrapeThrottle.stats(com.furflix.app.data.remote.ScrapeThrottle.Lane.ASSET)} " +
+                    "h3=${com.furflix.app.data.remote.HttpEngineTransport.stats()} " +
+                    "dns=${com.furflix.app.data.remote.ScraperDns.shared.stats()}"
             )
         }
         // 缓存碎片清理：旧版 PDF 临时残留 / 陈旧 .tmp / 文档缓存配额修剪

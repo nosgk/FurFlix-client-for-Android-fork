@@ -7,6 +7,7 @@ import androidx.core.os.LocaleListCompat
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.ExplorationLevel
 import com.furflix.app.data.model.RecommendationSettingsBackup
+import com.furflix.app.data.model.ReserveStatsMode
 import com.furflix.app.data.model.SettingsBackup
 import com.furflix.app.data.model.SettingsBackupParseResult
 import com.furflix.app.data.repository.FurRepository
@@ -61,7 +62,9 @@ object SettingsBackupManager {
             appLocale = localeTag,
             translation = translation,
             recommendation = RecommendationSettingsBackup(
-                explorationLevel = recState?.explorationLevel ?: ExplorationLevel.BALANCED.key
+                explorationLevel = recState?.explorationLevel ?: ExplorationLevel.BALANCED.key,
+                reserveStatsMode = recState?.reserveStatsMode ?: ReserveStatsMode.RESERVE.key,
+                customTags = recState?.customTags.orEmpty()
             )
         ).normalized()
     }
@@ -145,8 +148,12 @@ object SettingsBackupManager {
             }
 
             clean.recommendation?.let { rec ->
-                RecommendationSignalStore.getInstance(appContext)
-                    .setExplorationLevel(ExplorationLevel.fromKey(rec.explorationLevel))
+                val recStore = RecommendationSignalStore.getInstance(appContext)
+                recStore.setExplorationLevel(ExplorationLevel.fromKey(rec.explorationLevel))
+                recStore.setReserveStatsMode(ReserveStatsMode.fromKey(rec.reserveStatsMode))
+                if (rec.customTags.isNotEmpty()) {
+                    recStore.replaceCustomTags(rec.customTags)
+                }
             }
 
             AppLog.info("SettingsBackup", "Imported settings JSON (${clean.populatedSectionCount()} sections)")

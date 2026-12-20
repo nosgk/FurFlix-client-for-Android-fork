@@ -1,6 +1,9 @@
 package com.furflix.app.ui.components
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -43,10 +46,13 @@ import androidx.core.graphics.toColorInt
 import com.furflix.app.R
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.remote.CF_FINGERPRINT_JS
+import com.furflix.app.data.remote.CF_PASS_CHECK_JS
 import com.furflix.app.data.remote.CF_SHADOW_HOOK_JS
 import com.furflix.app.data.remote.CloudflareAutoSolver
 import com.furflix.app.data.remote.UserAgent
-import com.furflix.app.data.remote.hasCfClearanceCookie
+import com.furflix.app.data.remote.isFreshCfClearance
+import com.furflix.app.data.remote.readCfClearanceCookie
+import kotlinx.coroutines.delay
 import com.furflix.app.ui.theme.DarkBackground
 import com.furflix.app.ui.theme.SubtleGray
 
@@ -147,8 +153,12 @@ fun CloudflareGateDialog(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun CloudflareGateWebView(url: String) {
-    // 通过回执只发一次：自动求解、onPageFinished、meta-refresh 都可能命中
+    // 通过回执只发一次：自动求解、独立通过哨兵、onPageCommitVisible、onPageFinished 都可能命中
     val passed = remember(url) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val mainHandler = remember(url) { Handler(Looper.getMainLooper()) }
+    // 记录进入验证框前的旧 cf_clearance 值：避免过期旧值误触发 lockdown 导致求解器早停
+    val initialClearance = remember(url) { readCfClearanceCookie() }
+    var freshClearanceAtMs by remember(url) { mutableStateOf<Long?>(null) }
     var webViewRef by remember(url) { mutableStateOf<WebView?>(null) }
     var solverRef by remember(url) { mutableStateOf<CloudflareAutoSolver?>(null) }
 
@@ -157,7 +167,9 @@ private fun CloudflareGateWebView(url: String) {
         solverRef?.stop()
         val appCtx = view.context.applicationContext
         val fallbackUa = runCatching { view.settings.userAgentString }.getOrNull().orEmpty()
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         fun finish(jsUa: String) {
+            if (!finished.compareAndSet(false, true)) return
             // 通过后读真实 navigator.userAgent 并持久化 + 跨子域同步 CF cookie，
             // 清掉会话快照旧 clearance (K-001) 再放行重试
             val resolvedUa = jsUa.ifBlank { fallbackUa }
@@ -166,11 +178,36 @@ private fun CloudflareGateWebView(url: String) {
             com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
             com.furflix.app.data.remote.CloudflareGate.resolve()
         }
+        // 兜底超时：页面跳转/重绘时 evaluateJavascript 回调可能被吞或严重延迟，
+        // 350ms 内未回传则直接用已同步的 WebView UA 回执，确保验证通过后立刻返回软件
+        mainHandler.postDelayed({ finish("") }, DIALOG_UA_FALLBACK_MS)
         runCatching {
             view.evaluateJavascript("(function(){return navigator.userAgent||'';})()") { raw ->
                 finish(raw?.removeSurrounding("\"")?.trim().orEmpty())
             }
         }.onFailure { finish("") }
+    }
+
+    fun inspectPassImmediately(view: WebView) {
+        if (passed.get()) return
+        val currentClearance = readCfClearanceCookie()
+        val hasFresh = isFreshCfClearance(initialClearance, currentClearance)
+        if (hasFresh) {
+            if (freshClearanceAtMs == null) {
+                freshClearanceAtMs = SystemClock.uptimeMillis()
+                AppLog.info("CFDialog", "Fresh cf_clearance detected in interactive dialog")
+            }
+            solverRef?.onClearanceIssued()
+        }
+        runCatching {
+            view.evaluateJavascript(CF_PASS_CHECK_JS) { raw ->
+                if (passed.get()) return@evaluateJavascript
+                val verdict = raw?.removeSurrounding("\"")?.trim().orEmpty()
+                if (verdict == "OK") {
+                    completePass(view)
+                }
+            }
+        }
     }
 
     // 自动求解器生命周期：WebView 就位后启动，对话框销毁时停止。
@@ -183,21 +220,61 @@ private fun CloudflareGateWebView(url: String) {
             softDeadlineMs = INTERACTIVE_SOLVE_WINDOW_MS,
             onPassed = { completePass(view) },
             onExhausted = { reason ->
-                // 人工框里自动求解放弃不弹错：用户仍可自己完成，框继续开着
-                AppLog.info("CFDialog", "dialog auto-solve gave up ($reason); manual path remains")
+                // 人工框里自动求解放弃不弹错：用户仍可自己完成，独立通过哨兵继续守候
+                AppLog.info("CFDialog", "dialog auto-solve gave up ($reason); manual watcher remains active")
             },
             beforePassCheck = {
-                CookieManager.getInstance().flush()
-                if (hasCfClearanceCookie()) solverRef?.onClearanceIssued()
-            }
+                val currentClearance = readCfClearanceCookie()
+                if (isFreshCfClearance(initialClearance, currentClearance)) {
+                    if (freshClearanceAtMs == null) freshClearanceAtMs = SystemClock.uptimeMillis()
+                    solverRef?.onClearanceIssued()
+                }
+            },
+            fastPassOnClearance = true
         )
         solverRef = solver
         solver.start()
     }
 
+    // 独立通过哨兵：在整个对话框存活期内高频巡检（即便自动求解器超时停手后依然有效），
+    // 确保用户手动点完人机验证后第一时间自动收起弹窗返回软件
+    LaunchedEffect(url, webViewRef) {
+        val view = webViewRef ?: return@LaunchedEffect
+        var consecutiveManualOk = 0
+        while (!passed.get()) {
+            delay(DIALOG_PASS_POLL_MS)
+            if (passed.get()) break
+            val currentClearance = readCfClearanceCookie()
+            val hasFresh = isFreshCfClearance(initialClearance, currentClearance)
+            if (hasFresh) {
+                val now = SystemClock.uptimeMillis()
+                val seenAt = freshClearanceAtMs ?: now.also { freshClearanceAtMs = it }
+                solverRef?.onClearanceIssued()
+                if (now - seenAt >= DIALOG_FRESH_CLEARANCE_RETURN_MS) {
+                    completePass(view)
+                    break
+                }
+            }
+            runCatching {
+                view.evaluateJavascript(CF_PASS_CHECK_JS) { raw ->
+                    if (passed.get()) return@evaluateJavascript
+                    val verdict = raw?.removeSurrounding("\"")?.trim().orEmpty()
+                    if (verdict == "OK") {
+                        if (hasFresh || ++consecutiveManualOk >= 2) {
+                            completePass(view)
+                        }
+                    } else {
+                        consecutiveManualOk = 0
+                    }
+                }
+            }
+        }
+    }
+
     // 对话框关闭（通过或用户取消）时销毁 WebView，防止后台继续加载占用内存/争抢 cookie
     DisposableEffect(url) {
         onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
             solverRef?.stop()
             solverRef = null
             webViewRef?.let { wv ->
@@ -260,17 +337,31 @@ private fun CloudflareGateWebView(url: String) {
                         runCatching { view.evaluateJavascript(CF_FINGERPRINT_JS, null) }
                     }
 
+                    override fun onPageCommitVisible(view: WebView?, commitUrl: String?) {
+                        super.onPageCommitVisible(view, commitUrl)
+                        if (passed.get() || view == null) return
+                        inspectPassImmediately(view)
+                    }
+
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         super.onPageFinished(view, finishedUrl)
                         if (passed.get() || view == null) return
                         // 导航/重载后文档重建：补一次钩子、指纹重注、控件登台与布局
-                        // 稳定状态清零；通过判据由求解器的 tick 循环负责
+                        // 稳定状态清零，并立即判定是否已离开挑战态
                         runCatching { view.evaluateJavascript(CF_SHADOW_HOOK_JS, null) }
                         runCatching { view.evaluateJavascript(CF_FINGERPRINT_JS, null) }
                         solverRef?.onPageLoaded()
+                        inspectPassImmediately(view)
                     }
                 }
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        super.onProgressChanged(view, newProgress)
+                        if (!passed.get() && view != null && newProgress >= 45) {
+                            inspectPassImmediately(view)
+                        }
+                    }
+                }
                 // loadUrl 延迟到首帧后（update 块）：Dialog surface 完成首次布局前
                 // 发起挑战加载，重定向链会被挂起——白屏转圈的另一半时序根因
             }
@@ -289,5 +380,14 @@ private fun CloudflareGateWebView(url: String) {
  * 但仍设上限——求解器停手后用户可继续手点，互不阻塞。
  */
 private const val INTERACTIVE_SOLVE_WINDOW_MS = 90_000L
+
+/** 独立通过哨兵巡检间隔（毫秒）：人工完成验证后极速收口。 */
+private const val DIALOG_PASS_POLL_MS = 350L
+
+/** 观测到新签发 cf_clearance 后的快速回执宽限（毫秒）。 */
+private const val DIALOG_FRESH_CLEARANCE_RETURN_MS = 1_100L
+
+/** 完成回执时读取 navigator.userAgent 的最长等待（毫秒），超时即用 WebView UA。 */
+private const val DIALOG_UA_FALLBACK_MS = 350L
 
 private const val LOADED_TAG = "cf_gate_loaded"

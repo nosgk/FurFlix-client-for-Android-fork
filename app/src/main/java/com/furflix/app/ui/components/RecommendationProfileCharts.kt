@@ -1,12 +1,20 @@
 package com.furflix.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -24,7 +32,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +50,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -94,7 +107,7 @@ fun GroupedStackedCard(
     )
 }
 
-/** 12-lobe scalloped M3 Expressive badge wrapping a vector icon. */
+/** 8-lobe scalloped M3 Expressive badge wrapping a vector icon (optional gentle backdrop rotation). */
 @Composable
 fun ScallopedIconBadge(
     icon: ImageVector,
@@ -102,14 +115,23 @@ fun ScallopedIconBadge(
     iconTint: Color,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    iconSize: Dp = 20.dp
+    iconSize: Dp = 20.dp,
+    rotating: Boolean = false
 ) {
+    val infinite = rememberInfiniteTransition(label = "iconBadgeSpin")
+    val deg by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
+        label = "iconBadgeDeg"
+    )
+    val path = remember { Path() }
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.size(size)) {
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f
             val baseR = this.size.minDimension * 0.45f
-            val path = Path()
+            path.reset()
             val steps = 72
             for (i in 0..steps) {
                 val theta = (i.toDouble() / steps) * 2.0 * PI
@@ -119,7 +141,11 @@ fun ScallopedIconBadge(
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             path.close()
-            drawPath(path, color = containerColor)
+            withTransform({
+                if (rotating) rotate(degrees = deg, pivot = Offset(cx, cy))
+            }) {
+                drawPath(path, color = containerColor)
+            }
         }
         Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(iconSize))
     }
@@ -127,8 +153,7 @@ fun ScallopedIconBadge(
 
 /**
  * 24-hour segmented vertical capsule bar or smooth line chart for the hero reserve card.
- * Active drain hours glow in [ExpressiveProfilePalette.reserveDrain] while steady recovery
- * hours stay calm in tinted track tone (mirrors Battery Guru's hero telemetry chart).
+ * Supports mode-specific colors (Reserve / Discipline / Burst) and animated reveal.
  */
 @Composable
 fun ReserveCapsuleOrLineChart(
@@ -136,11 +161,22 @@ fun ReserveCapsuleOrLineChart(
     drains: List<Float>,
     showLine: Boolean,
     palette: ExpressiveProfilePalette,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    primaryColor: Color = palette.accent,
+    strongColor: Color = palette.accentStrong,
+    eventColor: Color = palette.reserveDrain
 ) {
     val safeLevels = if (levels.size == 24) levels else List(24) { levels.lastOrNull() ?: 1f }
     val safeDrains = if (drains.size == 24) drains else List(24) { 0f }
-    val anim by animateFloatAsState(1f, tween(550, easing = FastOutSlowInEasing), label = "reserveHero")
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { revealed = true }
+    val anim by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(660, easing = FastOutSlowInEasing),
+        label = "reserveHero"
+    )
+    val line = remember { Path() }
+    val fill = remember { Path() }
     Canvas(modifier = modifier.fillMaxWidth().height(64.dp)) {
         val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
         for (i in 0..2) {
@@ -152,8 +188,8 @@ fun ReserveCapsuleOrLineChart(
             val stepX = size.width / (n - 1).toFloat()
             val padY = 5.dp.toPx()
             val usableH = (size.height - padY * 2).coerceAtLeast(1f)
-            val line = Path()
-            val fill = Path()
+            line.reset()
+            fill.reset()
             for (i in 0 until n) {
                 val x = i * stepX
                 val v = safeLevels[i].coerceIn(0.02f, 1f)
@@ -172,23 +208,23 @@ fun ReserveCapsuleOrLineChart(
             }
             fill.lineTo(size.width, size.height)
             fill.close()
-            drawPath(fill, Brush.verticalGradient(listOf(palette.accent.copy(alpha = 0.25f), Color.Transparent)))
-            drawPath(line, palette.accent, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(fill, Brush.verticalGradient(listOf(primaryColor.copy(alpha = 0.28f), Color.Transparent)))
+            drawPath(line, primaryColor, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             for (i in 0 until n) {
                 if (safeDrains[i] > 0.12f) {
                     val x = i * stepX
                     val y = size.height - padY - safeLevels[i].coerceIn(0.02f, 1f) * usableH * anim
                     drawLine(
-                        palette.reserveDrain.copy(alpha = 0.35f + 0.45f * safeDrains[i]),
+                        eventColor.copy(alpha = 0.35f + 0.45f * safeDrains[i]),
                         Offset(x, y),
                         Offset(x, size.height),
                         strokeWidth = 2.dp.toPx()
                     )
-                    drawCircle(palette.reserveDrain, radius = 2.8.dp.toPx(), center = Offset(x, y))
+                    drawCircle(eventColor, radius = 2.8.dp.toPx(), center = Offset(x, y))
                 }
             }
             val lastY = size.height - padY - safeLevels.last().coerceIn(0.02f, 1f) * usableH * anim
-            drawCircle(palette.accentStrong, radius = 3.6.dp.toPx(), center = Offset(size.width - 2f, lastY))
+            drawCircle(strongColor, radius = 3.6.dp.toPx(), center = Offset(size.width - 2f, lastY))
         } else {
             val n = safeLevels.size
             val gap = 2.dp.toPx()
@@ -201,8 +237,8 @@ fun ReserveCapsuleOrLineChart(
                 val fade = 0.35f + 0.65f * (i.toFloat() / (n - 1).toFloat())
                 val fillH = (size.height * v).coerceAtLeast(barW * 1.4f)
                 val color = when {
-                    d > 0.18f -> lerp(palette.accent, palette.reserveDrain, (0.45f + d * 0.55f).coerceIn(0f, 1f))
-                    i == n - 1 -> palette.accent
+                    d > 0.18f -> lerp(primaryColor, eventColor, (0.45f + d * 0.55f).coerceIn(0f, 1f))
+                    i == n - 1 -> primaryColor
                     else -> palette.barTrack.copy(alpha = fade)
                 }
                 drawRoundRect(
@@ -216,7 +252,7 @@ fun ReserveCapsuleOrLineChart(
     }
 }
 
-/** Full-width reserve trend chart with dashed Y gridlines, drain ribbons, and terminal dot. */
+/** Full-width reserve trend chart with dashed Y gridlines, event ribbons, mode theming, and reveal animation. */
 @Composable
 fun DetailedReserveChart(
     levels: List<Float>,
@@ -227,10 +263,24 @@ fun DetailedReserveChart(
     endLabel: String,
     palette: ExpressiveProfilePalette,
     showLine: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    primaryColor: Color = palette.accent,
+    strongColor: Color = palette.accentStrong,
+    onStrongColor: Color = palette.onAccentStrong,
+    eventColor: Color = palette.reserveDrain,
+    badgeTextOverride: String? = null
 ) {
     val safeL = if (levels.isEmpty()) listOf(1f, 1f) else levels
     val safeD = if (drains.size == safeL.size) drains else List(safeL.size) { 0f }
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { revealed = true }
+    val anim by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(700, easing = FastOutSlowInEasing),
+        label = "detailedReserveAnim"
+    )
+    val line = remember { Path() }
+    val fill = remember { Path() }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(
@@ -253,11 +303,11 @@ fun DetailedReserveChart(
                     val n = safeL.size.coerceAtLeast(2)
                     if (showLine) {
                         val stepX = size.width / (n - 1).toFloat()
-                        val line = Path()
-                        val fill = Path()
+                        line.reset()
+                        fill.reset()
                         for (i in 0 until n) {
                             val x = i * stepX
-                            val v = safeL.getOrElse(i) { safeL.last() }.coerceIn(0f, 1f)
+                            val v = safeL.getOrElse(i) { safeL.last() }.coerceIn(0f, 1f) * anim
                             val y = padY + usableH * (1f - v)
                             if (i == 0) {
                                 line.moveTo(x, y)
@@ -265,7 +315,7 @@ fun DetailedReserveChart(
                                 fill.lineTo(x, y)
                             } else {
                                 val px = (i - 1) * stepX
-                                val py = padY + usableH * (1f - safeL.getOrElse(i - 1) { safeL.last() }.coerceIn(0f, 1f))
+                                val py = padY + usableH * (1f - safeL.getOrElse(i - 1) { safeL.last() }.coerceIn(0f, 1f) * anim)
                                 val mx = (px + x) / 2f
                                 line.cubicTo(mx, py, mx, y, x, y)
                                 fill.cubicTo(mx, py, mx, y, x, y)
@@ -274,7 +324,7 @@ fun DetailedReserveChart(
                             if (d > 0.1f) {
                                 drawRect(
                                     brush = Brush.verticalGradient(
-                                        listOf(palette.reserveDrain.copy(alpha = 0.28f + 0.35f * d), Color.Transparent),
+                                        listOf(eventColor.copy(alpha = 0.28f + 0.35f * d), Color.Transparent),
                                         startY = y,
                                         endY = padY + usableH
                                     ),
@@ -285,10 +335,10 @@ fun DetailedReserveChart(
                         }
                         fill.lineTo(size.width, padY + usableH)
                         fill.close()
-                        drawPath(fill, Brush.verticalGradient(listOf(palette.accent.copy(alpha = 0.22f), Color.Transparent)))
-                        drawPath(line, palette.accentStrong, style = Stroke(2.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                        val endY = padY + usableH * (1f - safeL.last().coerceIn(0f, 1f))
-                        val endColor = if (safeD.last() > 0.1f) palette.reserveDrain else palette.accentStrong
+                        drawPath(fill, Brush.verticalGradient(listOf(primaryColor.copy(alpha = 0.25f), Color.Transparent)))
+                        drawPath(line, strongColor, style = Stroke(2.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        val endY = padY + usableH * (1f - safeL.last().coerceIn(0f, 1f) * anim)
+                        val endColor = if (safeD.last() > 0.1f) eventColor else strongColor
                         drawCircle(endColor.copy(alpha = 0.25f), radius = 8.dp.toPx(), center = Offset(size.width - 3f, endY))
                         drawCircle(endColor, radius = 4.2.dp.toPx(), center = Offset(size.width - 3f, endY))
                     } else {
@@ -297,10 +347,10 @@ fun DetailedReserveChart(
                         val r = CornerRadius(barW / 2f, barW / 2f)
                         for (i in 0 until n) {
                             val x = i * (barW + gap)
-                            val v = safeL.getOrElse(i) { safeL.last() }.coerceIn(0.03f, 1f)
+                            val v = safeL.getOrElse(i) { safeL.last() }.coerceIn(0.03f, 1f) * anim
                             val d = safeD.getOrElse(i) { 0f }
                             val h = (usableH * v).coerceAtLeast(barW)
-                            val color = if (d > 0.12f) palette.reserveDrain else palette.accent
+                            val color = if (d > 0.12f) eventColor else primaryColor
                             drawRoundRect(
                                 color = palette.barTrack.copy(alpha = 0.35f),
                                 topLeft = Offset(x, padY),
@@ -321,14 +371,14 @@ fun DetailedReserveChart(
                         .align(Alignment.TopEnd)
                         .padding(top = 6.dp, end = 4.dp)
                         .clip(CircleShape)
-                        .background(palette.accentStrong)
+                        .background(strongColor)
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "$currentPercent%",
+                        text = badgeTextOverride ?: "$currentPercent%",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = palette.onAccentStrong,
+                        color = onStrongColor,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                     )
                 }
@@ -346,7 +396,7 @@ fun DetailedReserveChart(
     }
 }
 
-/** 7x24 activity heatmap matching Battery Guru's hourly drain grid. */
+/** 7x24 activity heatmap with gentle animated intensity reveal. */
 @Composable
 fun ActivityHeatmapGrid(
     rows: List<List<Float>>,
@@ -355,6 +405,13 @@ fun ActivityHeatmapGrid(
     modifier: Modifier = Modifier
 ) {
     if (rows.isEmpty()) return
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { revealed = true }
+    val anim by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(620, easing = FastOutSlowInEasing),
+        label = "heatmapReveal"
+    )
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         rows.forEachIndexed { rIdx, cols ->
             Row(
@@ -381,7 +438,11 @@ fun ActivityHeatmapGrid(
                         val color = if (v <= 0.01f) {
                             emptyColor
                         } else {
-                            lerp(palette.pillSoftBg, palette.accentStrong, (0.28f + v * 0.72f).coerceIn(0f, 1f))
+                            lerp(
+                                emptyColor,
+                                lerp(palette.pillSoftBg, palette.accentStrong, (0.28f + v * 0.72f).coerceIn(0f, 1f)),
+                                anim
+                            )
                         }
                         drawRoundRect(
                             color = color,
@@ -407,7 +468,7 @@ fun ActivityHeatmapGrid(
     }
 }
 
-/** 10-day dual mini-bar chart (saved vs viewed) with dashed top guide and legend. */
+/** 10-day dual mini-bar chart (saved vs viewed) with animated growth and dashed top guide. */
 @Composable
 fun TenDayDualBarChart(
     bars: List<DailyActivityBar>,
@@ -421,6 +482,13 @@ fun TenDayDualBarChart(
     legendOnTop: Boolean = true
 ) {
     val maxVal = max(1, bars.maxOfOrNull { max(it.saved, it.views) } ?: 1)
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { revealed = true }
+    val anim by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(680, easing = FastOutSlowInEasing),
+        label = "tenDayDualBars"
+    )
     val legend: @Composable () -> Unit = {
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -448,8 +516,8 @@ fun TenDayDualBarChart(
                 val cx = i * groupW + groupW / 2f
                 val leftX = cx - innerGap / 2f - barW
                 val rightX = cx + innerGap / 2f
-                val savedH = if (b.saved > 0) (usableH * (b.saved.toFloat() / maxVal)).coerceAtLeast(6.dp.toPx()) else minH
-                val viewH = if (b.views > 0) (usableH * (b.views.toFloat() / maxVal)).coerceAtLeast(6.dp.toPx()) else minH
+                val savedH = if (b.saved > 0) (usableH * (b.saved.toFloat() / maxVal) * anim).coerceAtLeast(6.dp.toPx()) else minH
+                val viewH = if (b.views > 0) (usableH * (b.views.toFloat() / maxVal) * anim).coerceAtLeast(6.dp.toPx()) else minH
                 drawRoundRect(
                     color = if (b.saved > 0) palette.accentStrong else palette.barTrack.copy(alpha = 0.7f),
                     topLeft = Offset(leftX, size.height - savedH),
@@ -534,7 +602,7 @@ fun TriMetricRibbon(
     }
 }
 
-/** Rounded quick-tool tile with a scalloped colorful icon badge (2x2 grid). */
+/** Rounded quick-tool tile with tactile spring feedback and a scalloped colorful icon badge. */
 @Composable
 fun ToolQuickTile(
     title: String,
@@ -549,8 +617,16 @@ fun ToolQuickTile(
 ) {
     val shape = RoundedCornerShape(20.dp)
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val interactionSource = remember { MutableInteractionSource() }
+    val indication = LocalIndication.current
+    val animatedBorder by animateColorAsState(
+        targetValue = if (selected) palette.activeCardBorder else Color.Transparent,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "toolTileBorder"
+    )
     Row(
         modifier = modifier
+            .expressivePressScale(interactionSource)
             .then(
                 if (glassEnabled) {
                     Modifier.liquidFrostedSurface(
@@ -564,10 +640,10 @@ fun ToolQuickTile(
                 }
             )
             .then(
-                if (selected) Modifier.border(2.dp, palette.activeCardBorder, shape) else Modifier
+                if (animatedBorder.alpha > 0.01f) Modifier.border(2.dp, animatedBorder, shape) else Modifier
             )
             .clip(shape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = indication, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -577,7 +653,8 @@ fun ToolQuickTile(
             containerColor = iconBg,
             iconTint = iconTint,
             size = 36.dp,
-            iconSize = 18.dp
+            iconSize = 18.dp,
+            rotating = selected
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
@@ -601,30 +678,75 @@ fun ToolQuickTile(
     }
 }
 
-/** Compact multi-segment horizontal bar used for rating breakdown (General / Mature / Adult). */
+/** Multi-segment horizontal flowing wavy bar used for rating breakdown (General / Mature / Adult). */
 @Composable
 fun MultiSegmentCapsuleBar(
     segments: List<Pair<Float, Color>>,
     trackColor: Color,
     modifier: Modifier = Modifier,
-    height: Dp = 10.dp
+    height: Dp = 12.dp
 ) {
     val total = segments.sumOf { it.first.toDouble() }.toFloat()
-    Canvas(modifier = modifier.fillMaxWidth().height(height)) {
-        val r = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(trackColor, Offset.Zero, size, r)
-        if (total <= 0f) return@Canvas
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { revealed = true }
+    val anim by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(680, easing = FastOutSlowInEasing),
+        label = "multiSegReveal"
+    )
+    val infinite = rememberInfiniteTransition(label = "multiSegWave")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing), RepeatMode.Restart),
+        label = "multiSegPhase"
+    )
+    val segPath = remember { Path() }
+    Canvas(modifier = modifier.fillMaxWidth().height(height.coerceAtLeast(10.dp))) {
+        val midY = size.height / 2f
+        val sw = 3.2.dp.toPx().coerceAtMost(size.height * 0.52f)
+        if (total <= 0f) {
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(0f, midY - sw / 2f),
+                size = Size(size.width, sw),
+                cornerRadius = CornerRadius(sw / 2f, sw / 2f)
+            )
+            return@Canvas
+        }
         val nonZero = segments.filter { it.first > 0f }
-        val gap = if (nonZero.size > 1) 3.dp.toPx() else 0f
+        val gap = if (nonZero.size > 1) 5.dp.toPx() else 0f
         val availW = (size.width - gap * (nonZero.size - 1)).coerceAtLeast(1f)
-        var x = 0f
+        val amp = 2.2.dp.toPx().coerceAtMost((size.height - sw) / 2f).coerceAtLeast(0.8f)
+        val wl = 15.dp.toPx()
+        var xStart = 0f
         for ((value, color) in nonZero) {
-            val w = ((value / total) * availW).coerceAtLeast(size.height.coerceAtMost(availW))
-            val clampedW = w.coerceAtMost((size.width - x).coerceAtLeast(0f))
-            if (clampedW > 0f) {
-                drawRoundRect(color, Offset(x, 0f), Size(clampedW, size.height), r)
+            val rawW = ((value / total) * availW * anim).coerceAtLeast(sw * 1.2f)
+            val segW = rawW.coerceAtMost((size.width - xStart).coerceAtLeast(0f))
+            if (segW > 2f) {
+                segPath.reset()
+                val taper = (wl * 0.35f).coerceAtMost(segW * 0.35f)
+                var dx = 0f
+                while (dx <= segW) {
+                    val env = when {
+                        taper <= 0.1f -> 1f
+                        dx < taper -> (dx / taper).coerceIn(0f, 1f)
+                        segW - dx < taper -> ((segW - dx) / taper).coerceIn(0f, 1f)
+                        else -> 1f
+                    }
+                    val gx = xStart + dx
+                    val y = midY + sin((gx / wl) * 2.0 * PI - phase).toFloat() * amp * env
+                    if (dx == 0f) segPath.moveTo(gx, y) else segPath.lineTo(gx, y)
+                    dx += 2.2f
+                }
+                segPath.lineTo(xStart + segW, midY)
+                drawPath(
+                    path = segPath,
+                    color = color,
+                    style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
             }
-            x += clampedW + gap
+            xStart += segW + gap
         }
     }
 }

@@ -1356,4 +1356,91 @@
     <string name="user_profile_dow_6">周六</string>
     <string name="user_profile_dow_7">周日</string>
 
+    <!-- User profile: multi-mode semen telemetry (Reserve / Discipline / Burst Pool) & custom tags -->
+    <!-- ctx: 用户画像统计模式三档切换短文案（储量 / 自律 / 射爆） -->
+    <string name="user_profile_mode_reserve_short">储量</string>
+    <string name="user_profile_mode_discipline_short">自律</string>
+    <string name="user_profile_mode_burst_short">射爆</string>
+    <!-- ctx: 自律模式、射爆模式（精液池）、自定义偏好标签子页标题 -->
+    <string name="user_profile_sub_discipline">自律蓄能</string>
+    <string name="user_profile_sub_burst">精液池</string>
+    <string name="user_profile_sub_custom_tags">自定义偏好标签</string>
+    <string name="user_profile_badge_custom">自定义</string>
+    <string name="user_profile_brief_share_text_mode">FurFlix 简报（%1$s）\n战绩评分：%2$d/100（%3$s）\n赏图时长：%4$s · 收藏/下载：%5$d · 浏览：%6$d\n%7$s：%8$d%%（%9$d/%10$d mL）\n最爱画师：%11$s · 最爱标签：%12$s</string>
+    <!-- ctx: 自律模式专属状态与文案 -->
+    <string name="user_profile_discipline_badge">自律修炼 · 仅本机</string>
+    <string name="user_profile_discipline_state_zen">禅定满格</string>
+    <string name="user_profile_discipline_state_steady">稳如泰山</string>
+    <string name="user_profile_discipline_state_slipping">心魔袭来</string>
+    <string name="user_profile_discipline_state_broken">破戒躺平</string>
+    <string name="user_profile_discipline_streak_title">已自律时长</string>
+    <string name="user_profile_discipline_resisted">今日克制</string>
+    <string name="user_profile_discipline_slips">今日破戒</string>
+    <string name="user_profile_discipline_stat_min">最低定力</string>
+    <string name="user_profile_discipline_stat_avg">平均定力</string>
+    <string name="user_profile_discipline_stat_rate">修炼回气</string>
+    <string name="user_profile_discipline_rate_val">+4.2%/时</string>
+    <string name="user_profile_discipline_tier_full">心如止水、禅意满格！满屏诱惑愣是一点没动摇，堪称今日赛博高僧。</string>
+    <string name="user_profile_discipline_tier_high">道心稳固、呼吸平稳，刷了半天图库依然守住防线，这份定力值得鼓掌。</string>
+    <string name="user_profile_discipline_tier_medium">道心开始微微晃动啦，深呼吸一口、把手指从收藏键上挪开，稳住心态！</string>
+    <string name="user_profile_discipline_tier_low">护体金光快碎成渣了！再点一下深夜成人收藏，今晚的修行就要前功尽弃咯。</string>
+    <string name="user_profile_discipline_tier_sage">戒律已破、当场躺平！没事，喝口热茶整顿心神，从这一刻重新开始积攒定力。</string>
+    <string name="user_profile_discipline_explain_title">自律模式说明</string>
+    <string name="user_profile_discipline_explain_body">自律模式用 600 mL 蓄能池记录你的定力修炼：保持清心每小时自动 +4.2% 定力；逛全年龄作品或果断秒退成人诱惑都会额外加分；而深度盯看或收藏 Mature / Adult 作品会算作破戒扣定力。</string>
+    <string name="user_profile_discipline_tip_title">道心稳健，继续保持</string>
+    <string name="user_profile_discipline_tip_body">已连续自律 %1$s，今日成功克制 %2$d 次诱惑，当前定力稳居 %3$d%%。</string>
+    <string name="user_profile_discipline_tip_slip_title">心魔破防提醒</string>
+    <string name="user_profile_discipline_tip_slip_body">今日破戒 %2$d 次，定力掉到了 %1$d%%。先关掉刺激页面喝口水，马上就能把金身修回来。</string>
+    <string name="user_profile_discipline_history_gain_fmt">+%1$d%%</string>
+    <!-- ctx: 射爆模式（精液池）专属状态与文案 -->
+    <string name="user_profile_burst_badge">射爆蓄池 · 仅本机</string>
+    <string name="user_profile_burst_state_overflow">池满溢流</string>
+    <string name="user_profile_burst_state_surging">狂暴喷射中</string>
+    <string name="user_profile_burst_state_warming">蓄势升温中</string>
+    <string name="user_profile_burst_state_dry">池底空空</string>
+    <string name="user_profile_burst_combo_title">最高连击</string>
+    <string name="user_profile_burst_combo_val">%1$s×</string>
+    <string name="user_profile_burst_today_output">今日注入</string>
+    <string name="user_profile_burst_today_shots">今日射爆</string>
+    <string name="user_profile_burst_stat_peak">最高池位</string>
+    <string name="user_profile_burst_stat_avg">平均池位</string>
+    <string name="user_profile_burst_stat_rate">冷却蒸发</string>
+    <string name="user_profile_burst_rate_val">-30 mL/时</string>
+    <string name="user_profile_burst_ml_overflow_fmt">%1$d / %2$d mL · 溢池</string>
+    <string name="user_profile_burst_tier_full">精液池彻底灌满溢流啦！连发暴击直接把闸门冲爆，这波火力堪称核爆级别！</string>
+    <string name="user_profile_burst_tier_high">精液池水位高涨！连击倍率拉得滚烫，池面已经快漫过堤坝了。</string>
+    <string name="user_profile_burst_tier_medium">池水稳步上涨中！20 分钟内连续收藏或深看即可叠加连击倍率，越冲越猛。</string>
+    <string name="user_profile_burst_tier_low">池底刚泛起一点点波纹，快找几张对胃口的高能作品把连击点起来吧！</string>
+    <string name="user_profile_burst_tier_sage">精液池目前空空如也！每一次收藏、下载或深度赏图都会往池里猛猛注入 mL。</string>
+    <string name="user_profile_burst_explain_title">射爆模式（精液池）说明</string>
+    <string name="user_profile_burst_explain_body">射爆模式把仪表盘切换为 1000 mL「精液池」，越冲越满！每次收藏、下载、深看都会注入液体；20 分钟内连续触发可叠最高 2.5× 连击倍率，甚至冲破 100% 溢池；摸鱼冷却时每小时蒸发 30 mL。</string>
+    <string name="user_profile_burst_tip_overflow_title">精液池溢流警报！</string>
+    <string name="user_profile_burst_tip_overflow_body">今日连击飙到 %3$s×，精液池水位冲上 %1$d%%（%2$d mL）！堤坝快顶不住了，赶紧补点电解质。</string>
+    <string name="user_profile_burst_tip_active_title">精液池正在升温</string>
+    <string name="user_profile_burst_tip_active_body">今天已向精液池注入 +%1$d mL（累计 %2$d 发），20 分钟内连发就能叠加连击加成！</string>
+    <string name="user_profile_burst_history_ml_fmt">+%1$d mL</string>
+    <!-- ctx: 自定义偏好标签管理工具与子页文案 -->
+    <string name="user_profile_tool_custom_tags">自定义偏好标签</string>
+    <string name="user_profile_tool_custom_tags_sub">已设 %1$d 个</string>
+    <string name="user_profile_custom_tags_intro">手动添加你偏爱的标签并精细调节权重（0.1× – 5.0×）。权重越高，「为你推荐」召回与排序越向该标签倾斜，且自动免疫秒退扣分。</string>
+    <string name="user_profile_custom_tags_input_label">输入标签名（如 dragon、wolf）</string>
+    <string name="user_profile_custom_tags_add">添加</string>
+    <string name="user_profile_custom_tags_weight_label">权重 %1$s×</string>
+    <string name="user_profile_custom_tags_presets_label">快捷档位</string>
+    <string name="user_profile_custom_tags_preset_subtle">0.5× 微调</string>
+    <string name="user_profile_custom_tags_preset_normal">1.0× 标准</string>
+    <string name="user_profile_custom_tags_preset_boost">2.0× 偏爱</string>
+    <string name="user_profile_custom_tags_preset_strong">3.5× 强推</string>
+    <string name="user_profile_custom_tags_preset_max">5.0× 锁死</string>
+    <string name="user_profile_custom_tags_quick_pick">从现有高分标签一键接管</string>
+    <string name="user_profile_custom_tags_list_title">已配置的偏好标签（%1$d / %2$d）</string>
+    <string name="user_profile_custom_tags_empty">还没有添加自定义偏好标签。在上方输入或从高分标签一键添加，即可精细调控推荐权重。</string>
+    <string name="user_profile_custom_tags_clear">清空自定义标签</string>
+    <string name="user_profile_custom_tags_clear_title">清空所有自定义偏好标签？</string>
+    <string name="user_profile_custom_tags_clear_message">将移除所有手动添加的标签与权重，你的浏览历史和自动学习画像不受影响。</string>
+    <string name="user_profile_custom_tags_delete_cd">删除标签</string>
+    <string name="user_profile_custom_tags_dec_cd">降低权重</string>
+    <string name="user_profile_custom_tags_inc_cd">提高权重</string>
+    <string name="user_profile_custom_tags_suggestions">本地标签库联想</string>
+
 </resources>

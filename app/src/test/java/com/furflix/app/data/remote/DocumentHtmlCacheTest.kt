@@ -224,4 +224,16 @@ class DocumentHtmlCacheTest {
         assertEquals(0, c.size)
         assertEquals(0L, c.charCount)
     }
+
+    @Test
+    fun `allowsPrivateShortCache permits FA no-cache but rejects no-store and zero max-age`() {
+        assertTrue(DocumentHtmlCache.allowsPrivateShortCache(Cacheability.CACHEABLE, null))
+        assertTrue(DocumentHtmlCache.allowsPrivateShortCache(Cacheability.CACHEABLE_WITH_MAX_AGE, 30_000L))
+        assertTrue(
+            "FA 默认回 Cache-Control: no-cache（无 max-age=0）允许私有短窗内存缓存",
+            DocumentHtmlCache.allowsPrivateShortCache(Cacheability.NO_CACHE, null)
+        )
+        assertFalse(DocumentHtmlCache.allowsPrivateShortCache(Cacheability.NO_STORE, null))
+        assertFalse(DocumentHtmlCache.allowsPrivateShortCache(Cacheability.NO_CACHE, 0L))
+    }
 }

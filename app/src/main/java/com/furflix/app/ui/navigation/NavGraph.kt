@@ -72,7 +72,7 @@ object Routes {
         folder: com.furflix.app.data.model.GalleryFolder? = null,
         tab: String? = null
     ): String {
-        val base = "user/$username"
+        val base = "user/${android.net.Uri.encode(username)}"
         if (folder == null && tab == null) return base
         val params = buildList {
             if (folder != null) {
@@ -138,37 +138,22 @@ fun FurFlixNavGraph(
     // 缩略图清晰度偏好全树注入一次，卡片与预取经 LocalThumbnailQuality 读取；
     // 详情页画质档位同理注入（详情主图与全屏缩放查看器消费）
     val appContext = LocalContext.current.applicationContext
-    val qualityFlow = remember { FurRepository.getInstance(appContext).thumbnailQualityFlow }
-    val thumbnailQuality by qualityFlow.collectAsState(initial = DynamicThumbnail.TIER_AUTO)
-    val detailQualityFlow = remember { FurRepository.getInstance(appContext).detailImageQualityFlow }
-    val detailImageQuality by detailQualityFlow.collectAsState(initial = FurRepository.DETAIL_QUALITY_AUTO)
+    val repository = remember(appContext) { FurRepository.getInstance(appContext) }
+    val thumbnailQuality by repository.thumbnailQualityFlow.collectAsState(initial = DynamicThumbnail.TIER_AUTO)
+    val detailImageQuality by repository.detailImageQualityFlow.collectAsState(initial = FurRepository.DETAIL_QUALITY_AUTO)
     // 图像引擎：重采样插值档位与高保真解码，同在全树注入一次
-    val interpolationFlow = remember { FurRepository.getInstance(appContext).imageInterpolationFlow }
-    val imageInterpolation by interpolationFlow.collectAsState(
+    val imageInterpolation by repository.imageInterpolationFlow.collectAsState(
         initial = FurRepository.IMAGE_INTERPOLATION_AUTO
     )
-    val fidelityFlow = remember { FurRepository.getInstance(appContext).imageFidelityFlow }
-    val imageFidelity by fidelityFlow.collectAsState(initial = false)
-    val fidelityThumbsFlow = remember {
-        FurRepository.getInstance(appContext).imageFidelityThumbnailsFlow
-    }
-    val imageFidelityThumbnails by fidelityThumbsFlow.collectAsState(initial = false)
-    val hideBottomBarLabelsFlow = remember {
-        FurRepository.getInstance(appContext).hideBottomBarLabelsState
-    }
-    val hideBottomBarLabels by hideBottomBarLabelsFlow.collectAsState()
-    val knownFavoritesFlow = remember {
+    val imageFidelity by repository.imageFidelityFlow.collectAsState(initial = false)
+    val imageFidelityThumbnails by repository.imageFidelityThumbnailsFlow.collectAsState(initial = false)
+    val hideBottomBarLabels by repository.hideBottomBarLabelsState.collectAsState()
+    val knownFavoritesFlow = remember(appContext) {
         KnownFavoritesStore.getInstance(appContext).flow
     }
     val knownFavoriteIds by knownFavoritesFlow.collectAsState()
-    val predictiveBackFlow = remember {
-        FurRepository.getInstance(appContext).predictiveBackEnabledState
-    }
-    val predictiveBackEnabled by predictiveBackFlow.collectAsState()
-    val edgeSwipeBackFlow = remember {
-        FurRepository.getInstance(appContext).edgeSwipeBackEnabledState
-    }
-    val edgeSwipeBackEnabled by edgeSwipeBackFlow.collectAsState()
+    val predictiveBackEnabled by repository.predictiveBackEnabledState.collectAsState()
+    val edgeSwipeBackEnabled by repository.edgeSwipeBackEnabledState.collectAsState()
 
     CompositionLocalProvider(
         LocalThumbnailQuality provides thumbnailQuality,

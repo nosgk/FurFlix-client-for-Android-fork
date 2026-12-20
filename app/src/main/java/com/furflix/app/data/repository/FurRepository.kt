@@ -582,7 +582,7 @@ class FurRepository(private val context: Context) {
     suspend fun buildRecommendationContext(
         nsfwEnabled: Boolean,
         sessionSalt: Int = 0
-    ): RecommendationContext {
+    ): RecommendationContext = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         val storeState = try {
             com.furflix.app.data.local.RecommendationSignalStore.getInstance(context).snapshotState()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -602,7 +602,8 @@ class FurRepository(private val context: Context) {
             suppressedTags = storeState.suppressedTags,
             suppressedArtists = storeState.suppressedArtists,
             ignoredBounceTags = storeState.ignoredBounceTags,
-            ignoredBounceArtists = storeState.ignoredBounceArtists
+            ignoredBounceArtists = storeState.ignoredBounceArtists,
+            customTags = storeState.customTags
         )
         val recallPlan = com.furflix.app.data.model.LocalRecommendationEngine.buildRecallQuery(
             profile = profile,
@@ -618,7 +619,7 @@ class FurRepository(private val context: Context) {
             val id = seed.submissionId?.takeIf { it.isNotEmpty() } ?: continue
             if (id !in seedsById) seedsById[id] = seed
         }
-        return RecommendationContext(
+        RecommendationContext(
             storeState = storeState,
             allSeeds = allSeeds,
             profile = profile,
@@ -632,9 +633,9 @@ class FurRepository(private val context: Context) {
     suspend fun getRecommendationProfileInsight(
         nsfwEnabled: Boolean,
         sessionSalt: Int = 0
-    ): com.furflix.app.data.model.RecommendationProfileInsight {
+    ): com.furflix.app.data.model.RecommendationProfileInsight = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         val ctx = buildRecommendationContext(nsfwEnabled, sessionSalt)
-        return com.furflix.app.data.model.RecommendationInsights.build(
+        com.furflix.app.data.model.RecommendationInsights.build(
             storeState = ctx.storeState,
             allSeeds = ctx.allSeeds,
             profile = ctx.profile,
@@ -1354,6 +1355,11 @@ class FurRepository(private val context: Context) {
 
     val mutedWordsFlow: kotlinx.coroutines.flow.Flow<List<String>> = context.dataStore.data.map { prefs ->
         val raw = prefs[MUTED_WORDS_KEY] ?: ""
+        if (raw.isNotEmpty()) raw.split("|||") else emptyList()
+    }.distinctUntilChanged()
+
+    val blockedArtistsFlow: kotlinx.coroutines.flow.Flow<List<String>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[BLOCKED_ARTISTS_KEY] ?: ""
         if (raw.isNotEmpty()) raw.split("|||") else emptyList()
     }.distinctUntilChanged()
 

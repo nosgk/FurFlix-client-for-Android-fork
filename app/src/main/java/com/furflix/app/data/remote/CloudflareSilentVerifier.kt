@@ -61,7 +61,7 @@ object CloudflareSilentVerifier {
     private const val TIMEOUT_MS = 36_000L
 
     /** 通过后读 UA 的回调兜底时限 */
-    private const val UA_READ_FALLBACK_MS = 1_500L
+    private const val UA_READ_FALLBACK_MS = 450L
 
     /** 首帧到求解器启动之间的稳定期（视口定尺寸后再探测 rect 才可信） */
     private const val SOLVER_START_DELAY_MS = 400L
@@ -212,6 +212,7 @@ object CloudflareSilentVerifier {
         cookies.setAcceptThirdPartyCookies(webView, true)
         // 预置会话 cookie（登录用户以登录态过盾，签发的 clearance 与后续请求指纹一致）
         FurSession.seedCookiesToCookieManager()
+        val initialClearance = readCfClearanceCookie()
 
         // solver 在构造时就需要 beforePassCheck 回调，而回调又要引用 solver 本身，
         // 因此用一个本地可变引量做自引用槽位（只在主线程读，无并发风险）。
@@ -226,9 +227,11 @@ object CloudflareSilentVerifier {
                 settle(passed = false)
             },
             beforePassCheck = {
-                CookieManager.getInstance().flush()
-                // cf_clearance 已签发 → 让 solver 进入输入锁定期（零点击纯等）
-                if (hasCfClearanceCookie()) solverRef?.onClearanceIssued()
+                // 仅当 cf_clearance 相对进入前发生了真实签发/刷新时才锁死输入，
+                // 防止过期旧 clearance 在 tick=1 就锁死自动点击与重载预算
+                if (isFreshCfClearance(initialClearance, readCfClearanceCookie())) {
+                    solverRef?.onClearanceIssued()
+                }
             }
         )
         solverRef = solver
@@ -247,6 +250,12 @@ object CloudflareSilentVerifier {
                 // closed shadow root 里，页面跑完再钩就拿不到这个 root 的引用了。
                 runCatching { view.evaluateJavascript(CF_SHADOW_HOOK_JS, null) }
                 runCatching { view.evaluateJavascript(CF_FINGERPRINT_JS, null) }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, commitUrl: String?) {
+                super.onPageCommitVisible(view, commitUrl)
+                if (session.settled) return
+                solver.onPageLoaded()
             }
 
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {

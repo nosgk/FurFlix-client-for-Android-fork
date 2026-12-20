@@ -116,6 +116,27 @@ data class ActivitySessionEvent(
 )
 
 /**
+ * User-authored custom preference tag with fine-grained weight multiplier (`0.1` .. `5.0`).
+ * Stored in `com.furflix.app.data.model` so R8 keeps its generated serializer.
+ */
+@Serializable
+data class CustomTagPreference(
+    val tag: String,
+    val weight: Float = DEFAULT_WEIGHT,
+    val addedAtMs: Long = 0L
+) {
+    fun normalizedWeight(): Float =
+        if (weight.isFinite()) ((weight * 10f).toInt() / 10f).coerceIn(MIN_WEIGHT, MAX_WEIGHT) else DEFAULT_WEIGHT
+
+    companion object {
+        const val MIN_WEIGHT = 0.1f
+        const val MAX_WEIGHT = 5.0f
+        const val DEFAULT_WEIGHT = 1.5f
+        const val MAX_CUSTOM_TAGS = 100
+    }
+}
+
+/**
  * Versioned on-device container persisted in `recommendation_signals_v1.json`.
  */
 @Serializable
@@ -128,7 +149,9 @@ data class RecommendationStoreState(
     val ignoredBounceTags: List<String> = emptyList(),
     val ignoredBounceArtists: List<String> = emptyList(),
     val explorationLevel: String = ExplorationLevel.BALANCED.key,
-    val activityLog: List<ActivitySessionEvent> = emptyList()
+    val activityLog: List<ActivitySessionEvent> = emptyList(),
+    val customTags: List<CustomTagPreference> = emptyList(),
+    val reserveStatsMode: String = ReserveStatsMode.RESERVE.key
 )
 
 /**
@@ -153,7 +176,8 @@ data class LocalTagProfile(
     val impressionFatigueIds: Map<String, Int> = emptyMap(),
     val bouncedSubmissionIds: Set<String> = emptySet(),
     val protectedBounceTags: Set<String> = emptySet(),
-    val activeShortTermBlend: Double = LocalRecommendationEngine.SHORT_TERM_BLEND
+    val activeShortTermBlend: Double = LocalRecommendationEngine.SHORT_TERM_BLEND,
+    val customTagKeys: Set<String> = emptySet()
 ) {
     /**
      * Top-N non-blocked blended seed tags ordered by descending weight, preferring specific
@@ -255,7 +279,8 @@ data class WeightedTerm(
     val score: Double,
     val normalized: Float,
     val secondaryNormalized: Float = 0f,
-    val isShortTermHot: Boolean = false
+    val isShortTermHot: Boolean = false,
+    val isCustom: Boolean = false
 )
 
 /** Aggregated count and multiplier for one signal source. */
@@ -268,7 +293,7 @@ data class SignalSourceCount(
 /** Playful local stamina/reserve gauge tier. */
 enum class ReserveTier { FULL, HIGH, MEDIUM, LOW, SAGE }
 
-/** Deterministic local estimate powering the Battery-Guru-style reserve telemetry card. */
+/** Deterministic local estimate powering the Battery-Guru-style reserve/discipline/burst telemetry card. */
 data class ReserveStatus(
     val percent: Int = 100,
     val currentMl: Int = CAPACITY_ML,
@@ -280,7 +305,13 @@ data class ReserveStatus(
     val todayDwellMs: Long = 0L,
     val hourlyLevels: List<Float> = List(24) { 1f },
     val hourlyDrains: List<Float> = List(24) { 0f },
-    val tier: ReserveTier = ReserveTier.FULL
+    val tier: ReserveTier = ReserveTier.FULL,
+    val mode: ReserveStatsMode = ReserveStatsMode.RESERVE,
+    val overflowPercent: Int = percent,
+    val cleanStreakHours: Float = 0f,
+    val temptationResistedCount: Int = 0,
+    val peakCombo: Float = 1f,
+    val todayOutputMl: Int = 0
 ) {
     companion object {
         const val CAPACITY_ML = 450
@@ -409,9 +440,17 @@ data class RecommendationProfileInsight(
     val protectedBounceCount: Int = 0,
     val ignoredBounceCount: Int = 0,
     val reserve: ReserveStatus = ReserveStatus(),
+    val reserveStatsMode: ReserveStatsMode = ReserveStatsMode.RESERVE,
+    val customTags: List<CustomTagPreference> = emptyList(),
     val tenDayBars: List<DailyActivityBar> = emptyList(),
     val weekBriefScore: Int = 0,
     val weekBriefGrade: BriefGrade = BriefGrade.IDLE,
+    val weekBriefSavedCount: Int = 0,
+    val weekBriefViewsCount: Int = 0,
+    val weekBriefTopArtist: String = "",
+    val weekBriefTopTag: String = "",
+    val weekBriefStartEpoch: Long = 0L,
+    val weekBriefEndEpoch: Long = 0L,
     val artistStats: Map<String, RankedArtistStat> = emptyMap(),
     val tagStats: Map<String, RankedTagStat> = emptyMap(),
     val allEvents: List<ActivitySessionEvent> = emptyList()

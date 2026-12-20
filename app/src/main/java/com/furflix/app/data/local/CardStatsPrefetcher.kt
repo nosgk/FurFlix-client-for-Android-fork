@@ -5,6 +5,8 @@ import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.CloudflareBlockedException
 import com.furflix.app.data.remote.CloudflareChallengeException
+import com.furflix.app.data.remote.ScrapeThrottle
+import com.furflix.app.data.remote.withScrapePriority
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,11 +34,11 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object CardStatsPrefetcher {
 
-    /** 并发详情抓取槽位上限（缩略图位于 t.furaffinity.net，与 www 主站连接池隔离） */
-    private const val CONCURRENCY = 4
+    /** 并发详情抓取槽位上限（实际出站受 ScrapeThrottle BACKGROUND 半窗动态兜底，前台点击随时抢占） */
+    private const val CONCURRENCY = 5
 
-    /** 单工作协程两次抓取之间的礼貌间隔 */
-    private const val PACING_MS = 80L
+    /** 单工作协程两次抓取之间的轻间隔（节律与防 503 已统一由 ScrapeThrottle 后台优先级兜底） */
+    private const val PACING_MS = 40L
 
     /** 单次视口批次上限（超出丢弃，只处理当前可见区及紧邻预读） */
     private const val MAX_VIEWPORT_BATCH = 24
@@ -153,56 +155,59 @@ object CardStatsPrefetcher {
         }
 
         try {
-            // 按视觉顺序固定 worker 池消费，确保屏幕上方优先点亮
-            val nextIndex = AtomicInteger(0)
-            val workerCount = minOf(CONCURRENCY, pendingIds.size)
-            coroutineScope {
-                repeat(workerCount) {
-                    launch {
-                        while (true) {
-                            val idx = nextIndex.getAndIncrement()
-                            if (idx >= pendingIds.size) break
-                            val id = pendingIds[idx]
-                            var backedOff = false
-                            slots.withPermit {
-                                if (synchronized(attempted) { id in attempted }) return@withPermit
-                                com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
-                                val sub = try {
-                                    repository.getSubmission(id, loadStoryText = false)
-                                } catch (e: CancellationException) {
-                                    // 取消时不记录 attempted：卡片滑回视口仍可重新补抓
-                                    throw e
-                                } catch (_: CloudflareChallengeException) {
-                                    failedCooldown[id] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
-                                    backedOff = true
-                                    null
-                                } catch (_: CloudflareBlockedException) {
-                                    failedCooldown[id] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
-                                    backedOff = true
-                                    null
-                                } catch (_: IOException) {
-                                    failedCooldown[id] = System.currentTimeMillis() + FAILURE_COOLDOWN_MS
-                                    null
-                                } catch (_: Exception) {
-                                    // 解析失败本轮记 attempted，避免死循环重撞
-                                    synchronized(attempted) { attempted.add(id) }
-                                    null
-                                }
-                                if (sub != null) {
-                                    failedCooldown.remove(id)
-                                    synchronized(attempted) { attempted.add(id) }
-                                    pending[id] = sub
-                                    if (pending.size >= FLUSH_MIN_BATCH ||
-                                        System.currentTimeMillis() - lastFlushAt.get() >= FLUSH_INTERVAL_MS
-                                    ) {
-                                        flush()
+            // 按视觉顺序固定 worker 池消费，确保屏幕上方优先点亮；全程标记 BACKGROUND 优先级，
+            // 用户点击打开作品/画廊时立即让出文档车道并发与 HTTP/3 流优先级。
+            withScrapePriority(ScrapeThrottle.Priority.BACKGROUND) {
+                val nextIndex = AtomicInteger(0)
+                val workerCount = minOf(CONCURRENCY, pendingIds.size)
+                coroutineScope {
+                    repeat(workerCount) {
+                        launch {
+                            while (true) {
+                                val idx = nextIndex.getAndIncrement()
+                                if (idx >= pendingIds.size) break
+                                val id = pendingIds[idx]
+                                var backedOff = false
+                                slots.withPermit {
+                                    if (synchronized(attempted) { id in attempted }) return@withPermit
+                                    com.furflix.app.data.lifecycle.AppLifecycleTracker.suspendUntilForeground()
+                                    val sub = try {
+                                        repository.getSubmission(id, loadStoryText = false)
+                                    } catch (e: CancellationException) {
+                                        // 取消时不记录 attempted：卡片滑回视口仍可重新补抓
+                                        throw e
+                                    } catch (_: CloudflareChallengeException) {
+                                        failedCooldown[id] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                                        backedOff = true
+                                        null
+                                    } catch (_: CloudflareBlockedException) {
+                                        failedCooldown[id] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                                        backedOff = true
+                                        null
+                                    } catch (_: IOException) {
+                                        failedCooldown[id] = System.currentTimeMillis() + FAILURE_COOLDOWN_MS
+                                        null
+                                    } catch (_: Exception) {
+                                        // 解析失败本轮记 attempted，避免死循环重撞
+                                        synchronized(attempted) { attempted.add(id) }
+                                        null
                                     }
-                                } else if (!failedCooldown.containsKey(id)) {
-                                    synchronized(attempted) { attempted.add(id) }
+                                    if (sub != null) {
+                                        failedCooldown.remove(id)
+                                        synchronized(attempted) { attempted.add(id) }
+                                        pending[id] = sub
+                                        if (pending.size >= FLUSH_MIN_BATCH ||
+                                            System.currentTimeMillis() - lastFlushAt.get() >= FLUSH_INTERVAL_MS
+                                        ) {
+                                            flush()
+                                        }
+                                    } else if (!failedCooldown.containsKey(id)) {
+                                        synchronized(attempted) { attempted.add(id) }
+                                    }
+                                    delay(if (backedOff) 800L else PACING_MS)
                                 }
-                                delay(if (backedOff) 800L else PACING_MS)
+                                if (backedOff) break
                             }
-                            if (backedOff) break
                         }
                     }
                 }

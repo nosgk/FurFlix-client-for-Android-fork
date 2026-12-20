@@ -83,7 +83,11 @@ class SettingsBackupTest {
                 displayModes = mapOf("description" to "translationOnly"),
                 apiKey = null
             ),
-            recommendation = RecommendationSettingsBackup(explorationLevel = "explore"),
+            recommendation = RecommendationSettingsBackup(
+                explorationLevel = "explore",
+                reserveStatsMode = ReserveStatsMode.BURST.key,
+                customTags = listOf(CustomTagPreference(tag = "Dragon", weight = 3.5f))
+            ),
             searchPresets = listOf(SearchPreset(name = "Foxes", query = "fox")),
             userNotes = mapOf("artist_one" to "great shading")
         )
@@ -114,6 +118,10 @@ class SettingsBackupTest {
         assertEquals(true, restored.behavior?.edgeSwipeBackEnabled)
         assertNull(restored.translation?.apiKey)
         assertEquals("explore", restored.recommendation?.explorationLevel)
+        assertEquals(ReserveStatsMode.BURST.key, restored.recommendation?.reserveStatsMode)
+        assertEquals(1, restored.recommendation?.customTags?.size)
+        assertEquals("dragon", restored.recommendation?.customTags?.first()?.tag)
+        assertEquals(3.5f, restored.recommendation?.customTags?.first()?.weight)
         assertEquals(1, restored.searchPresets?.size)
         assertEquals("great shading", restored.userNotes?.get("artist_one"))
     }
@@ -161,7 +169,12 @@ class SettingsBackupTest {
                 "logLevelName": "INVALID"
               },
               "recommendation": {
-                "explorationLevel": "nope"
+                "explorationLevel": "nope",
+                "reserveStatsMode": "invalid_mode",
+                "customTags": [
+                  { "tag": "  Wolf ", "weight": 99.0 },
+                  { "tag": "   ", "weight": 2.0 }
+                ]
               }
             }
         """.trimIndent()
@@ -182,6 +195,10 @@ class SettingsBackupTest {
         assertEquals("{title}_{id}", b.downloads?.downloadFilenameTemplate)
         assertEquals("INFO", b.behavior?.logLevelName)
         assertEquals(ExplorationLevel.BALANCED.key, b.recommendation?.explorationLevel)
+        assertEquals(ReserveStatsMode.RESERVE.key, b.recommendation?.reserveStatsMode)
+        assertEquals(1, b.recommendation?.customTags?.size)
+        assertEquals("wolf", b.recommendation?.customTags?.first()?.tag)
+        assertEquals(CustomTagPreference.MAX_WEIGHT, b.recommendation?.customTags?.first()?.weight)
     }
 
     @Test

@@ -483,18 +483,18 @@ fun UserProfileScreen(
             }
         }
     }
+    val hasCustomBackdrop = glassEnabled || LocalThemeWallpaperState.current.hasActiveWallpaper
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (hasCustomBackdrop) Modifier else Modifier.background(MaterialTheme.colorScheme.background))
             .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
     ) {
         if (glassEnabled) {
             LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
         }
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .conditionalHazeSource(hazeState, glassEnabled)
+            modifier = Modifier.fillMaxSize()
         ) {
             if (!glassEnabled) {
                 topBarContent()
@@ -503,7 +503,9 @@ fun UserProfileScreen(
             Crossfade(
                 targetState = viewMode,
                 animationSpec = tween(300),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .conditionalHazeSource(hazeState, glassEnabled),
                 label = "viewModeCrossfade"
             ) { mode ->
                 val isListMode = mode == GalleryViewMode.LIST

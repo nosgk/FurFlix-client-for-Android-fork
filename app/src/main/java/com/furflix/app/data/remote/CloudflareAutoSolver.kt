@@ -50,7 +50,8 @@ class CloudflareAutoSolver(
     private val softDeadlineMs: Long,
     private val onPassed: () -> Unit,
     private val onExhausted: (reason: String) -> Unit,
-    private val beforePassCheck: () -> Unit = {}
+    private val beforePassCheck: () -> Unit = {},
+    private val fastPassOnClearance: Boolean = false
 ) {
     private val handler = Handler(Looper.getMainLooper())
 
@@ -142,6 +143,14 @@ class CloudflareAutoSolver(
         observeUntilMs = 0L
         okCount = 0
         lastOkAtMs = 0L
+        // 页面导航/重载落定后立即复核一次通过判据，不必干等下一轮 800ms tick
+        if (running) {
+            handler.post {
+                if (stopped || !running) return@post
+                runCatching { beforePassCheck() }
+                checkPassThen { /* 若未通过则继续由常规 tick 接管 */ }
+            }
+        }
     }
 
     /** 最近一次探测结果（诊断用）。 */
@@ -198,18 +207,25 @@ class CloudflareAutoSolver(
         if (clearanceAt != null) {
             val now = SystemClock.uptimeMillis()
             val elapsed = now - clearanceAt
-            if (CloudflareChallengeSolver.shouldReloadAfterClearance(elapsed, clearanceReloads)) {
-                clearanceReloads++
-                AppLog.info(
-                    "CFSolve",
-                    "clearance is set but page still on challenge; reloading " +
-                        "($clearanceReloads) to exchange clearance for content"
-                )
-                runCatching { webView.reload() }
+            checkPassThen {
+                if (stopped || !running) return@checkPassThen
+                // 交互式验证中已观测到全新 cf_clearance：即便页面正在慢速重定向/加载目标站点，
+                // 新凭证本身已落入 CookieManager，越过宽限即直接回执返回软件，不再把用户困在验证框里
+                if (fastPassOnClearance && elapsed >= CLEARANCE_FAST_RETURN_MS) {
+                    finishPassed()
+                    return@checkPassThen
+                }
+                if (CloudflareChallengeSolver.shouldReloadAfterClearance(elapsed, clearanceReloads)) {
+                    clearanceReloads++
+                    AppLog.info(
+                        "CFSolve",
+                        "clearance is set but page still on challenge; reloading " +
+                            "($clearanceReloads) to exchange clearance for content"
+                    )
+                    runCatching { webView.reload() }
+                }
                 scheduleNext()
-                return
             }
-            checkCleared()
             return
         }
 
@@ -303,6 +319,11 @@ class CloudflareAutoSolver(
                 if (stopped || !running) return@evaluateJavascript
                 val r = result?.removeSurrounding("\"")?.trim() ?: ""
                 if (r == "OK") {
+                    // 新 clearance 已落地时首帧 OK 即刻收口，无需多等一轮 800ms 复核
+                    if (clearanceSeenAtMs != null) {
+                        finishPassed()
+                        return@evaluateJavascript
+                    }
                     val now = SystemClock.uptimeMillis()
                     if (okCount == 0) {
                         okCount = 1
@@ -332,6 +353,13 @@ class CloudflareAutoSolver(
             "cf_clearance observed at tick=$tick; entering input lockdown " +
                 "(taps=$touchTaps, jsClicks=$jsClicks, clicks=$clickAttempts)"
         )
+        // 新凭证落地后立刻判一次通过，避免白等下一轮 tick
+        if (running) {
+            handler.post {
+                if (stopped || !running) return@post
+                checkPassThen { }
+            }
+        }
     }
 
     private fun executeAction(action: ChallengeAction) {
@@ -473,5 +501,8 @@ class CloudflareAutoSolver(
     private companion object {
         /** 两次 OK 之间的最小间隔：躲开 meta-refresh 链的最后一跳。 */
         const val MIN_OK_GAP_MS = 400L
+
+        /** 交互式弹窗中观测到新 clearance 后的最大等待宽限（避免慢重定向/慢加载卡住返回）。 */
+        const val CLEARANCE_FAST_RETURN_MS = 1_400L
     }
 }

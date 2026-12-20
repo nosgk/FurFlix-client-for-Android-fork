@@ -407,9 +407,16 @@ data class TranslationSettingsBackup(
 
 @Serializable
 data class RecommendationSettingsBackup(
-    val explorationLevel: String = ExplorationLevel.BALANCED.key
+    val explorationLevel: String = ExplorationLevel.BALANCED.key,
+    val reserveStatsMode: String = ReserveStatsMode.RESERVE.key,
+    val customTags: List<CustomTagPreference> = emptyList()
 ) {
     fun normalized(): RecommendationSettingsBackup = copy(
-        explorationLevel = ExplorationLevel.fromKey(explorationLevel).key
+        explorationLevel = ExplorationLevel.fromKey(explorationLevel).key,
+        reserveStatsMode = ReserveStatsMode.fromKey(reserveStatsMode).key,
+        customTags = customTags.mapNotNull { pref ->
+            val clean = LocalRecommendationEngine.normalizeTag(pref.tag)
+            if (clean.isEmpty()) null else CustomTagPreference(clean, pref.normalizedWeight(), pref.addedAtMs)
+        }.distinctBy { it.tag }.take(CustomTagPreference.MAX_CUSTOM_TAGS)
     )
 }

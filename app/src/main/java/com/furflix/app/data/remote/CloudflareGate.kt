@@ -112,17 +112,71 @@ fun isCloudflareBlock(status: Int, html: String, cfMitigated: String? = null): B
  */
 const val CF_PASS_CHECK_JS =
     "(function(){var t=(document.title||'').toLowerCase();" +
-        "if(document.readyState==='loading'||location.protocol==='about:')return'CHALLENGE';" +
+        "if(location.protocol==='about:')return'CHALLENGE';" +
         "var h=(document.body?document.body.innerHTML:'');" +
-        "if(t.indexOf('just a moment')>=0||t.indexOf('checking')>=0||" +
+        "var hasMarker=h.indexOf('_cf_chl_opt')>=0||h.indexOf('challenge-error-title')>=0||" +
+        "h.indexOf('cf-challenge-running')>=0||h.indexOf('__cf_chl_rt_tk')>=0;" +
+        "if(hasMarker)return'CHALLENGE';" +
+        "if(t.indexOf('just a moment')>=0||t.indexOf('checking your browser')>=0||" +
+        "t.indexOf('checking if the site')>=0||" +
         "t.indexOf('attention required')>=0||t.indexOf('security check')>=0||" +
         "t.indexOf('please wait')>=0||t.indexOf('un instant')>=0||" +
         "t.indexOf('einen moment')>=0||t.indexOf('ddos-guard')>=0||" +
         "t.indexOf('\\u8bf7\\u7a0d\\u5019')>=0||" +
-        "t.indexOf('\\u6b63\\u5728\\u8fdb\\u884c\\u5b89\\u5168\\u9a8c\\u8bc1')>=0||" +
-        "h.indexOf('_cf_chl_opt')>=0||h.indexOf('challenge-error-title')>=0||" +
-        "h.indexOf('cf-challenge-running')>=0||h.indexOf('__cf_chl_rt_tk')>=0)return'CHALLENGE';" +
+        "t.indexOf('\\u6b63\\u5728\\u8fdb\\u884c\\u5b89\\u5168\\u9a8c\\u8bc1')>=0)return'CHALLENGE';" +
+        "if(t.indexOf('fur affinity')>=0)return'OK';" +
+        "if(document.readyState==='loading')return'CHALLENGE';" +
         "return'OK';})();"
+
+/**
+ * 从 Cookie 请求头中提取非空的 `cf_clearance` 值（纯 Kotlin，便于 JVM 单测）。
+ */
+fun extractCfClearanceValue(rawCookieHeader: String?): String? {
+    if (rawCookieHeader.isNullOrBlank()) return null
+    for (part in rawCookieHeader.split(";")) {
+        val trimmed = part.trim()
+        if (trimmed.startsWith("cf_clearance=")) {
+            val value = trimmed.substringAfter("cf_clearance=").trim()
+            if (value.isNotEmpty()) return value
+        }
+    }
+    return null
+}
+
+/**
+ * 判断本次观测到的 `cf_clearance` 是否为**新签发**（区别于进入验证前残留的过期旧值）。
+ */
+fun isFreshCfClearance(initialValue: String?, currentValue: String?): Boolean =
+    !currentValue.isNullOrBlank() && currentValue != initialValue
+
+/**
+ * URL 是否仍停留在挑战/空白页阶段（含 CF token 重定向参数或 challenge-platform 路径）。
+ */
+fun isCloudflareChallengeUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return true
+    val lower = url.lowercase()
+    return lower.startsWith("about:") ||
+        lower.contains("__cf_chl_") ||
+        lower.contains("/cdn-cgi/challenge-platform")
+}
+
+/**
+ * 读取系统 CookieManager 中任一 FA 源站当前的 `cf_clearance` 值（未签发返回 null）。
+ */
+fun readCfClearanceCookie(): String? = runCatching {
+    val cm = android.webkit.CookieManager.getInstance()
+    for (origin in CF_COOKIE_CHECK_ORIGINS) {
+        val value = extractCfClearanceValue(cm.getCookie(origin))
+        if (value != null) return@runCatching value
+    }
+    null
+}.getOrNull()
+
+private val CF_COOKIE_CHECK_ORIGINS = listOf(
+    "https://www.furaffinity.net",
+    "https://furaffinity.net",
+    "https://www.furaffinity.net/",
+)
 
 /**
  * `cf_clearance` 是否已落入系统 CookieManager（任一 FA 源站）。
@@ -131,16 +185,7 @@ const val CF_PASS_CHECK_JS =
  * cookie。实测环境里它先于页面跳转出现（约提前 4~16 s），所以一旦探到就必须
  * 让求解器收手——继续输入会把刚通过的会话重新打回挑战页。
  */
-fun hasCfClearanceCookie(): Boolean = runCatching {
-    listOf(
-        "https://www.furaffinity.net",
-        "https://furaffinity.net",
-        "https://www.furaffinity.net/",
-    ).any { origin ->
-        val raw = android.webkit.CookieManager.getInstance().getCookie(origin) ?: return@any false
-        raw.split(";").any { it.trim().startsWith("cf_clearance=") }
-    }
-}.getOrDefault(false)
+fun hasCfClearanceCookie(): Boolean = readCfClearanceCookie() != null
 
 /**
  * 交互式挑战探测：复选框挑战在 closed shadow root + 跨域 iframe 里，JS 点不到，

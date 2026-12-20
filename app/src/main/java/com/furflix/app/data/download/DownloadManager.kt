@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -93,6 +92,9 @@ object DownloadManager {
     private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
 
+    fun peekTaskForSubmission(submissionId: String): DownloadTask? =
+        _tasks.value.lastOrNull { it.submissionId == submissionId }
+
     private val _refreshSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
     val refreshSignal: SharedFlow<Unit> = _refreshSignal.asSharedFlow()
 
@@ -114,12 +116,11 @@ object DownloadManager {
 
     private val downloadHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             // 资源车道节流：大批量下载时仍保持资源类并发，不绕过限速
             .addInterceptor(ThrottleInterceptor(lane = ScrapeThrottle.Lane.ASSET))
-            .also { com.furflix.app.data.remote.Compression.install(it) }
+            .also { com.furflix.app.data.remote.ScraperTransport.install(it) }
             .build()
     }
 
@@ -130,6 +131,7 @@ object DownloadManager {
 
     /** CF 验证通过后驱逐下载链路连接池，避免旧连接持续 403。 */
     fun evictConnectionPool() {
+        com.furflix.app.data.remote.ScraperTransport.evictAll()
         runCatching { downloadHttpClient.connectionPool.evictAll() }
         AppLog.debug("Download", "Download connection pool evicted")
     }
