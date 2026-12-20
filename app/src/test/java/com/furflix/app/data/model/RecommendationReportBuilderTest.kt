@@ -96,4 +96,61 @@ class RecommendationReportBuilderTest {
         assertEquals(1, cleaned.impressions.first().count)
         assertTrue(cleaned.ignoredBounceTags.isEmpty())
     }
+
+    @Test
+    fun `discipline mode tracks clean streak resistance bonuses and adult slips`() {
+        val clean = ReserveModeCalculator.computeDisciplineReserve(emptyList(), nowMs, utc)
+        assertEquals(ReserveStatsMode.DISCIPLINE, clean.mode)
+        assertEquals(100, clean.percent)
+        assertEquals(ReserveModeCalculator.DISCIPLINE_CAPACITY_ML, clean.currentMl)
+        assertTrue(clean.cleanStreakHours >= 72f)
+        assertFalse(clean.isDraining)
+
+        val events = listOf(
+            ActivitySessionEvent(tsMs = nowMs - 2L * hourMs, dwellMs = 40_000L, source = RecommendationSignalSource.FAVORITED, rating = "Adult"),
+            ActivitySessionEvent(tsMs = nowMs - 30L * 60_000L, dwellMs = 1_500L, source = RecommendationSignalSource.BOUNCE, rating = "Adult"),
+            ActivitySessionEvent(tsMs = nowMs - 10L * 60_000L, dwellMs = 20_000L, source = RecommendationSignalSource.HISTORY, rating = "General")
+        )
+        val status = ReserveModeCalculator.computeDisciplineReserve(events, nowMs, utc)
+        assertEquals(ReserveStatsMode.DISCIPLINE, status.mode)
+        assertTrue(status.percent < 100)
+        assertEquals(1, status.todayDrainCount)
+        assertEquals(2, status.temptationResistedCount)
+        assertTrue(status.cleanStreakHours in 1.9f..2.1f)
+        assertTrue(ReserveModeCalculator.historyEventDelta(events[0], ReserveStatsMode.DISCIPLINE) < 0)
+        assertTrue(ReserveModeCalculator.historyEventDelta(events[1], ReserveStatsMode.DISCIPLINE) > 0)
+    }
+
+    @Test
+    fun `burst pool accumulates upward with combo multiplier overflow and passive cooldown`() {
+        val dry = ReserveModeCalculator.computeBurstPool(emptyList(), nowMs, utc)
+        assertEquals(ReserveStatsMode.BURST, dry.mode)
+        assertEquals(0, dry.percent)
+        assertEquals(0, dry.currentMl)
+        assertEquals(ReserveModeCalculator.BURST_POOL_CAPACITY_ML, dry.capacityMl)
+
+        // Rapid-fire Adult saves within 20 minutes build combo multiplier and overflow past 1000 mL.
+        val frenzy = (0 until 8).map { i ->
+            ActivitySessionEvent(
+                tsMs = nowMs - (8 - i) * 60_000L,
+                dwellMs = 45_000L,
+                source = RecommendationSignalSource.DOWNLOADED,
+                rating = "Adult"
+            )
+        }
+        val pool = ReserveModeCalculator.computeBurstPool(frenzy, nowMs, utc)
+        assertEquals(ReserveStatsMode.BURST, pool.mode)
+        assertTrue(pool.isDraining)
+        assertTrue("Expected peak combo >= 2.0x, got ${pool.peakCombo}", pool.peakCombo >= 2.0f)
+        assertTrue("Expected overflow > 100%, got ${pool.overflowPercent}", pool.overflowPercent > 100)
+        assertEquals(100, pool.percent)
+        assertTrue(pool.currentMl > ReserveModeCalculator.BURST_POOL_CAPACITY_ML)
+        assertTrue(pool.todayOutputMl > 1000)
+        assertTrue(ReserveModeCalculator.historyEventDelta(frenzy.first(), ReserveStatsMode.BURST) > 50)
+
+        // After 10 hours of idle cooldown (-30 mL/h), pool level drops noticeably.
+        val cooled = ReserveModeCalculator.computeBurstPool(frenzy, nowMs + 10L * hourMs, utc)
+        assertTrue(cooled.currentMl < pool.currentMl)
+        assertFalse(cooled.isDraining)
+    }
 }

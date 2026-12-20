@@ -19,10 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,227 +53,32 @@ import com.furflix.app.data.model.BriefRangePreset
 import com.furflix.app.data.model.RecommendationProfileInsight
 import com.furflix.app.data.model.RecommendationReportBuilder
 import com.furflix.app.data.model.RecommendationSignalSource
-import com.furflix.app.data.model.ReserveStatus
-import com.furflix.app.data.model.ReserveTier
+import com.furflix.app.data.model.ReserveModeCalculator
+import com.furflix.app.data.model.ReserveStatsMode
 import com.furflix.app.data.remote.FurAffinityScraper
 import com.furflix.app.ui.components.ActivityHeatmapGrid
-import com.furflix.app.ui.components.DetailedReserveChart
 import com.furflix.app.ui.components.DottedProgressTrack
 import com.furflix.app.ui.components.ExpressiveBentoCard
 import com.furflix.app.ui.components.ExpressiveProfilePalette
 import com.furflix.app.ui.components.ExpressiveSegmentedPills
 import com.furflix.app.ui.components.ExpressiveStatusPill
 import com.furflix.app.ui.components.GroupedStackedCard
-import com.furflix.app.ui.components.HeroChartModeToggle
 import com.furflix.app.ui.components.MultiSegmentCapsuleBar
+import com.furflix.app.ui.components.ReserveModeTheme
 import com.furflix.app.ui.components.SplitCapsuleBar
 import com.furflix.app.ui.components.TenDayDualBarChart
 import com.furflix.app.ui.components.TriMetricRibbon
 import com.furflix.app.ui.components.UserAvatar
 import com.furflix.app.ui.components.formatSharePercent
+import com.furflix.app.ui.components.rememberReserveModeTheme
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
-
-/** Sub-page: Playful reserve gauge with 24h curve, refill ETA, and cheeky tier commentary. */
-@Composable
-internal fun ReserveDetailPage(
-    insight: RecommendationProfileInsight,
-    palette: ExpressiveProfilePalette
-) {
-    val reserve = insight.reserve
-    var windowIdx by rememberSaveable { mutableIntStateOf(2) }
-    var showLine by rememberSaveable { mutableStateOf(true) }
-    var showExplain by rememberSaveable { mutableStateOf(true) }
-
-    val sliceHours = when (windowIdx) {
-        0 -> 6
-        1 -> 12
-        else -> 24
-    }
-    val levels = reserve.hourlyLevels.takeLast(sliceHours)
-    val drains = reserve.hourlyDrains.takeLast(sliceHours)
-    val minPct = ((levels.minOrNull() ?: 1f) * 100f).roundToInt().coerceIn(0, 100)
-    val avgPct = (levels.average().takeIf { !it.isNaN() }?.times(100.0)?.roundToInt() ?: 100).coerceIn(0, 100)
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "${reserve.percent}",
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (reserve.percent < 20) palette.reserveDrain else palette.textPrimary,
-                    style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = "%",
-                    fontSize = 15.sp,
-                    color = palette.textSecondary,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
-            }
-            Text(
-                text = stringResource(R.string.user_profile_reserve_ml_fmt, reserve.currentMl, reserve.capacityMl),
-                fontSize = 12.sp,
-                color = palette.textSecondary
-            )
-        }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val statusColor = when {
-                reserve.isDraining -> palette.reserveDrain
-                reserve.tier == ReserveTier.SAGE -> palette.error
-                else -> palette.pillAccentFg
-            }
-            val statusBg = when {
-                reserve.isDraining -> palette.reserveDrain.copy(alpha = 0.16f)
-                reserve.tier == ReserveTier.SAGE -> palette.cardError
-                else -> palette.pillAccentBg
-            }
-            ExpressiveStatusPill(
-                text = reserveStatusLabel(reserve),
-                containerColor = statusBg,
-                contentColor = statusColor,
-                leading = { Icon(Icons.Default.WaterDrop, contentDescription = null, tint = statusColor, modifier = Modifier.size(13.dp)) }
-            )
-            ExpressiveStatusPill(
-                text = stringResource(R.string.user_profile_reserve_badge_fun),
-                containerColor = palette.pillSoftBg,
-                contentColor = palette.pillSoftFg
-            )
-        }
-    }
-
-    TriMetricRibbon(
-        items = listOf(
-            Triple(
-                stringResource(R.string.user_profile_reserve_eta_title),
-                formatHoursToFull(reserve.hoursToFull),
-                palette.accent
-            ),
-            Triple(
-                stringResource(R.string.user_profile_reserve_today_drain),
-                "-${reserve.todayDrainPercent}%",
-                if (reserve.todayDrainPercent > 0) palette.reserveDrain else palette.textPrimary
-            ),
-            Triple(
-                stringResource(R.string.user_profile_reserve_today_count),
-                "${reserve.todayDrainCount}",
-                palette.textPrimary
-            )
-        ),
-        containerColor = palette.cardNeutral,
-        labelColor = palette.textSecondary,
-        dividerColor = palette.gridLine
-    )
-
-    ExpressiveBentoCard(containerColor = palette.cardNeutral, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = stringResource(R.string.user_profile_reserve_range_24h),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary
-                )
-                HeroChartModeToggle(
-                    showLine = showLine,
-                    lineCd = stringResource(R.string.user_profile_cd_line_chart),
-                    barCd = stringResource(R.string.user_profile_cd_bar_chart),
-                    palette = palette,
-                    onSelectLine = { showLine = it }
-                )
-            }
-            DetailedReserveChart(
-                levels = levels,
-                drains = drains,
-                currentPercent = reserve.percent,
-                startLabel = stringResource(R.string.user_profile_reserve_ago_h, sliceHours),
-                midLabel = stringResource(R.string.user_profile_reserve_ago_h, sliceHours / 2),
-                endLabel = stringResource(R.string.user_profile_reserve_now),
-                palette = palette,
-                showLine = showLine
-            )
-        }
-    }
-
-    ExpressiveSegmentedPills(
-        options = listOf(
-            stringResource(R.string.user_profile_reserve_win_6h),
-            stringResource(R.string.user_profile_reserve_win_12h),
-            stringResource(R.string.user_profile_reserve_win_24h)
-        ),
-        selectedIndex = windowIdx,
-        palette = palette,
-        onSelect = { windowIdx = it }
-    )
-
-    TriMetricRibbon(
-        items = listOf(
-            Triple(stringResource(R.string.user_profile_reserve_stat_min), "$minPct%", palette.reserveDrain),
-            Triple(stringResource(R.string.user_profile_reserve_stat_avg), "$avgPct%", palette.textPrimary),
-            Triple(stringResource(R.string.user_profile_reserve_stat_rate), stringResource(R.string.user_profile_reserve_rate_val), palette.accent)
-        ),
-        containerColor = palette.cardRibbon,
-        labelColor = palette.textSecondary,
-        dividerColor = palette.gridLine
-    )
-
-    ExpressiveBentoCard(
-        containerColor = palette.cardMint,
-        corner = 24.dp,
-        watermarkAlignment = Alignment.CenterEnd,
-        watermarkColor = palette.watermark,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            text = when (reserve.tier) {
-                ReserveTier.FULL -> stringResource(R.string.user_profile_reserve_tier_full)
-                ReserveTier.HIGH -> stringResource(R.string.user_profile_reserve_tier_high)
-                ReserveTier.MEDIUM -> stringResource(R.string.user_profile_reserve_tier_medium)
-                ReserveTier.LOW -> stringResource(R.string.user_profile_reserve_tier_low)
-                ReserveTier.SAGE -> stringResource(R.string.user_profile_reserve_tier_sage)
-            },
-            fontSize = 13.sp,
-            color = palette.textPrimary,
-            lineHeight = 19.sp,
-            modifier = Modifier.padding(18.dp)
-        )
-    }
-
-    if (showExplain) {
-        ExpressiveBentoCard(containerColor = palette.pillAccentBg, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.user_profile_reserve_explain_title),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.pillAccentFg,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { showExplain = false }, modifier = Modifier.size(26.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = null, tint = palette.pillAccentFg, modifier = Modifier.size(16.dp))
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.user_profile_reserve_explain_body),
-                    fontSize = 12.sp,
-                    color = palette.pillAccentFg.copy(alpha = 0.9f),
-                    lineHeight = 18.sp
-                )
-            }
-        }
-    }
-}
 
 /** Sub-page: Today / Week / Month / Custom date-range brief with score, heatmap, and rankings. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -288,7 +91,7 @@ internal fun BriefDetailPage(
     onShareText: (String) -> Unit
 ) {
     val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(zone) }
+    val today = remember(insight.allEvents.size, insight.reserve.todayDwellMs) { LocalDate.now(zone) }
     var presetIdx by rememberSaveable { mutableIntStateOf(1) }
     var periodOffset by rememberSaveable { mutableIntStateOf(0) }
     var customStartEpoch by rememberSaveable { mutableLongStateOf(today.minusDays(6).toEpochDay()) }
@@ -297,7 +100,7 @@ internal fun BriefDetailPage(
 
     val presets = BriefRangePreset.entries
     val preset = presets.getOrElse(presetIdx) { BriefRangePreset.WEEK }
-    val (startDate, endDate) = remember(preset, periodOffset, customStartEpoch, customEndEpoch) {
+    val (startDate, endDate) = remember(preset, periodOffset, customStartEpoch, customEndEpoch, today) {
         if (preset == BriefRangePreset.CUSTOM) {
             val s = LocalDate.ofEpochDay(customStartEpoch)
             val e = LocalDate.ofEpochDay(customEndEpoch)
@@ -312,15 +115,21 @@ internal fun BriefDetailPage(
     val rangeLabel = remember(startDate, endDate) { formatDateRangeLabel(startDate, endDate) }
     val gradeLabel = briefGradeLabel(report.grade)
     val noneText = stringResource(R.string.user_profile_none_yet)
+    val shareDisplayPct = if (insight.reserveStatsMode == ReserveStatsMode.BURST) {
+        insight.reserve.overflowPercent
+    } else {
+        insight.reserve.percent
+    }
     val sharePayload = stringResource(
-        R.string.user_profile_brief_share_text,
+        R.string.user_profile_brief_share_text_mode,
         rangeLabel,
         report.score,
         gradeLabel,
         formatDurationCompact(report.totalDwellMs),
         report.favoritesCount + report.downloadsCount,
         report.viewsCount,
-        insight.reserve.percent,
+        reserveModeTitle(insight.reserveStatsMode),
+        shareDisplayPct,
         insight.reserve.currentMl,
         insight.reserve.capacityMl,
         report.topArtists.firstOrNull()?.displayName ?: noneText,
@@ -660,8 +469,9 @@ internal fun HistoryDetailPage(
     onNavigateToPost: ((String) -> Unit)?
 ) {
     val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(zone) }
+    val today = remember(insight.allEvents.size, insight.reserve.todayDwellMs) { LocalDate.now(zone) }
     val yesterday = remember(today) { today.minusDays(1) }
+    val modeTheme = rememberReserveModeTheme(insight.reserveStatsMode, palette)
     val dayLabels = insight.tenDayBars.map { weekdayShortLabel(it.dayOfWeekIso) }
 
     ExpressiveBentoCard(containerColor = palette.cardNeutral, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
@@ -744,6 +554,8 @@ internal fun HistoryDetailPage(
             items.forEachIndexed { idx, ev ->
                 HistoryEventRow(
                     event = ev,
+                    mode = insight.reserveStatsMode,
+                    modeTheme = modeTheme,
                     index = idx,
                     count = items.size,
                     timeText = Instant.ofEpochMilli(ev.tsMs).atZone(zone).format(timeFmt),
@@ -767,6 +579,8 @@ internal fun HistoryDetailPage(
 @Composable
 private fun HistoryEventRow(
     event: ActivitySessionEvent,
+    mode: ReserveStatsMode,
+    modeTheme: ReserveModeTheme,
     index: Int,
     count: Int,
     timeText: String,
@@ -775,9 +589,24 @@ private fun HistoryEventRow(
 ) {
     val isSaved = event.source == RecommendationSignalSource.FAVORITED || event.source == RecommendationSignalSource.DOWNLOADED
     val isBounce = event.source == RecommendationSignalSource.BOUNCE
-    val drainPct = RecommendationReportBuilder.drainForEvent(event).roundToInt()
+    val modeDelta = ReserveModeCalculator.historyEventDelta(event, mode)
+    val deltaText = when (mode) {
+        ReserveStatsMode.RESERVE -> if (modeDelta > 0) stringResource(R.string.user_profile_history_drain_fmt, modeDelta) else ""
+        ReserveStatsMode.DISCIPLINE -> when {
+            modeDelta < 0 -> stringResource(R.string.user_profile_history_drain_fmt, abs(modeDelta))
+            modeDelta > 0 -> stringResource(R.string.user_profile_discipline_history_gain_fmt, modeDelta)
+            else -> ""
+        }
+        ReserveStatsMode.BURST -> if (modeDelta > 0) stringResource(R.string.user_profile_burst_history_ml_fmt, modeDelta) else ""
+    }
+    val deltaColor = when (mode) {
+        ReserveStatsMode.RESERVE -> if (isSaved) palette.accentStrong else palette.reserveDrain
+        ReserveStatsMode.DISCIPLINE -> if (modeDelta < 0) modeTheme.eventAccent else modeTheme.accent
+        ReserveStatsMode.BURST -> modeTheme.accent
+    }
     val barColor = when {
         isBounce -> palette.textSecondary
+        mode != ReserveStatsMode.RESERVE && modeDelta != 0 -> deltaColor
         isSaved -> palette.accentStrong
         else -> palette.reserveDrain
     }
@@ -799,12 +628,12 @@ private fun HistoryEventRow(
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    if (drainPct > 0) {
+                    if (deltaText.isNotEmpty()) {
                         Text(
-                            text = stringResource(R.string.user_profile_history_drain_fmt, drainPct),
+                            text = deltaText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSaved) palette.accentStrong else palette.reserveDrain,
+                            color = deltaColor,
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
                         )
                     }
@@ -820,7 +649,7 @@ private fun HistoryEventRow(
                 fraction = frac,
                 fillColor = barColor,
                 trackColor = barColor.copy(alpha = 0.22f),
-                height = 5.dp
+                height = 8.dp
             )
             if (event.rating.isNotEmpty() || event.tags.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -848,14 +677,6 @@ private fun HistoryEventRow(
             }
         }
     }
-}
-
-@Composable
-internal fun reserveStatusLabel(reserve: ReserveStatus): String = when {
-    reserve.isDraining -> stringResource(R.string.user_profile_reserve_state_draining)
-    reserve.tier == ReserveTier.SAGE -> stringResource(R.string.user_profile_reserve_state_sage)
-    reserve.percent >= 98 -> stringResource(R.string.user_profile_reserve_state_full)
-    else -> stringResource(R.string.user_profile_reserve_state_charging)
 }
 
 @Composable

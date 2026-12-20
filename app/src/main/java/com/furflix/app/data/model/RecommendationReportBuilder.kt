@@ -23,8 +23,6 @@ object RecommendationReportBuilder {
     const val HOUR_MS = 3_600_000L
     const val DAY_MS = 86_400_000L
     const val PASSIVE_RECHARGE_PER_HOUR = 7.5f
-    private const val RESERVE_LOOKBACK_HOURS = 72
-    private const val ACTIVE_DRAIN_WINDOW_MS = 15L * 60_000L
     private const val SEED_DEDUPE_WINDOW_MS = 60_000L
     private const val HISTORY_BAR_DAYS = 10
 
@@ -83,133 +81,21 @@ object RecommendationReportBuilder {
     }
 
     /** Playful deterministic stamina drain (0..~27 %) for a single interaction event. */
-    fun drainForEvent(ev: ActivitySessionEvent): Float {
-        if (ev.source == RecommendationSignalSource.BOUNCE ||
-            ev.source == RecommendationSignalSource.SEARCH ||
-            ev.source == RecommendationSignalSource.WATCHED
-        ) {
-            return 0f
-        }
-        val ratingMult = when (ev.rating.trim().lowercase(Locale.ROOT)) {
-            "adult" -> 1.45f
-            "mature" -> 1.0f
-            else -> 0.6f
-        }
-        val deepBonus = if (ev.dwellMs >= LocalRecommendationEngine.DEEP_DWELL_THRESHOLD_MS) {
-            (ev.dwellMs / 30_000f).coerceAtMost(6f)
-        } else {
-            0f
-        }
-        val base = when {
-            ev.source == RecommendationSignalSource.DOWNLOADED -> 12.5f + deepBonus
-            ev.source == RecommendationSignalSource.FAVORITED -> 10.0f + deepBonus
-            ev.source == RecommendationSignalSource.DEEP_DWELL ||
-                ev.dwellMs >= LocalRecommendationEngine.DEEP_DWELL_THRESHOLD_MS ->
-                4.5f + (ev.dwellMs / 20_000f).coerceAtMost(14f)
-            ev.dwellMs >= LocalRecommendationEngine.BOUNCE_THRESHOLD_MS -> 1.8f
-            else -> 0.8f
-        }
-        return base * ratingMult
-    }
+    fun drainForEvent(ev: ActivitySessionEvent): Float =
+        ReserveModeCalculator.classicDrainForEvent(ev)
 
-    /** Simulates the last 72h reserve curve + 24 hourly buckets ending at [nowMs]. */
+    /** Simulates the last 72h curve + 24 hourly buckets for the selected [ReserveStatsMode]. */
     fun computeReserveStatus(
         events: List<ActivitySessionEvent>,
         nowMs: Long = System.currentTimeMillis(),
-        zoneId: ZoneId = ZoneId.systemDefault()
-    ): ReserveStatus {
-        val windowStart = nowMs - RESERVE_LOOKBACK_HOURS.toLong() * HOUR_MS
-        val chartStart = nowMs - 24L * HOUR_MS
-        val recent = events.asSequence()
-            .filter { it.tsMs in windowStart..nowMs }
-            .sortedBy { it.tsMs }
-            .toList()
-
-        val hourlyLevels = FloatArray(24)
-        val hourlyRawDrain = FloatArray(24)
-        var level = 100f
-        var cursorMs = windowStart
-        var evIdx = 0
-
-        fun rechargeTo(targetMs: Long) {
-            if (targetMs > cursorMs) {
-                val hours = (targetMs - cursorMs).toFloat() / HOUR_MS.toFloat()
-                level = (level + hours * PASSIVE_RECHARGE_PER_HOUR).coerceIn(0f, 100f)
-                cursorMs = targetMs
-            }
-        }
-
-        // Advance through the first 48h warm-up window
-        while (evIdx < recent.size && recent[evIdx].tsMs <= chartStart) {
-            val ev = recent[evIdx++]
-            rechargeTo(ev.tsMs)
-            level = (level - drainForEvent(ev)).coerceIn(0f, 100f)
-        }
-        rechargeTo(chartStart)
-
-        // Walk each of the 24 trailing hours and sample the end-of-hour reserve level
-        for (slot in 0 until 24) {
-            val slotEnd = chartStart + (slot + 1).toLong() * HOUR_MS
-            while (evIdx < recent.size && recent[evIdx].tsMs <= slotEnd) {
-                val ev = recent[evIdx++]
-                rechargeTo(ev.tsMs)
-                val drain = drainForEvent(ev)
-                if (drain > 0f) {
-                    level = (level - drain).coerceIn(0f, 100f)
-                    hourlyRawDrain[slot] += drain
-                }
-            }
-            rechargeTo(slotEnd)
-            hourlyLevels[slot] = (level / 100f).coerceIn(0f, 1f)
-        }
-
-        val todayStartMs = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-            .atStartOfDay(zoneId).toInstant().toEpochMilli()
-        var todayDrainCount = 0
-        var todayDrainSum = 0f
-        var todayDwellMs = 0L
-        var isDraining = false
-        for (ev in recent) {
-            val drain = drainForEvent(ev)
-            if (drain > 0f && nowMs - ev.tsMs <= ACTIVE_DRAIN_WINDOW_MS) {
-                isDraining = true
-            }
-            if (ev.tsMs >= todayStartMs) {
-                if (ev.source != RecommendationSignalSource.BOUNCE) {
-                    todayDwellMs += ev.dwellMs
-                }
-                if (drain >= 1.5f) {
-                    todayDrainCount++
-                    todayDrainSum += drain
-                }
-            }
-        }
-
-        val percent = level.roundToInt().coerceIn(0, 100)
-        val currentMl = (percent / 100f * ReserveStatus.CAPACITY_ML).roundToInt()
-            .coerceIn(0, ReserveStatus.CAPACITY_ML)
-        val hoursToFull = if (percent >= 100) 0f else ((100f - level) / PASSIVE_RECHARGE_PER_HOUR).coerceAtLeast(0f)
-        val tier = when {
-            percent >= 85 -> ReserveTier.FULL
-            percent >= 60 -> ReserveTier.HIGH
-            percent >= 35 -> ReserveTier.MEDIUM
-            percent >= 15 -> ReserveTier.LOW
-            else -> ReserveTier.SAGE
-        }
-        return ReserveStatus(
-            percent = percent,
-            currentMl = currentMl,
-            capacityMl = ReserveStatus.CAPACITY_ML,
-            isDraining = isDraining,
-            hoursToFull = hoursToFull,
-            todayDrainCount = todayDrainCount,
-            todayDrainPercent = todayDrainSum.roundToInt().coerceAtMost(999),
-            todayDwellMs = todayDwellMs,
-            hourlyLevels = hourlyLevels.toList(),
-            hourlyDrains = hourlyRawDrain.map { (it / 20f).coerceIn(0f, 1f) },
-            tier = tier
-        )
-    }
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        mode: ReserveStatsMode = ReserveStatsMode.RESERVE
+    ): ReserveStatus = ReserveModeCalculator.computeForMode(
+        events = events,
+        mode = mode,
+        nowMs = nowMs,
+        zoneId = zoneId
+    )
 
     /** Returns the [HISTORY_BAR_DAYS]-day trailing daily breakdown ending today. */
     fun buildTenDayBars(

@@ -35,6 +35,7 @@ object LocalRecommendationEngine {
     const val LONG_TERM_BLEND = 0.62
     const val SHORT_TERM_BLEND = 0.38
     const val BOUNCE_BASE_WEIGHT = 1.15
+    const val CUSTOM_TAG_BASE_SCALE = 3.5
 
     const val MIN_VALID_DWELL_MS = 400L
     const val BOUNCE_THRESHOLD_MS = 2_800L
@@ -204,7 +205,8 @@ object LocalRecommendationEngine {
         suppressedTags: Collection<String> = emptyList(),
         suppressedArtists: Collection<String> = emptyList(),
         ignoredBounceTags: Collection<String> = emptyList(),
-        ignoredBounceArtists: Collection<String> = emptyList()
+        ignoredBounceArtists: Collection<String> = emptyList(),
+        customTags: Collection<CustomTagPreference> = emptyList()
     ): LocalTagProfile {
         val blockedTokens = extractBlockedTokens(mutedWords)
         val blockedArtistSet = extractBlockedArtists(blockedArtists)
@@ -334,6 +336,18 @@ object LocalRecommendationEngine {
             }
         }
 
+        // Inject user-managed custom preference tags (never time-decayed; always obeys hard denylist & suppressions).
+        val customTagKeys = HashSet<String>()
+        for (pref in customTags) {
+            val tag = normalizeTag(pref.tag)
+            if (tag.isEmpty() || tag in suppressedTagSet || isBlockedToken(tag, blockedTokens)) continue
+            val contribution = pref.normalizedWeight().toDouble() * CUSTOM_TAG_BASE_SCALE
+            if (contribution <= 0.0) continue
+            customTagKeys.add(tag)
+            longTagWeights[tag] = (longTagWeights[tag] ?: 0.0) + contribution
+            shortTagWeights[tag] = (shortTagWeights[tag] ?: 0.0) + contribution
+        }
+
         val shortBlend = RecommendationFeedbackMath.adaptiveShortBlend(longTagWeights, shortTagWeights, signalCount)
         val longBlend = 1.0 - shortBlend
         val blendedTagWeights = HashMap<String, Double>(longTagWeights.size)
@@ -363,13 +377,15 @@ object LocalRecommendationEngine {
             strongArtistTimes = strongArtistTimes,
             blockedTokens = blockedTokens,
             blockedArtistSet = blockedArtistSet,
-            ignoredTagSet = ignoredTagSet,
+            ignoredTagSet = ignoredTagSet + customTagKeys,
             ignoredArtistSet = ignoredArtistSet,
             nowMs = nowMs
         )
 
         val threshold = coldStartThreshold.coerceAtLeast(1)
-        val isColdStart = signalCount < threshold || (blendedTagWeights.isEmpty() && cappedArtistWeights.isEmpty())
+        val hasCustomSeeds = customTagKeys.isNotEmpty()
+        val isColdStart = (!hasCustomSeeds && signalCount < threshold) ||
+            (blendedTagWeights.isEmpty() && cappedArtistWeights.isEmpty())
         return LocalTagProfile(
             tagWeights = blendedTagWeights,
             artistWeights = cappedArtistWeights,
@@ -387,8 +403,9 @@ object LocalRecommendationEngine {
             themeWeights = themeWeights,
             impressionFatigueIds = negative.fatigueIds,
             bouncedSubmissionIds = negative.bouncedIds,
-            protectedBounceTags = negative.protectedTags,
-            activeShortTermBlend = shortBlend
+            protectedBounceTags = negative.protectedTags + customTagKeys,
+            activeShortTermBlend = shortBlend,
+            customTagKeys = customTagKeys
         )
     }
 
@@ -765,27 +782,17 @@ object LocalRecommendationEngine {
         return parts.size > 1 && parts.any { it.isNotEmpty() && it in blockedTokens }
     }
 
-    private fun isSubmissionBlocked(
-        sub: Submission,
-        artistKey: String,
-        tags: Set<String>,
-        blockedTokens: Set<String>
-    ): Boolean {
+    private fun isSubmissionBlocked(sub: Submission, artistKey: String, tags: Set<String>, blockedTokens: Set<String>): Boolean {
         val titleLower = sub.title.lowercase(Locale.ROOT)
         val authorLower = sub.author.lowercase(Locale.ROOT)
         for (blocked in blockedTokens) {
             if (blocked.isEmpty()) continue
-            if (titleLower.contains(blocked)) return true
-            if (authorLower == blocked || artistKey == blocked) return true
+            if (titleLower.contains(blocked) || authorLower == blocked || artistKey == blocked) return true
         }
         return tags.any { isBlockedToken(it, blockedTokens) }
     }
 
     private data class ScoredSubmission(
-        val submission: Submission,
-        val artistKey: String,
-        val specificTags: Set<String>,
-        val score: Double,
-        val originalIndex: Int
+        val submission: Submission, val artistKey: String, val specificTags: Set<String>, val score: Double, val originalIndex: Int
     )
 }

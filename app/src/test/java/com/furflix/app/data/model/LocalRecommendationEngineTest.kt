@@ -528,4 +528,41 @@ class LocalRecommendationEngineTest {
         assertTrue(focusedSalt1.query.contains("tag_06"))
         assertFalse(exploreSalt1.query.contains("tag_03"))
     }
+
+    @Test
+    fun `custom preference tags boost weights lift cold start shield bounces and obey denylist`() {
+        val custom = listOf(
+            CustomTagPreference(tag = "Dragon", weight = 4.5f, addedAtMs = nowMs),
+            CustomTagPreference(tag = "otter", weight = 0.8f, addedAtMs = nowMs),
+            CustomTagPreference(tag = "blocked_custom", weight = 5.0f, addedAtMs = nowMs)
+        )
+        val bounceOnCustom = listOf(
+            RecommendationSeed(
+                source = RecommendationSignalSource.BOUNCE,
+                tags = listOf("dragon", "bad_side_tag"),
+                submissionId = "b-cust",
+                interactedAtMs = nowMs
+            )
+        )
+        val profile = LocalRecommendationEngine.buildProfile(
+            seeds = bounceOnCustom,
+            mutedWords = listOf("blocked_custom"),
+            customTags = custom,
+            nowMs = nowMs
+        )
+        // Custom tags lift cold-start even with zero positive browsing seeds.
+        assertFalse(profile.isColdStart)
+        assertTrue("dragon" in profile.customTagKeys)
+        assertTrue("otter" in profile.customTagKeys)
+        assertFalse("blocked_custom" in profile.tagWeights)
+        assertTrue(profile.tagWeights.getValue("dragon") > profile.tagWeights.getValue("otter") * 4.0)
+        // Custom pinned tag is shielded from bounce penalties.
+        assertTrue("dragon" in profile.protectedBounceTags)
+        assertFalse(profile.negativeTagWeights.containsKey("dragon"))
+
+        val dragonPost = Submission(id = "d1", authorUsername = "u1", tags = listOf("dragon"))
+        val otterPost = Submission(id = "o1", authorUsername = "u2", tags = listOf("otter"))
+        val ranked = LocalRecommendationEngine.rankCandidates(listOf(otterPost, dragonPost), profile)
+        assertEquals(listOf("d1", "o1"), ranked.map { it.id })
+    }
 }

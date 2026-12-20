@@ -1,5 +1,8 @@
 package com.furflix.app.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,20 +23,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.FilterAlt
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -366,7 +367,10 @@ internal fun BehaviorDetailPage(
                     valueText = (insight.bounceRate * 100f).roundToInt().toString(),
                     unitText = "%",
                     containerColor = if (insight.bounceRate > 0.25f) palette.cardError else palette.pillMutedBg,
-                    contentColor = if (insight.bounceRate > 0.25f) palette.error else palette.pillMutedFg
+                    contentColor = if (insight.bounceRate > 0.25f) palette.error else palette.pillMutedFg,
+                    rotating = true,
+                    progressFraction = insight.bounceRate.coerceIn(0f, 1f),
+                    ringAccentColor = if (insight.bounceRate > 0.25f) palette.error else palette.accentStrong
                 )
                 Text(
                     text = stringResource(R.string.user_profile_bounce_of_views, insight.bounceCount, insight.viewedCount),
@@ -390,7 +394,9 @@ internal fun BehaviorDetailPage(
         }
     }
 
-    // 5-bin dwell histogram
+    // 5-bin dwell histogram with smooth bar growth reveal
+    var histRevealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { histRevealed = true }
     ExpressiveBentoCard(containerColor = palette.cardNeutral, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.user_profile_dwell_hist_title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
@@ -404,6 +410,11 @@ internal fun BehaviorDetailPage(
                 labels.forEachIndexed { idx, label ->
                     val count = insight.dwellHistogram.getOrElse(idx) { 0 }
                     val frac = count.toFloat() / maxBin.toFloat()
+                    val animatedHeightFrac by animateFloatAsState(
+                        targetValue = if (histRevealed && count > 0) frac.coerceAtLeast(0.14f) else 0f,
+                        animationSpec = tween(durationMillis = 540 + idx * 60, easing = FastOutSlowInEasing),
+                        label = "dwellBin$idx"
+                    )
                     val color = if (idx == 0) palette.error else palette.accentStrong
                     Column(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -419,11 +430,11 @@ internal fun BehaviorDetailPage(
                                 .background(palette.barTrack),
                             contentAlignment = Alignment.BottomCenter
                         ) {
-                            if (count > 0) {
+                            if (animatedHeightFrac > 0.01f) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .fillMaxHeight(frac.coerceAtLeast(0.14f))
+                                        .fillMaxHeight(animatedHeightFrac)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(color)
                                 )
@@ -464,9 +475,13 @@ internal fun TagsDetailPage(
     insight: RecommendationProfileInsight,
     palette: ExpressiveProfilePalette,
     onNavigateToTag: (String) -> Unit,
-    onSuppressTag: (String) -> Unit
+    onSuppressTag: (String) -> Unit,
+    initialMode: Int = 0
 ) {
-    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var mode by rememberSaveable { mutableIntStateOf(initialMode.coerceIn(0, 2)) }
+    LaunchedEffect(initialMode) {
+        mode = initialMode.coerceIn(0, 2)
+    }
     ExpressiveSegmentedPills(
         options = listOf(
             stringResource(R.string.user_profile_horizon_blended),
@@ -583,147 +598,6 @@ internal fun ArtistsDetailPage(
     }
 }
 
-/** Sub-page 6: Negative feedback (bounce/fatigue demotions), reversible suppressions, and hard filters. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun NegativeDetailPage(
-    insight: RecommendationProfileInsight,
-    palette: ExpressiveProfilePalette,
-    onRestoreBouncedTag: (String) -> Unit,
-    onRestoreBouncedArtist: (String) -> Unit,
-    onRestoreAllBounced: () -> Unit,
-    onUnsuppressTag: (String) -> Unit,
-    onUnsuppressArtist: (String) -> Unit,
-    onNavigateToFilters: () -> Unit
-) {
-    ExpressiveBentoCard(
-        containerColor = palette.cardError,
-        corner = 26.dp,
-        watermarkAlignment = Alignment.CenterEnd,
-        watermarkColor = palette.error.copy(alpha = 0.08f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(stringResource(R.string.user_profile_neg_summary_title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-            Text(
-                text = stringResource(
-                    R.string.user_profile_neg_summary_desc,
-                    insight.bounceCount,
-                    insight.fatiguedPostCount,
-                    insight.suppressedTags.size + insight.suppressedArtists.size
-                ),
-                fontSize = 13.sp,
-                color = palette.textSecondary
-            )
-            if (insight.protectedBounceCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .clip(CircleShape)
-                        .background(palette.pillSoftBg)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(Icons.Default.Shield, contentDescription = null, tint = palette.pillSoftFg, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = stringResource(R.string.user_profile_neg_protected_pill, insight.protectedBounceCount),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.pillSoftFg
-                    )
-                }
-            }
-            if (insight.negativeTags.isNotEmpty() || insight.negativeArtists.isNotEmpty() || insight.bounceCount > 0) {
-                FilledTonalButton(
-                    onClick = onRestoreAllBounced,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = palette.pillAccentBg,
-                        contentColor = palette.pillAccentFg
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier.padding(top = 6.dp)
-                ) {
-                    Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.user_profile_neg_forgive_all), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-
-    ExpressiveBentoCard(containerColor = palette.cardMint, corner = 22.dp, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = stringResource(R.string.user_profile_neg_smart_hint),
-            fontSize = 12.sp,
-            color = palette.textPrimary,
-            lineHeight = 18.sp,
-            modifier = Modifier.padding(16.dp)
-        )
-    }
-
-    // Auto bounce/skip negative tags & artists
-    ExpressiveBentoCard(containerColor = palette.cardNeutral, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.user_profile_neg_auto_title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-            if (insight.negativeTags.isEmpty() && insight.negativeArtists.isEmpty()) {
-                Text(stringResource(R.string.user_profile_neg_empty), fontSize = 13.sp, color = palette.textSecondary)
-            } else {
-                insight.negativeTags.forEach { term ->
-                    RestorableNegativeRow("#${term.key}", term.normalized, palette) { onRestoreBouncedTag(term.key) }
-                }
-                insight.negativeArtists.forEach { term ->
-                    RestorableNegativeRow("@${term.key}", term.normalized, palette) { onRestoreBouncedArtist(term.key) }
-                }
-            }
-        }
-    }
-
-    // User-suppressed tags & artists
-    if (insight.suppressedTags.isNotEmpty() || insight.suppressedArtists.isNotEmpty()) {
-        ExpressiveBentoCard(containerColor = palette.cardSoft, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.user_profile_neg_manual_title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    insight.suppressedTags.forEach { tag ->
-                        RestorableChip("#$tag", palette) { onUnsuppressTag(tag) }
-                    }
-                    insight.suppressedArtists.forEach { artist ->
-                        RestorableChip("@$artist", palette) { onUnsuppressArtist(artist) }
-                    }
-                }
-            }
-        }
-    }
-
-    // Hard denylist bridge
-    ExpressiveBentoCard(containerColor = palette.cardNeutral, corner = 24.dp, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.user_profile_hard_filter_title), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                Text(
-                    stringResource(R.string.user_profile_hard_filter_desc, insight.mutedWordCount, insight.blockedArtistCount),
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
-            FilledTonalButton(
-                onClick = onNavigateToFilters,
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.pillSoftBg, contentColor = palette.pillSoftFg),
-                shape = CircleShape
-            ) {
-                Icon(Icons.Default.FilterAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.user_profile_open_filters), fontSize = 12.sp)
-            }
-        }
-    }
-}
-
 @Composable
 private fun EditableWeightedRow(
     label: String,
@@ -752,6 +626,13 @@ private fun EditableWeightedRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (term.isCustom) {
+                    Box(
+                        modifier = Modifier.clip(CircleShape).background(palette.pillSoftBg).padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(stringResource(R.string.user_profile_badge_custom), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.pillSoftFg)
+                    }
+                }
                 if (showHotBadge) {
                     Box(
                         modifier = Modifier.clip(CircleShape).background(palette.pillAccentBg).padding(horizontal = 6.dp, vertical = 1.dp)
@@ -774,42 +655,6 @@ private fun EditableWeightedRow(
         IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
             Icon(Icons.Default.Close, contentDescription = dismissCd, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
         }
-    }
-}
-
-@Composable
-private fun RestorableNegativeRow(
-    label: String,
-    fraction: Float,
-    palette: ExpressiveProfilePalette,
-    onRestore: () -> Unit
-) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            SplitCapsuleBar(fraction = fraction, fillColor = palette.error, trackColor = palette.barTrack, height = 5.dp)
-        }
-        TextButton(onClick = onRestore) {
-            Icon(Icons.Default.Restore, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(stringResource(R.string.user_profile_restore), fontSize = 12.sp, color = palette.accent)
-        }
-    }
-}
-
-@Composable
-private fun RestorableChip(label: String, palette: ExpressiveProfilePalette, onRestore: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(palette.pillMutedBg)
-            .clickable(onClick = onRestore)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Text(label, fontSize = 12.sp, color = palette.pillMutedFg)
-        Icon(Icons.Default.Restore, contentDescription = stringResource(R.string.user_profile_restore), tint = palette.accent, modifier = Modifier.size(14.dp))
     }
 }
 

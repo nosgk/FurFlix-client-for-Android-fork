@@ -148,16 +148,17 @@ object RecommendationInsights {
 
         val shortMax = profile.shortTermTagWeights.values.maxOrNull()?.takeIf { it > 0.0 } ?: 1.0
         val longMax = profile.longTermTagWeights.values.maxOrNull()?.takeIf { it > 0.0 } ?: 1.0
-        val topTags = toWeightedTerms(profile.tagWeights, limit = 25, preferSpecific = true) { key, _ ->
+        val customKeys = profile.customTagKeys
+        val topTags = toWeightedTerms(profile.tagWeights, limit = 25, preferSpecific = true, customKeys = customKeys) { key, _ ->
             val sShare = (profile.shortTermTagWeights[key] ?: 0.0) / shortMax
             val lShare = (profile.longTermTagWeights[key] ?: 0.0) / longMax
             val hot = sShare > 0.05 && sShare >= lShare * 1.25
             lShare.toFloat().coerceIn(0f, 1f) to hot
         }
-        val shortTermTags = toWeightedTerms(profile.shortTermTagWeights, limit = 25, preferSpecific = true) { _, norm ->
+        val shortTermTags = toWeightedTerms(profile.shortTermTagWeights, limit = 25, preferSpecific = true, customKeys = customKeys) { _, norm ->
             norm to true
         }
-        val longTermTags = toWeightedTerms(profile.longTermTagWeights, limit = 25, preferSpecific = true) { _, norm ->
+        val longTermTags = toWeightedTerms(profile.longTermTagWeights, limit = 25, preferSpecific = true, customKeys = customKeys) { _, norm ->
             norm to false
         }
 
@@ -184,7 +185,13 @@ object RecommendationInsights {
         )
 
         val allEvents = RecommendationReportBuilder.collectUnifiedEvents(storeState.activityLog, allSeeds)
-        val reserve = RecommendationReportBuilder.computeReserveStatus(allEvents, nowMs = nowMs, zoneId = zoneId)
+        val statsMode = ReserveStatsMode.fromKey(storeState.reserveStatsMode)
+        val reserve = RecommendationReportBuilder.computeReserveStatus(
+            events = allEvents,
+            nowMs = nowMs,
+            zoneId = zoneId,
+            mode = statsMode
+        )
         val tenDayBars = RecommendationReportBuilder.buildTenDayBars(allEvents, zoneId = zoneId, nowMs = nowMs)
         val streakDays = RecommendationReportBuilder.computeStreakDays(allEvents, zoneId = zoneId, nowMs = nowMs)
         val (weekStart, weekEnd) = RecommendationReportBuilder.presetDateRange(BriefRangePreset.WEEK, 0, zoneId, nowMs)
@@ -218,7 +225,8 @@ object RecommendationInsights {
             storeState.suppressedTags.isNotEmpty() ||
             storeState.suppressedArtists.isNotEmpty() ||
             storeState.ignoredBounceTags.isNotEmpty() ||
-            storeState.ignoredBounceArtists.isNotEmpty()
+            storeState.ignoredBounceArtists.isNotEmpty() ||
+            storeState.customTags.isNotEmpty()
 
         return RecommendationProfileInsight(
             isColdStart = profile.isColdStart,
@@ -274,9 +282,19 @@ object RecommendationInsights {
             protectedBounceCount = profile.protectedBounceTags.size,
             ignoredBounceCount = storeState.ignoredBounceTags.size + storeState.ignoredBounceArtists.size,
             reserve = reserve,
+            reserveStatsMode = statsMode,
+            customTags = storeState.customTags.sortedWith(
+                compareByDescending<CustomTagPreference> { it.normalizedWeight() }.thenBy { it.tag }
+            ),
             tenDayBars = tenDayBars,
             weekBriefScore = weekReport.score,
             weekBriefGrade = weekReport.grade,
+            weekBriefSavedCount = weekReport.favoritesCount + weekReport.downloadsCount,
+            weekBriefViewsCount = weekReport.viewsCount,
+            weekBriefTopArtist = weekReport.topArtists.firstOrNull()?.displayName.orEmpty(),
+            weekBriefTopTag = weekReport.topTags.firstOrNull()?.tag.orEmpty(),
+            weekBriefStartEpoch = weekStart.toEpochDay(),
+            weekBriefEndEpoch = weekEnd.toEpochDay(),
             artistStats = artistStatsMap,
             tagStats = tagStatsMap,
             allEvents = allEvents
@@ -287,6 +305,7 @@ object RecommendationInsights {
         weights: Map<String, Double>,
         limit: Int,
         preferSpecific: Boolean,
+        customKeys: Set<String> = emptySet(),
         extra: (key: String, normalized: Float) -> Pair<Float, Boolean> = { _, _ -> 0f to false }
     ): List<WeightedTerm> {
         if (weights.isEmpty() || limit <= 0) return emptyList()
@@ -303,7 +322,14 @@ object RecommendationInsights {
         return picked.map { (k, v) ->
             val norm = (v / maxVal).toFloat().coerceIn(0f, 1f)
             val (sec, hot) = extra(k, norm)
-            WeightedTerm(key = k, score = v, normalized = norm, secondaryNormalized = sec, isShortTermHot = hot)
+            WeightedTerm(
+                key = k,
+                score = v,
+                normalized = norm,
+                secondaryNormalized = sec,
+                isShortTermHot = hot,
+                isCustom = k in customKeys
+            )
         }
     }
 
