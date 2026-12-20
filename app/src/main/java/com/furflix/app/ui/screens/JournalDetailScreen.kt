@@ -137,34 +137,40 @@ fun JournalDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .then(if (hasCustomBackdrop) Modifier else Modifier.background(MaterialTheme.colorScheme.background))
-            .conditionalHazeSource(hazeState, glassEnabled)
     ) {
         if (!glassEnabled) {
             topBarContent(null)
         }
 
-        when {
-            isLoading && detail == null -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            errorMessage != null && detail == null -> {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Spacer(modifier = Modifier.height(if (glassEnabled) 120.dp else 40.dp))
-                    ErrorState(message = errorMessage ?: "")
-                    TextButton(onClick = { viewModel.load() }) {
-                        Text(stringResource(R.string.downloads_retry))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .conditionalHazeSource(hazeState, glassEnabled)
+        ) {
+            when {
+                isLoading && detail == null -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                errorMessage != null && detail == null -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(modifier = Modifier.height(if (glassEnabled) 120.dp else 40.dp))
+                        ErrorState(message = errorMessage ?: "")
+                        TextButton(onClick = { viewModel.load() }) {
+                            Text(stringResource(R.string.downloads_retry))
+                        }
+                    }
+                }
+                detail != null -> JournalDetailContent(
+                    journal = detail!!,
+                    onAuthorClick = onAuthorClick
+                )
             }
-            detail != null -> JournalDetailContent(
-                journal = detail!!,
-                onAuthorClick = onAuthorClick
-            )
         }
     }
     }

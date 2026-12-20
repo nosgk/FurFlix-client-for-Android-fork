@@ -27,6 +27,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.toIntSize
 
 interface Backdrop {
     val isCoordinatesDependent: Boolean
@@ -129,7 +130,9 @@ fun rememberLayerBackdrop(
     staticKey: Any? = null
 ): LayerBackdrop {
     return remember(graphicsLayer, onDraw) {
-        graphicsLayer.compositingStrategy = CompositingStrategy.Offscreen
+        // Use Auto (RenderNode display list) rather than Offscreen FBO: avoids nested full-screen
+        // GPU texture exhaustion / black-screen frames during NavHost transitions & HorizontalPager.
+        graphicsLayer.compositingStrategy = CompositingStrategy.Auto
         LayerBackdrop(graphicsLayer, onDraw, isStatic = staticKey != null, staticKey = staticKey)
     }.also { backdrop ->
         if (staticKey != null && backdrop.staticKey != staticKey) {
@@ -235,40 +238,52 @@ private class LayerBackdropNode(
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
 
     override fun ContentDrawScope.draw() {
-        if (size.width <= 0f || size.height <= 0f) {
+        val intSize = size.toIntSize()
+        if (intSize.width <= 0 || intSize.height <= 0) {
             drawContent()
             return
         }
         val layer = backdrop.graphicsLayer
-        if (layer.isReleased) {
+        if (layer.isReleased || backdrop.isRecording) {
             drawContent()
             return
         }
         val sizeChanged = backdrop.lastRecordedWidth != size.width || backdrop.lastRecordedHeight != size.height
-        val needsRecord = !backdrop.isStatic || backdrop.staticDirty || sizeChanged || layer.size.width <= 0
+        val needsRecord = !backdrop.isStatic || backdrop.staticDirty || sizeChanged ||
+            layer.size.width <= 0 || layer.size.height <= 0
 
         if (backdrop.onDraw === DefaultOnDraw) {
+            var recordedOk = !needsRecord && layer.size.width > 0 && layer.size.height > 0
             if (needsRecord) {
                 backdrop.isRecording = true
                 try {
-                    recordLayer(this@LayerBackdropNode, layer) { this@draw.drawContent() }
+                    recordLayer(this@LayerBackdropNode, layer, intSize) { this@draw.drawContent() }
                     backdrop.lastRecordedWidth = size.width
                     backdrop.lastRecordedHeight = size.height
                     backdrop.staticDirty = false
+                    recordedOk = !layer.isReleased && layer.size.width > 0 && layer.size.height > 0
+                } catch (_: Throwable) {
+                    recordedOk = false
                 } finally {
                     backdrop.isRecording = false
                 }
             }
-            drawLayer(layer)
+            if (recordedOk) {
+                drawLayer(layer)
+            } else {
+                drawContent()
+            }
         } else {
             drawContent()
             if (needsRecord) {
                 backdrop.isRecording = true
                 try {
-                    recordLayer(this@LayerBackdropNode, layer) { backdrop.onDraw(this@draw) }
+                    recordLayer(this@LayerBackdropNode, layer, intSize) { backdrop.onDraw(this@draw) }
                     backdrop.lastRecordedWidth = size.width
                     backdrop.lastRecordedHeight = size.height
                     backdrop.staticDirty = false
+                } catch (_: Throwable) {
+                    // Best-effort secondary backdrop capture; primary content already drawn above.
                 } finally {
                     backdrop.isRecording = false
                 }

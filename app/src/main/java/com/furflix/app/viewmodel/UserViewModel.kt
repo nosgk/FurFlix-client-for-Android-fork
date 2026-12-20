@@ -230,6 +230,24 @@ class UserViewModel(
         // （表现为“别人的收藏夹”点进去停在用户主页默认 tab）。
         // 列表内部 currentNsfw() 自己会 first() 等开关就绪，无需延后加载。
         if (autoLoadInitial) loadInitialTab()
+        // CF 验证通过后若用户页首屏曾失败为空，自动静默重拉，避免用户不得不退出重进
+        viewModelScope.launch {
+            var seenEpoch = com.furflix.app.data.remote.CloudflareGate.clearanceEpoch.value
+            com.furflix.app.data.remote.CloudflareGate.clearanceEpoch.collect { epoch ->
+                if (epoch > seenEpoch) {
+                    seenEpoch = epoch
+                    if (_userProfile.value == null) {
+                        loadProfileInternal()
+                    }
+                    if (_submissions.value.isEmpty() && _errorMessage.value != null &&
+                        (_currentTab.value == TAB_GALLERY || _currentTab.value == TAB_FAVORITES)
+                    ) {
+                        if (_currentTab.value == TAB_FAVORITES) loadFavorites(force = true)
+                        else loadGallery(force = true)
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             repository.nsfwEnabledFlow.collect { nsfw ->
                 if (_lastNsfwEnabled != null && _lastNsfwEnabled != nsfw) {
@@ -355,7 +373,7 @@ class UserViewModel(
         _currentTab.value = TAB_GALLERY
         currentPage = 1
         contentMore = true
-        if (force) {
+        if (force || _submissions.value.isEmpty()) {
             _errorMessage.value = null
             _isLoading.value = true
         }
@@ -375,6 +393,7 @@ class UserViewModel(
                 val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
                 if (snapshot != null) {
                     galleryPager.seedFromCacheStore(ctxKey, snapshot)
+                    _isLoading.value = false
                     return@launch
                 }
             } else {
@@ -406,7 +425,7 @@ class UserViewModel(
         _currentTab.value = TAB_FAVORITES
         currentPage = 1
         contentMore = true
-        if (force) {
+        if (force || _submissions.value.isEmpty()) {
             _errorMessage.value = null
             _isLoading.value = true
         }
@@ -424,6 +443,7 @@ class UserViewModel(
                 val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
                 if (snapshot != null) {
                     galleryPager.seedFromCacheStore(ctxKey, snapshot)
+                    _isLoading.value = false
                     return@launch
                 }
             } else {

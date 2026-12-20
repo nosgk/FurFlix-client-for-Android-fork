@@ -58,6 +58,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _submissionDetails = MutableStateFlow<Map<String, Submission>>(emptyMap())
     val submissionDetails: StateFlow<Map<String, Submission>> = _submissionDetails.asStateFlow()
 
+    /** 按作品 ID 隔离的详情加载与错误态：防止首页/搜索等共享 isLoading 误把详情页打回黑屏。 */
+    private val _loadingSubmissionIds = MutableStateFlow<Set<String>>(emptySet())
+    val loadingSubmissionIds: StateFlow<Set<String>> = _loadingSubmissionIds.asStateFlow()
+
+    private val _submissionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val submissionErrors: StateFlow<Map<String, String>> = _submissionErrors.asStateFlow()
+
+    /** 非组合期首帧快照读取：用于 scoped `.collectAsState(initial = ...)`，避开 StateFlowValueCalledInComposition 告警。 */
+    fun peekSubmission(postId: String): Submission? = _submissionDetails.value[postId]
+    fun peekSubmissionError(postId: String): String? = _submissionErrors.value[postId]
+    fun peekAuthorGalleryFeed(feedKey: String): com.furflix.app.data.model.AuthorGalleryFeed? =
+        _authorGalleryFeeds.value[feedKey]
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
@@ -92,6 +105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _profileInsight = MutableStateFlow<RecommendationProfileInsight?>(null)
     val profileInsight: StateFlow<RecommendationProfileInsight?> = _profileInsight.asStateFlow()
+    private var profileRefreshJob: kotlinx.coroutines.Job? = null
 
     private var browseContextIsForYou = false
     private var browseModeInitialized = false
@@ -757,6 +771,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             cardStatsCache.flow.collect { _cardStats.value = it }
         }
+        // 画像与推荐实时联动：任一页面写入信号、自定义标签、模式切换、收藏/关注/屏蔽词变动后立即同步刷新画像快照
+        viewModelScope.launch {
+            var lastRev = recommendationStore.stateRevision.value
+            recommendationStore.stateRevision.collect { rev ->
+                if (rev != lastRev) {
+                    lastRev = rev
+                    if (_profileInsight.value != null) {
+                        refreshProfileInsight()
+                    }
+                    if (_browseFeedMode.value == BrowseFeedMode.FOR_YOU && _personalizedRecommendationsEnabled.value) {
+                        refreshRecommendationStatusAsync(_nsfwEnabled.value)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.mutedWordsFlow.collect {
+                if (_profileInsight.value != null) refreshProfileInsight()
+            }
+        }
+        viewModelScope.launch {
+            repository.blockedArtistsFlow.collect {
+                if (_profileInsight.value != null) refreshProfileInsight()
+            }
+        }
         viewModelScope.launch {
             repository.recentSearchesFlow.collect {
                 _recentSearches.value = it
@@ -978,12 +1017,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshProfileInsight() {
-        viewModelScope.launch {
+        profileRefreshJob?.cancel()
+        profileRefreshJob = viewModelScope.launch {
             val insight = runCatching {
                 repository.getRecommendationProfileInsight(_nsfwEnabled.value, browseRefreshSalt)
             }.getOrNull() ?: return@launch
             _profileInsight.value = insight
         }
+    }
+
+    /** 切换精液统计模式（储量 / 自律 / 射爆）：先乐观重算当前画像实现零延迟切换，再落盘同步。 */
+    fun setReserveStatsMode(mode: com.furflix.app.data.model.ReserveStatsMode) {
+        _profileInsight.update { current ->
+            current?.copy(
+                reserveStatsMode = mode,
+                reserve = com.furflix.app.data.model.ReserveModeCalculator.computeForMode(
+                    events = current.allEvents,
+                    mode = mode
+                )
+            )
+        }
+        viewModelScope.launch {
+            recommendationStore.setReserveStatsMode(mode)
+        }
+    }
+
+    /** 新增或精细调整自定义偏好标签权重（0.1 .. 5.0），同步影响本地画像与推荐召回。 */
+    fun upsertCustomPreferenceTag(rawTag: String, weight: Float) {
+        viewModelScope.launch {
+            val added = recommendationStore.upsertCustomTag(rawTag, weight)
+            if (added) {
+                invalidateForYouAfterPreferenceEdit()
+                refreshProfileInsight()
+            }
+        }
+    }
+
+    /** 删除一条自定义偏好标签。 */
+    fun removeCustomPreferenceTag(tag: String) {
+        viewModelScope.launch {
+            recommendationStore.removeCustomTag(tag)
+            invalidateForYouAfterPreferenceEdit()
+            refreshProfileInsight()
+        }
+    }
+
+    /** 清空全部自定义偏好标签。 */
+    fun clearCustomPreferenceTags() {
+        viewModelScope.launch {
+            recommendationStore.clearCustomTags()
+            invalidateForYouAfterPreferenceEdit()
+            refreshProfileInsight()
+        }
+    }
+
+    /** 基于本地离线标签库实时联想 FA 标签候选词（供自定义偏好标签输入框使用）。 */
+    suspend fun searchLocalTagSuggestions(query: String, limit: Int = 8): List<String> {
+        val cleaned = query.trim().trimStart('#')
+        if (cleaned.length < 2) return emptyList()
+        return runCatching {
+            com.furflix.app.data.local.TagsDatabase.getInstance(getApplication()).searchTags(cleaned, limit)
+        }.getOrDefault(emptyList())
     }
 
     private fun invalidateForYouAfterPreferenceEdit() {
@@ -1816,22 +1910,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         nextPageForTab(_selectedTab.value)
     }
 
-    fun loadSubmission(postId: String) {
-        _submissionDetails.value[postId]?.let { cached ->
-            // 已在内存：不重复抓取，但仍把浏览历史/统计顶到最新；真实到访 → visited
-            viewModelScope.launch {
-                cardStatsCache.put(postId, cardStatsOf(cached, visited = true))
-                val signalSource = if (cached.isFavorited) {
-                    RecommendationSignalSource.FAVORITED
-                } else {
-                    RecommendationSignalSource.HISTORY
+    fun loadSubmission(postId: String, forceRetry: Boolean = false) {
+        if (!forceRetry) {
+            _submissionDetails.value[postId]?.let { cached ->
+                _submissionErrors.update { it - postId }
+                // 已在内存：不重复抓取，但仍把浏览历史/统计顶到最新；真实到访 → visited
+                viewModelScope.launch {
+                    cardStatsCache.put(postId, cardStatsOf(cached, visited = true))
+                    val signalSource = if (cached.isFavorited) {
+                        RecommendationSignalSource.FAVORITED
+                    } else {
+                        RecommendationSignalSource.HISTORY
+                    }
+                    recommendationStore.recordSubmission(cached, signalSource)
                 }
-                recommendationStore.recordSubmission(cached, signalSource)
+                return
             }
-            return
         }
+        if (postId in _loadingSubmissionIds.value) return
 
         viewModelScope.launch {
+            _loadingSubmissionIds.update { it + postId }
+            _submissionErrors.update { it - postId }
             _isLoading.value = true
             _errorMessage.value = null
             try {
@@ -1853,18 +1953,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     recommendationStore.recordSubmission(result, signalSource)
                 } else {
-                    _errorMessage.value = getApplication<Application>().getString(R.string.error_load_details)
+                    val errText = getApplication<Application>().getString(R.string.error_load_details)
+                    _errorMessage.value = errText
+                    _submissionErrors.update { it + (postId to errText) }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _errorMessage.value = when (e) {
+                val errText = when (e) {
                     // CF 封禁/限流错误页：本地化文案，别把技术性异常消息直接甩给用户
                     is com.furflix.app.data.remote.CloudflareBlockedException ->
                         getApplication<Application>().getString(R.string.error_cloudflare_blocked, e.status)
+                    is com.furflix.app.data.remote.GuestBlockedException ->
+                        getApplication<Application>().getString(R.string.error_login_required_view)
                     else -> e.message
                         ?: getApplication<Application>().getString(R.string.error_unknown)
                 }
+                _errorMessage.value = errText
+                _submissionErrors.update { it + (postId to errText) }
             } finally {
-                _isLoading.value = false
+                _loadingSubmissionIds.update { it - postId }
+                _isLoading.value = _loadingSubmissionIds.value.isNotEmpty() ||
+                    _browseLoading.value || _latestLoading.value || _searchLoading.value
             }
         }
     }

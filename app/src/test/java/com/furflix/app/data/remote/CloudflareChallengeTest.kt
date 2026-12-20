@@ -367,4 +367,33 @@ class CloudflareChallengeTest {
         assertTrue(isCloudflareChallenge(200, cnInterstitialHtml))
         assertTrue(CF_PASS_CHECK_JS.contains("\\u6b63\\u5728\\u8fdb\\u884c\\u5b89\\u5168\\u9a8c\\u8bc1"))
     }
+
+    @Test
+    fun `extractCfClearanceValue and isFreshCfClearance distinguish stale from newly issued cookies`() {
+        val header = "a=abc; cf_clearance=token_v1.xyz; b=def"
+        assertEquals("token_v1.xyz", extractCfClearanceValue(header))
+        assertEquals(null, extractCfClearanceValue("a=abc; b=def"))
+        assertEquals(null, extractCfClearanceValue(null))
+
+        // Unchanged pre-existing expired clearance must NOT count as fresh
+        assertFalse(isFreshCfClearance(initialValue = "token_v1.xyz", currentValue = "token_v1.xyz"))
+        assertFalse(isFreshCfClearance(initialValue = "token_v1.xyz", currentValue = null))
+        // Newly issued or rotated clearance counts as fresh
+        assertTrue(isFreshCfClearance(initialValue = "token_v1.xyz", currentValue = "token_v2.new"))
+        assertTrue(isFreshCfClearance(initialValue = null, currentValue = "token_v1.xyz"))
+    }
+
+    @Test
+    fun `isCloudflareChallengeUrl and pass check js avoid false challenge stalls`() {
+        assertTrue(isCloudflareChallengeUrl("https://www.furaffinity.net/cdn-cgi/challenge-platform/h/b/orchestrate"))
+        assertTrue(isCloudflareChallengeUrl("https://www.furaffinity.net/?__cf_chl_rt_tk=abc"))
+        assertTrue(isCloudflareChallengeUrl("about:blank"))
+        assertTrue(isCloudflareChallengeUrl(null))
+        assertFalse(isCloudflareChallengeUrl("https://www.furaffinity.net/browse/"))
+
+        // Narrowed pass-check must not stall on normal FA pages containing the word "checking"
+        assertFalse(CF_PASS_CHECK_JS.contains("t.indexOf('checking')>=0"))
+        assertTrue(CF_PASS_CHECK_JS.contains("t.indexOf('checking your browser')>=0"))
+        assertTrue(CF_PASS_CHECK_JS.contains("fur affinity"))
+    }
 }

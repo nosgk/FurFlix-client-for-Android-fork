@@ -147,7 +147,9 @@ import com.furflix.app.ui.theme.*
 import com.furflix.app.viewmodel.MainViewModel
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.cos
@@ -204,9 +206,6 @@ fun PostDetailScreen(
     onOpenFolder: (GalleryFolder) -> Unit = {},
     viewModel: MainViewModel
 ) {
-    val submissionDetailsMap by viewModel.submissionDetails.collectAsState()
-    val cardStats by viewModel.cardStats.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
@@ -306,7 +305,21 @@ fun PostDetailScreen(
             }
         }
 
-        val submission = submissionDetailsMap[currentPostId]
+        // 按页隔离订阅：只响应当前作品 ID 的详情/加载/错误/下载变化，避免其他页面或卡片统计预取触发整页重组
+        val initialSubmission = remember(currentPostId) { viewModel.peekSubmission(currentPostId) }
+        val submission by remember(currentPostId) {
+            viewModel.submissionDetails.map { it[currentPostId] }.distinctUntilChanged()
+        }.collectAsState(initial = initialSubmission)
+        val initialPostError = remember(currentPostId) { viewModel.peekSubmissionError(currentPostId) }
+        val postError by remember(currentPostId) {
+            viewModel.submissionErrors.map { it[currentPostId] }.distinctUntilChanged()
+        }.collectAsState(initial = initialPostError)
+        val clearanceEpoch by com.furflix.app.data.remote.CloudflareGate.clearanceEpoch.collectAsState()
+        LaunchedEffect(clearanceEpoch) {
+            if (clearanceEpoch > 0 && submission == null && postError != null) {
+                viewModel.loadSubmission(currentPostId, forceRetry = true)
+            }
+        }
         // 列表条目携带的真实缩略图 URL（卡片已加载，可作详情页占位）
         val listThumbnailUrl = effectiveSubmissions.getOrNull(page)
             ?.thumbnailUrl?.takeIf { it.isNotEmpty() }
@@ -324,8 +337,10 @@ fun PostDetailScreen(
         var showPdfViewer by remember { mutableStateOf(false) }
         // 「从作品描述查看故事」：把作品描述（HTML）当正文送进文档查看器
         var showDescriptionStory by remember { mutableStateOf(false) }
-        val downloadTask by DownloadManager.tasks.collectAsState()
-        val myDownloadTask = downloadTask.lastOrNull { it.submissionId == currentPostId }
+        val initialDownloadTask = remember(currentPostId) { DownloadManager.peekTaskForSubmission(currentPostId) }
+        val myDownloadTask by remember(currentPostId) {
+            DownloadManager.tasks.map { list -> list.lastOrNull { it.submissionId == currentPostId } }.distinctUntilChanged()
+        }.collectAsState(initial = initialDownloadTask)
         var downloadCompletedRecently by remember { mutableStateOf(false) }
 
         // 纯本地前台停留时长与秒退采集：仅在详情已加载且 Pager 停稳在本页、应用处于前台时计时，
@@ -417,7 +432,9 @@ fun PostDetailScreen(
         val glassConfig = LocalLiquidGlassConfig.current
         val glassEnabled = glassConfig.enabled
         val themeAccent = MaterialTheme.colorScheme.primary
-        val wallpaperRenderKey = com.furflix.app.ui.theme.LocalThemeWallpaperState.current.renderKey
+        val wallpaperState = com.furflix.app.ui.theme.LocalThemeWallpaperState.current
+        val hasCustomBackdrop = glassEnabled || wallpaperState.hasActiveWallpaper
+        val wallpaperRenderKey = wallpaperState.renderKey
         val ambientBackdrop = rememberLayerBackdrop(
             staticKey = listOf(glassConfig.ambientBackdrop, glassConfig.tint, themeAccent, wallpaperRenderKey)
         )
@@ -426,6 +443,7 @@ fun PostDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (hasCustomBackdrop) Modifier else Modifier.background(MaterialTheme.colorScheme.background))
                 .navigationBarsPadding()
                 .pointerInput(Unit) {
                     detectTapGestures { bottomBarVisible = !bottomBarVisible }
@@ -447,8 +465,22 @@ fun PostDetailScreen(
                 CompositionLocalProvider(LocalGlassBackdrop provides effectiveInnerBackdrop) {
                 Column(modifier = Modifier.fillMaxSize()) {
 
-                if (isLoading && submission == null) {
-                    // 首屏骨架（按当前单/双栏实际版式同构占位），加载完成不跳变
+                val sub = submission
+                if (sub == null && postError != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.furflix.app.ui.components.ErrorState(
+                            message = postError.orEmpty(),
+                            retryLabel = stringResource(R.string.action_retry),
+                            onRetry = { viewModel.loadSubmission(currentPostId, forceRetry = true) }
+                        )
+                    }
+                } else if (sub == null) {
+                    // 首屏骨架（含首帧尚在 LaunchedEffect 触发前与加载中全阶段，彻底杜绝黑屏空白）
                     if (twoPane) {
                         Row(modifier = Modifier.fillMaxSize()) {
                             Box(
@@ -487,8 +519,7 @@ fun PostDetailScreen(
                             }
                         }
                     }
-                } else if (submission != null) {
-                    val sub = submission
+                } else {
                     // 「从作品描述查看故事」入口：仅当描述非空、本作品是文档/store 类，
                     // 且正文尚未随作品一起取到时提供（正文写进描述的多见于 store）。
                     // 小说类（.txt）的正文在文件里、描述只是一句简介，此时该入口点开
@@ -619,14 +650,19 @@ fun PostDetailScreen(
                                         sub.galleryHref
                                     )
                                 }
-                                val authorFeeds by viewModel.authorGalleryFeeds.collectAsState()
-                                val authorFeed = authorFeeds[gallerySource.feedKey]
+                                val initialAuthorFeed = remember(gallerySource.feedKey) {
+                                    viewModel.peekAuthorGalleryFeed(gallerySource.feedKey)
+                                }
+                                val authorFeed by remember(gallerySource.feedKey) {
+                                    viewModel.authorGalleryFeeds.map { it[gallerySource.feedKey] }.distinctUntilChanged()
+                                }.collectAsState(initial = initialAuthorFeed)
+                                val galleryCardStats by viewModel.cardStats.collectAsState()
                                 AuthorGallerySection(
                                     feedKey = gallerySource.feedKey,
                                     currentPostId = currentPostId,
                                     feed = authorFeed,
                                     fallbackItems = localSeed,
-                                    cardStats = cardStats,
+                                    cardStats = galleryCardStats,
                                     onEnsureLoaded = {
                                         viewModel.locateAuthorGallery(
                                             gallerySource,

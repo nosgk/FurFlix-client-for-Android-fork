@@ -474,7 +474,17 @@ private fun HybridLoginWebView(
             hasDetected = true
             val appCtx = view?.context?.applicationContext
             val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
+            val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun deliver(uname: String, jsUa: String) {
+                if (!delivered.compareAndSet(false, true)) return
+                if (appCtx != null) {
+                    com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
+                    com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
+                }
+                onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+            }
             if (view != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ deliver("", "") }, 600L)
                 view.evaluateJavascript(
                     """
                     (function() {
@@ -496,14 +506,10 @@ private fun HybridLoginWebView(
                     val jsUa = runCatching {
                         java.net.URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
                     }.getOrDefault("").trim()
-                    if (appCtx != null) {
-                        com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
-                        com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
-                    }
-                    onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+                    deliver(uname, jsUa)
                 }
             } else {
-                onDetectRef.value(allCookies, "Logged in")
+                deliver("", "")
             }
         }
     }
@@ -790,6 +796,46 @@ private fun FaLoginWebView(
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+                    fun checkWebLoginComplete(view: WebView?, pageUrl: String?) {
+                        if (hasDetected) return
+                        if (pageUrl?.contains("/login") == true) return
+                        val cm = CookieManager.getInstance()
+                        val c1 = cm.getCookie("https://furaffinity.net") ?: ""
+                        val c2 = cm.getCookie("https://www.furaffinity.net") ?: ""
+                        val allCookies = listOf(c1, c2).filter { it.isNotEmpty() }.joinToString("; ")
+                        if (allCookies.split(";").any { p -> p.trim().startsWith("a=") && p.trim().length > 3 }) {
+                            hasDetected = true
+                            val appCtx = view?.context?.applicationContext
+                            val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
+                            val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+                            fun deliver(uname: String, jsUa: String) {
+                                if (!delivered.compareAndSet(false, true)) return
+                                if (appCtx != null) {
+                                    com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
+                                    com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
+                                }
+                                onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
+                            }
+                            if (view != null) {
+                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ deliver("", "") }, 600L)
+                                view.evaluateJavascript(
+                                    "(function(){var el=document.querySelector('a[href*=\"/user/\"]');var u=el?el.textContent.trim():'';return encodeURIComponent(u)+'|'+encodeURIComponent(navigator.userAgent||'');})();"
+                                ) { result ->
+                                    val parts = result?.removeSurrounding("\"")?.split("|", limit = 2).orEmpty()
+                                    val uname = runCatching {
+                                        java.net.URLDecoder.decode(parts.getOrElse(0) { "" }, "UTF-8")
+                                    }.getOrDefault("").trim()
+                                    val jsUa = runCatching {
+                                        java.net.URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
+                                    }.getOrDefault("").trim()
+                                    deliver(uname, jsUa)
+                                }
+                            } else {
+                                deliver("", "")
+                            }
+                        }
+                    }
+
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
 
@@ -803,38 +849,20 @@ private fun FaLoginWebView(
                             )
                         }
 
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            super.onPageCommitVisible(view, url)
+                            checkWebLoginComplete(view, url)
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
-                            if (hasDetected) return
-                            val cm = CookieManager.getInstance()
-                            val c1 = cm.getCookie("https://furaffinity.net") ?: ""
-                            val c2 = cm.getCookie("https://www.furaffinity.net") ?: ""
-                            val allCookies = listOf(c1, c2).filter { it.isNotEmpty() }.joinToString("; ")
-                            if (allCookies.split(";").any { p -> p.trim().startsWith("a=") && p.trim().length > 3 }) {
-                                hasDetected = true
-                                val appCtx = view?.context?.applicationContext
-                                val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
-                                if (view != null) {
-                                    view.evaluateJavascript(
-                                        "(function(){var el=document.querySelector('a[href*=\"/user/\"]');var u=el?el.textContent.trim():'';return encodeURIComponent(u)+'|'+encodeURIComponent(navigator.userAgent||'');})();"
-                                    ) { result ->
-                                        val parts = result?.removeSurrounding("\"")?.split("|", limit = 2).orEmpty()
-                                        val uname = runCatching {
-                                            java.net.URLDecoder.decode(parts.getOrElse(0) { "" }, "UTF-8")
-                                        }.getOrDefault("").trim()
-                                        val jsUa = runCatching {
-                                            java.net.URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
-                                        }.getOrDefault("").trim()
-                                        if (appCtx != null) {
-                                            com.furflix.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
-                                            com.furflix.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
-                                        }
-                                        onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
-                                    }
-                                } else {
-                                    onDetectRef.value(allCookies, "Logged in")
-                                }
-                            }
+                            checkWebLoginComplete(view, url)
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            super.onProgressChanged(view, newProgress)
+                            if (newProgress >= 50) checkWebLoginComplete(view, view?.url)
                         }
                     }
                     loadUrl("https://www.furaffinity.net/login/")

@@ -155,7 +155,6 @@ object FurSession {
      */
     @Suppress("UNUSED_PARAMETER")
     fun onCloudflareClearanceIssued(context: Context) {
-        cookieManager.flush()
         val runtime = parseCm()
         runtime.forEach { (name, value) ->
             if (name !in CookieMerger.CF_COOKIE_NAMES) return@forEach
@@ -164,10 +163,11 @@ object FurSession {
             }
         }
         dropStaleCfSessionCookies()
-        cookieManager.flush()
         // 快照"被 CF 实际认可"的请求头（CF cookie + 签发时 UA）：
         // 弱网下现取 CookieManager 可能滞后，后续请求优先复用这份凭证
         CloudflareCredentialStore.capture(UserAgent.current(), runtime)
+        // 仅在全部内存写入完成后 flush 一次，减少主线程 SQLite 落盘开销
+        cookieManager.flush()
     }
 
     fun clearSession() {
