@@ -225,7 +225,8 @@ data class BrowsingSettingsBackup(
     val galleryPreloadPageCount: Int = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES,
     val galleryPagerCollapsed: Boolean = false,
     val galleryPagerOffsetXDp: Float = -12f,
-    val galleryPagerOffsetYDp: Float = 68f
+    val galleryPagerOffsetYDp: Float = 68f,
+    val galleryStyle: GalleryStyleConfig = GalleryStyleConfig()
 ) {
     fun normalized(): BrowsingSettingsBackup = copy(
         defaultTab = defaultTab.coerceIn(0, 3),
@@ -242,7 +243,8 @@ data class BrowsingSettingsBackup(
         watchlistBannerBlurDp = SettingsBackup.sanitizeFloat(watchlistBannerBlurDp, 0f, 20f, 0f),
         galleryPreloadPageCount = GalleryPaginationLogic.clampPreloadPageCount(galleryPreloadPageCount),
         galleryPagerOffsetXDp = SettingsBackup.sanitizeFloat(galleryPagerOffsetXDp, -1000f, 1000f, -12f),
-        galleryPagerOffsetYDp = SettingsBackup.sanitizeFloat(galleryPagerOffsetYDp, -1000f, 1000f, 68f)
+        galleryPagerOffsetYDp = SettingsBackup.sanitizeFloat(galleryPagerOffsetYDp, -1000f, 1000f, 68f),
+        galleryStyle = galleryStyle.normalized()
     )
 }
 

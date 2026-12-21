@@ -151,7 +151,7 @@ fun GalleryPaginationOverlay(
     state: GalleryPaginationState,
     preloadCount: Int,
     collapsed: Boolean,
-    offsetDp: Pair<Float, Float> = -12f to 68f,
+    offsetDp: Pair<Float, Float> = -12f to 172f,
     onOffsetChange: (Float, Float) -> Unit = { _, _ -> },
     onToggleCollapse: () -> Unit,
     onPrevPage: () -> Unit,
@@ -300,7 +300,7 @@ private fun CollapsedPagerPill(
 ) {
     val label = stringResource(
         R.string.gallery_pager_collapsed_unknown,
-        state.currentPage,
+        state.displayPage,
         state.cachedWorksCount
     )
     Row(
@@ -356,8 +356,9 @@ private fun ExpandedPagerCard(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var jumpInput by rememberSaveable(state.contextKey, state.currentPage) {
-        mutableStateOf(state.currentPage.toString())
+    val displayPage = state.displayPage
+    var jumpInput by rememberSaveable(state.contextKey, displayPage) {
+        mutableStateOf(displayPage.toString())
     }
 
     fun submitJump() {
@@ -389,7 +390,7 @@ private fun ExpandedPagerCard(
             )
             Spacer(Modifier.width(3.dp))
             Text(
-                text = stringResource(R.string.gallery_pager_position, state.currentPage),
+                text = stringResource(R.string.gallery_pager_position, displayPage),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -460,13 +461,13 @@ private fun ExpandedPagerCard(
             PagerStepIconButton(
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.gallery_pager_prev),
-                enabled = state.hasPrev && !state.isPageLoading,
+                enabled = (displayPage > 1) && !state.isPageLoading,
                 onClick = onPrevPage
             )
             PagerStepIconButton(
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = stringResource(R.string.gallery_pager_next),
-                enabled = state.hasNext && !state.isPageLoading,
+                enabled = (state.hasNext || displayPage < state.currentPage) && !state.isPageLoading,
                 onClick = onNextPage
             )
 

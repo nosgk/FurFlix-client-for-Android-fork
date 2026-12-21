@@ -138,6 +138,7 @@ fun rememberLayerBackdrop(
         if (staticKey != null && backdrop.staticKey != staticKey) {
             backdrop.staticKey = staticKey
             backdrop.staticDirty = true
+            backdrop.staticRevision++
         }
     }
 }
@@ -156,6 +157,7 @@ class LayerBackdrop internal constructor(
 
     /** Dirty tracking for static backdrops (e.g. ambient mesh) so scroll frames skip re-recording. */
     internal var staticDirty: Boolean = true
+    internal var staticRevision: Int = 0
     internal var lastRecordedWidth: Float = -1f
     internal var lastRecordedHeight: Float = -1f
 
@@ -177,6 +179,10 @@ class LayerBackdrop internal constructor(
         val targetCoords = coordinates ?: return
         val sourceCoords = layerCoordinates ?: return
         if (!targetCoords.isAttached || !sourceCoords.isAttached) return
+        // Structural RenderNode cycle prevention: if target is inside (or equal to) this
+        // backdrop's own layer subtree, sampling graphicsLayer would form a cycle in HWUI's
+        // RenderNode tree on partial invalidation (crashing RenderNode::prepareTreeImpl).
+        if (isDescendantOrSelf(targetCoords, sourceCoords)) return
         if (graphicsLayer.isReleased || graphicsLayer.size.width <= 0 || graphicsLayer.size.height <= 0) return
 
         withTransform({
@@ -200,13 +206,23 @@ class LayerBackdrop internal constructor(
         return inverseLayerScope?.apply { reset() }
             ?: InverseLayerScope().also { inverseLayerScope = it }
     }
+
+    private fun isDescendantOrSelf(node: LayoutCoordinates, ancestor: LayoutCoordinates): Boolean {
+        var cur: LayoutCoordinates? = node
+        while (cur != null) {
+            if (cur === ancestor) return true
+            cur = cur.parentLayoutCoordinates
+        }
+        return false
+    }
 }
 
 fun Modifier.layerBackdrop(backdrop: LayerBackdrop): Modifier =
-    this then LayerBackdropElement(backdrop)
+    this then LayerBackdropElement(backdrop, backdrop.staticRevision)
 
 private class LayerBackdropElement(
-    val backdrop: LayerBackdrop
+    val backdrop: LayerBackdrop,
+    val staticRevision: Int
 ) : ModifierNodeElement<LayerBackdropNode>() {
 
     override fun create(): LayerBackdropNode = LayerBackdropNode(backdrop)
@@ -222,15 +238,16 @@ private class LayerBackdropElement(
     override fun InspectorInfo.inspectableProperties() {
         name = "layerBackdrop"
         properties["backdrop"] = backdrop
+        properties["staticRevision"] = staticRevision
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is LayerBackdropElement) return false
-        return backdrop == other.backdrop
+        return backdrop == other.backdrop && staticRevision == other.staticRevision
     }
 
-    override fun hashCode(): Int = backdrop.hashCode()
+    override fun hashCode(): Int = 31 * backdrop.hashCode() + staticRevision
 }
 
 private class LayerBackdropNode(

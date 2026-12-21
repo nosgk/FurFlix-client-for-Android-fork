@@ -304,7 +304,14 @@ internal fun CustomTagsDetailPage(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text("#$tag", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.pillSoftFg)
+                                Column {
+                                    Text("#$tag", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.pillSoftFg)
+                                    com.furflix.app.ui.components.ProfileTagTranslationText(
+                                        rawTag = tag,
+                                        color = palette.pillSoftFg.copy(alpha = 0.78f),
+                                        fontSize = 10.sp
+                                    )
+                                }
                                 Icon(Icons.Default.Add, contentDescription = null, tint = palette.pillSoftFg, modifier = Modifier.size(14.dp))
                             }
                         }
@@ -466,15 +473,21 @@ private fun CustomTagPreferenceItemCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "#${pref.tag}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Text(
+                            text = "#${pref.tag}",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        com.furflix.app.ui.components.ProfileTagTranslationText(
+                            rawTag = pref.tag,
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                     ExpressiveStatusPill(
                         text = String.format(Locale.US, "%.1f×", localWeight),
                         containerColor = accentColor.copy(alpha = if (palette.isDark) 0.24f else 0.16f),

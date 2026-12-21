@@ -16,6 +16,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -47,6 +48,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material3.*
@@ -61,6 +63,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -204,6 +207,7 @@ fun PostDetailScreen(
     onTagClick: (String) -> Unit = {},
     onTagAppend: (String) -> Unit = {},
     onOpenFolder: (GalleryFolder) -> Unit = {},
+    onOpenComicReader: (String) -> Unit = {},
     viewModel: MainViewModel
 ) {
     val context = LocalContext.current
@@ -265,7 +269,17 @@ fun PostDetailScreen(
     }
 
     val selectedMainTab by viewModel.selectedTab.collectAsState()
-    val effectiveReturnSource = if (sourceKey == "main") "main_tab_$selectedMainTab" else sourceKey
+    val browseFeedMode by viewModel.browseFeedMode.collectAsState()
+    val preferredTags by viewModel.preferredTags.collectAsState()
+    val avoidedTags by viewModel.avoidedTags.collectAsState()
+    val effectiveReturnSource = if (sourceKey == "main") {
+        if (selectedMainTab == MainViewModel.TAB_BROWSE) {
+            if (browseFeedMode == com.furflix.app.data.model.BrowseFeedMode.FOLLOWING) "main_tab_following"
+            else "main_tab_browse"
+        } else {
+            "main_tab_$selectedMainTab"
+        }
+    } else sourceKey
 
     LaunchedEffect(pagerState.settledPage, effectiveSubmissions, effectiveReturnSource) {
         val settledId = effectiveSubmissions.getOrNull(pagerState.settledPage)?.id ?: return@LaunchedEffect
@@ -680,6 +694,30 @@ fun PostDetailScreen(
                                 Spacer(modifier = Modifier.height(20.dp))
                             }
 
+                            // ── Smart Comic / Series Waterfall Reader Banner (above the fold!) ─
+                            val seriesAuthorFeedItems by remember(sub.authorUsername) {
+                                val slug = sub.authorUsername
+                                viewModel.authorGalleryFeeds.map { feeds ->
+                                    if (slug.isBlank()) emptyList()
+                                    else feeds.entries
+                                        .filter { it.key.contains(slug, ignoreCase = true) }
+                                        .flatMap { it.value.items }
+                                }.distinctUntilChanged()
+                            }.collectAsState(initial = emptyList())
+                            val seriesHint = remember(sub.id, sub.title, sub.description, sub.folders, seriesAuthorFeedItems.size) {
+                                com.furflix.app.data.model.ComicSeriesParser.detectSeriesHint(sub, seriesAuthorFeedItems)
+                            }
+                            if (seriesHint != null) {
+                                ComicSeriesWaterfallBanner(
+                                    hint = seriesHint,
+                                    onClick = {
+                                        markEngaged()
+                                        onOpenComicReader(currentPostId)
+                                    }
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                            }
+
                             // ── Tabs index plan（小说正文存在时插入为首 tab）──
                             // 评论恒为末位：统计栏跳评论区用 lastIndex，勿再硬编码下标
                             val hasStory = sub.storyText.isNotBlank()
@@ -929,12 +967,18 @@ fun PostDetailScreen(
                             // ── Tags ────────────────────────────────────────
                             if (sub.tags.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(24.dp))
+                                val preferAddedTmpl = stringResource(R.string.toast_tag_prefer_added)
+                                val preferRemovedTmpl = stringResource(R.string.toast_tag_prefer_removed)
+                                val avoidAddedTmpl = stringResource(R.string.toast_tag_avoid_added)
+                                val avoidRemovedTmpl = stringResource(R.string.toast_tag_avoid_removed)
                                 CompositionLocalProvider(
                                     LocalTagTranslationEnabled provides
                                         tagTranslateToggle.takeIf { translationPrefs.enabled }
                                 ) {
                                     TagsSection(
                                         tags = sub.tags,
+                                        preferredTags = preferredTags,
+                                        avoidedTags = avoidedTags,
                                         onTagClick = { tag ->
                                             markEngaged()
                                             onTagClick(tag)
@@ -945,6 +989,20 @@ fun PostDetailScreen(
                                             viewModel.addSearchPreset(
                                                 "", "@keywords $it", viewModel.searchFilters.value
                                             )
+                                        },
+                                        onTogglePreferTag = { tag, currentlyPreferred ->
+                                            if (currentlyPreferred) {
+                                                viewModel.removeCustomPreferenceTag(tag)
+                                                Toast.makeText(context, preferRemovedTmpl.format(tag), Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                viewModel.upsertCustomPreferenceTag(tag, 2.5f)
+                                                Toast.makeText(context, preferAddedTmpl.format(tag), Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        onToggleAvoidTag = { tag, currentlyAvoided ->
+                                            viewModel.setRecommendationTagSuppressed(tag, !currentlyAvoided)
+                                            val msg = if (currentlyAvoided) avoidRemovedTmpl else avoidAddedTmpl
+                                            Toast.makeText(context, msg.format(tag), Toast.LENGTH_SHORT).show()
                                         }
                                     )
                                 }
@@ -1136,19 +1194,28 @@ fun PostDetailScreen(
                 targetValue = if (hideBottomBarLabels) 56.dp else 64.dp,
                 label = "detailBottomBarHeight"
             )
-            AnimatedVisibility(
-                visible = bottomBarVisible,
-                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it },
-                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it },
-                modifier = Modifier.align(Alignment.BottomCenter)
+            val detailBottomBarOffset by animateDpAsState(
+                targetValue = if (bottomBarVisible) 0.dp else 120.dp,
+                animationSpec = tween(220),
+                label = "detailBottomBarOffset"
+            )
+            val detailBottomBarAlpha by animateFloatAsState(
+                targetValue = if (bottomBarVisible) 1f else 0f,
+                animationSpec = tween(180),
+                label = "detailBottomBarAlpha"
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer {
+                        translationY = detailBottomBarOffset.toPx()
+                        alpha = detailBottomBarAlpha
+                    }
+                    .padding(horizontal = 24.dp, vertical = 24.dp)
+                    .fillMaxWidth()
+                    .height(detailBottomBarHeight)
             ) {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 24.dp, vertical = 24.dp)
-                        .fillMaxWidth()
-                        .height(detailBottomBarHeight)
-                ) {
-                    GlassActionBar(
+                GlassActionBar(
                         items = bottomBarItems,
                         hazeState = hazeState,
                         backdrop = if (glassEnabled) pageBackdrop else null,
@@ -1195,7 +1262,6 @@ fun PostDetailScreen(
                             }
                         }
                     )
-                }
             }
 
             // Full-screen viewers: Flash → Ruffle WebView；GIF → 逐帧播放器；其余 → 缩放查看器；
@@ -1244,6 +1310,7 @@ fun PostDetailScreen(
                             // 已下载作品：查看器直接读本地文件，不再重新下载
                             localSource = com.furflix.app.data.local.DownloadedMediaRegistry
                                 .lookup(currentPostId),
+                            heroKey = currentPostId,
                             onClose = { showZoom = false }
                         )
                     }
@@ -1403,8 +1470,9 @@ private fun TwoPaneHeroImage(
                 }
                 Surface(
                     modifier = Modifier
-                        .padding(14.dp)
-                        .align(Alignment.TopStart),
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 10.dp, end = 16.dp),
                     shape = if (glassEnabled) CircleShape else RoundedCornerShape(8.dp),
                     color = badgeColor.copy(alpha = if (glassEnabled) 0.82f else 0.9f),
                     border = if (glassEnabled) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.35f)) else null
@@ -1623,8 +1691,9 @@ private fun HeroImage(
                 }
                 Surface(
                     modifier = Modifier
-                        .padding(14.dp)
-                        .align(Alignment.TopStart),
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 10.dp, end = 16.dp),
                     shape = if (heroGlass) CircleShape else RoundedCornerShape(8.dp),
                     color = badgeColor.copy(alpha = if (heroGlass) 0.82f else 0.9f),
                     border = if (heroGlass) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.35f)) else null
@@ -2187,13 +2256,93 @@ private fun StatDivider() {
 // Tags section
 // -----------------------------------------------------------------------------------------
 
+@Composable
+private fun ComicSeriesWaterfallBanner(
+    hint: com.furflix.app.data.model.ComicSeriesParser.SeriesHint,
+    onClick: () -> Unit
+) {
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val accent = MaterialTheme.colorScheme.primary
+    val subtitle = when {
+        hint.hasDescriptionLinks -> stringResource(R.string.comic_series_banner_desc_links)
+        hint.matchingFolder != null -> stringResource(R.string.comic_series_banner_desc_folder, hint.matchingFolder.name)
+        else -> stringResource(R.string.comic_series_banner_desc_search)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (glassEnabled) {
+                    Modifier.liquidGlassCard(baseCorner = 18.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.comic_series_banner_title, hint.displayTitle),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = SubtleGray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Surface(
+            shape = CircleShape,
+            color = accent
+        ) {
+            Text(
+                text = stringResource(R.string.comic_series_banner_cta),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TagsSection(
     tags: List<String>,
+    preferredTags: Set<String> = emptySet(),
+    avoidedTags: Set<String> = emptySet(),
     onTagClick: (String) -> Unit,
     onTagAppend: (String) -> Unit,
-    onTagSavePreset: (String) -> Unit
+    onTagSavePreset: (String) -> Unit,
+    onTogglePreferTag: (tag: String, currentlyPreferred: Boolean) -> Unit = { _, _ -> },
+    onToggleAvoidTag: (tag: String, currentlyAvoided: Boolean) -> Unit = { _, _ -> }
 ) {
     val prefs = rememberTranslationPrefs()
     val tagToggle = LocalTagTranslationEnabled.current
@@ -2290,6 +2439,14 @@ private fun TagsSection(
             val chipState by entry.state.collectAsStateWithLifecycle()
             var menuOpen by remember { mutableStateOf(false) }
             val tagInteraction = remember { MutableInteractionSource() }
+            val normTag = remember(tag) { com.furflix.app.data.model.LocalRecommendationEngine.normalizeTag(tag) }
+            val isPreferred = normTag.isNotEmpty() && normTag in preferredTags
+            val isAvoided = normTag.isNotEmpty() && normTag in avoidedTags
+            val chipTint = when {
+                isPreferred -> Pink
+                isAvoided -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.primary
+            }
             Box {
                 Box(
                     modifier = Modifier
@@ -2297,12 +2454,26 @@ private fun TagsSection(
                             if (tagGlass) {
                                 Modifier
                                     .liquidPressFeedback(tagInteraction, pressedScale = 0.95f)
-                                    .liquidGlassChip(shape = RoundedCornerShape(14.dp))
+                                    .liquidGlassChip(
+                                        selected = isPreferred || isAvoided,
+                                        accentColor = chipTint,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
                             } else {
+                                val bg = when {
+                                    isPreferred -> Pink.copy(alpha = 0.16f)
+                                    isAvoided -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                    else -> ChipBackground
+                                }
+                                val border = when {
+                                    isPreferred -> Pink.copy(alpha = 0.55f)
+                                    isAvoided -> MaterialTheme.colorScheme.error.copy(alpha = 0.50f)
+                                    else -> ChipBorder
+                                }
                                 Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(ChipBackground)
-                                    .border(1.dp, ChipBorder, RoundedCornerShape(10.dp))
+                                    .background(bg)
+                                    .border(1.dp, border, RoundedCornerShape(10.dp))
                             }
                         )
                         .combinedClickable(
@@ -2316,6 +2487,18 @@ private fun TagsSection(
                         )
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                if (isPreferred || isAvoided) {
+                    Icon(
+                        imageVector = if (isPreferred) Icons.Default.Favorite else Icons.Default.Block,
+                        contentDescription = null,
+                        tint = chipTint,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
                 // loading 用静态 "…" 而非 spinner（几十个 chip 同时转圈会卡列表）
                 // auto 关闭时即使已有 Success 缓存也回落原文——开关要能收起双语展示
                 when (val s = chipState) {
@@ -2347,6 +2530,7 @@ private fun TagsSection(
                     else -> Text(text = "#$tag", fontSize = 12.sp, color = DarkOnSurface)
                 }
                 }
+                }
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
@@ -2354,6 +2538,51 @@ private fun TagsSection(
                     containerColor = if (tagGlass) Color(0xEE141924) else DarkSurfaceVariant,
                     border = BorderStroke(1.dp, if (tagGlass) Color.White.copy(alpha = 0.16f) else BorderDark)
                 ) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isPreferred) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = null,
+                                tint = Pink,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (isPreferred) R.string.tag_action_prefer_remove
+                                    else R.string.tag_action_prefer_add
+                                )
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onTogglePreferTag(tag, isPreferred)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Block,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (isAvoided) R.string.tag_action_avoid_remove
+                                    else R.string.tag_action_avoid_add
+                                )
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onToggleAvoidTag(tag, isAvoided)
+                        }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tag_action_search)) },
                         onClick = {
@@ -2515,35 +2744,22 @@ private fun AuthorGalleryTile(
             .clickable(onClick = onClick)
     ) {
         val tilePxInt = tilePx.toInt().coerceAtLeast(100)
-        val tileRequest = remember(context, thumbUrl, submission.thumbnailUrl, tilePxInt) {
-            ImageRequest.Builder(context)
-                .data(thumbUrl)
-                .size(tilePxInt, tilePxInt)
-                .apply {
-                    if (thumbUrl.isNotEmpty()) {
-                        diskCacheKey(thumbUrl)
-                        memoryCacheKey(thumbUrl)
-                    }
-                    if (submission.thumbnailUrl.isNotBlank()) {
-                        httpHeaders(
-                            coil3.network.NetworkHeaders.Builder()
-                                .set(
-                                    com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER,
-                                    submission.thumbnailUrl
-                                )
-                                .build()
-                        )
-                    }
-                }
-                .crossfade(180)
-                .build()
-        }
+        val tileImage = com.furflix.app.ui.components.rememberResolvedCardImage(
+            context = context,
+            submissionId = submission.id,
+            nativeThumbnailUrl = submission.thumbnailUrl,
+            displayUrl = thumbUrl,
+            requestWidth = tilePxInt,
+            requestHeight = tilePxInt,
+            thumbFidelity = false
+        )
         AsyncImage(
-            model = tileRequest,
+            model = tileImage.request,
             imageLoader = ImageLoaderFactory.getInstance(context),
             contentDescription = submission.title,
             placeholder = DetailTilePlaceholder,
             error = DetailTilePlaceholder,
+            onError = { tileImage.onDecodeError() },
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )

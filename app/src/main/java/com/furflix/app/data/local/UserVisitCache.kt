@@ -3,17 +3,34 @@ package com.furflix.app.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.furflix.app.data.local.db.CompactBinaryCodec
+import com.furflix.app.data.local.db.FurFlixHistoryDatabase
+import com.furflix.app.data.local.db.UserVisitEntity
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.repository.dataStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.util.Locale
 
 /**
- * “浏览历史 → 用户”栏目：用户真正点进过的用户页记录（用户主页加载即记一笔），
- * 与帖子的 CardStats 分开存。LRU 上限淘汰，最新在前；坏 JSON 视为空缓存重来。
- * 选型与 CardStatsCache 一致：blob 型缓存不值得为它引入 Room。
+ * “浏览历史 → 用户”栏目 & 关注列表「最近查看」排序底座：
+ * - 升级为专用 Room 表（[UserVisitEntity]），取消原先 300 条硬上限，头像 URL 前缀压缩；
+ * - 首次启动自动无损迁移旧 DataStore `user_visit_history` 数据并清理旧键；
+ * - 暴露 [lastViewedMapFlow]（canonical username -> visitedAt ms）供关注列表 O(1) 排序。
  */
 @Serializable
 data class UserVisitRecord(
@@ -23,46 +40,145 @@ data class UserVisitRecord(
     val visitedAt: Long = 0L
 )
 
-class UserVisitCache private constructor(private val context: Context) {
+class UserVisitCache private constructor(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val db = FurFlixHistoryDatabase.getInstance(appContext)
+    private val dao = db.userVisitDao()
 
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(UserVisitRecord.serializer())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private val hydrated = CompletableDeferred<Unit>()
 
-    val flow: Flow<List<UserVisitRecord>> = context.dataStore.data.map { prefs ->
-        decode(prefs[STORAGE_KEY])
+    private val _records = MutableStateFlow<List<UserVisitRecord>>(emptyList())
+    val flow: Flow<List<UserVisitRecord>> = _records.asStateFlow()
+
+    private val _lastViewedMap = MutableStateFlow<Map<String, Long>>(emptyMap())
+    /** 小写用户名 -> 最近查看时间戳（epoch ms），供关注列表按「最近查看」实时排序。 */
+    val lastViewedMapFlow: StateFlow<Map<String, Long>> = _lastViewedMap.asStateFlow()
+
+    init {
+        scope.launch {
+            runCatching { hydrateAndMigrate() }
+                .onFailure { e ->
+                    AppLog.warning("UserVisitCache", "DB hydration failed: ${e.javaClass.simpleName}")
+                }
+            hydrated.complete(Unit)
+        }
     }
 
-    /** 记一笔并顶到最前；同名（忽略大小写）去重，超限从最旧端淘汰。 */
+    private suspend fun hydrateAndMigrate() {
+        mutex.withLock {
+            val rows = dao.getAllOrderedSync()
+            val byKey = LinkedHashMap<String, UserVisitRecord>(rows.size + 16)
+            for (row in rows) {
+                byKey[row.usernameKey] = UserVisitRecord(
+                    username = row.username,
+                    displayName = row.displayName,
+                    avatarUrl = CompactBinaryCodec.decodeCompactUrl(row.avatarUrlBlob),
+                    visitedAt = row.visitedAt
+                )
+            }
+
+            // One-time migration from legacy DataStore key
+            val legacyRaw = runCatching { appContext.dataStore.data.first()[STORAGE_KEY] }.getOrNull()
+            if (!legacyRaw.isNullOrEmpty()) {
+                val legacy = decodeLegacy(legacyRaw)
+                val toInsert = ArrayList<UserVisitEntity>(legacy.size)
+                for (rec in legacy) {
+                    val key = canonicalKey(rec.username)
+                    if (key.isEmpty()) continue
+                    val prev = byKey[key]
+                    if (prev == null || rec.visitedAt > prev.visitedAt) {
+                        byKey[key] = rec
+                        toInsert.add(toEntity(key, rec))
+                    }
+                }
+                if (toInsert.isNotEmpty()) {
+                    db.runInTransaction { dao.upsertAllSync(toInsert) }
+                    AppLog.info("UserVisitCache", "Migrated ${toInsert.size} legacy user visits into Room DB")
+                }
+                runCatching { appContext.dataStore.edit { prefs -> prefs.remove(STORAGE_KEY) } }
+            }
+
+            publishLocked(byKey.values.sortedByDescending { it.visitedAt })
+        }
+    }
+
+    private fun publishLocked(list: List<UserVisitRecord>) {
+        _records.value = list
+        val map = HashMap<String, Long>(list.size)
+        for (rec in list) {
+            val key = canonicalKey(rec.username)
+            if (key.isNotEmpty()) {
+                val prev = map[key]
+                if (prev == null || rec.visitedAt > prev) {
+                    map[key] = rec.visitedAt
+                }
+            }
+        }
+        _lastViewedMap.value = map
+    }
+
+    private fun toEntity(key: String, rec: UserVisitRecord): UserVisitEntity = UserVisitEntity(
+        usernameKey = key,
+        username = rec.username,
+        displayName = rec.displayName,
+        avatarUrlBlob = CompactBinaryCodec.encodeCompactUrl(rec.avatarUrl),
+        visitedAt = rec.visitedAt
+    )
+
+    /** 记一笔并顶到最前；同名（忽略大小写）去重，无条目数量上限。 */
     suspend fun put(username: String, displayName: String, avatarUrl: String) {
-        if (username.isBlank()) return
-        context.dataStore.edit { prefs ->
-            val rest = decode(prefs[STORAGE_KEY]).filterNot { it.username.equals(username, ignoreCase = true) }
-            val record = UserVisitRecord(
-                username = username,
-                displayName = displayName,
-                avatarUrl = avatarUrl,
-                visitedAt = System.currentTimeMillis()
-            )
-            prefs[STORAGE_KEY] = json.encodeToString(serializer, (listOf(record) + rest).take(MAX_ENTRIES))
+        val clean = username.trim()
+        val key = canonicalKey(clean)
+        if (key.isEmpty()) return
+        if (!hydrated.isCompleted) hydrated.await()
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val record = UserVisitRecord(
+                    username = clean,
+                    displayName = displayName,
+                    avatarUrl = avatarUrl,
+                    visitedAt = System.currentTimeMillis()
+                )
+                runCatching { dao.upsertSync(toEntity(key, record)) }
+                val rest = _records.value.filterNot { canonicalKey(it.username) == key }
+                publishLocked(listOf(record) + rest)
+            }
         }
     }
 
     /** 长按删除单条（忽略大小写）。 */
     suspend fun remove(username: String) {
-        context.dataStore.edit { prefs ->
-            val rest = decode(prefs[STORAGE_KEY]).filterNot { it.username.equals(username, ignoreCase = true) }
-            if (rest.isEmpty()) prefs.remove(STORAGE_KEY)
-            else prefs[STORAGE_KEY] = json.encodeToString(serializer, rest)
+        val key = canonicalKey(username)
+        if (key.isEmpty()) return
+        if (!hydrated.isCompleted) hydrated.await()
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                runCatching { dao.deleteByKeySync(key) }
+                publishLocked(_records.value.filterNot { canonicalKey(it.username) == key })
+            }
         }
     }
 
     suspend fun clear() {
-        context.dataStore.edit { prefs ->
-            prefs.remove(STORAGE_KEY)
+        if (!hydrated.isCompleted) hydrated.await()
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                runCatching {
+                    dao.deleteAllSync()
+                    db.reclaimSpace()
+                }
+                runCatching { appContext.dataStore.edit { prefs -> prefs.remove(STORAGE_KEY) } }
+                publishLocked(emptyList())
+            }
         }
     }
 
-    private fun decode(raw: String?): List<UserVisitRecord> {
+    private fun decodeLegacy(raw: String?): List<UserVisitRecord> {
         if (raw.isNullOrEmpty()) return emptyList()
         return runCatching { json.decodeFromString(serializer, raw) }.getOrDefault(emptyList())
     }
@@ -70,8 +186,11 @@ class UserVisitCache private constructor(private val context: Context) {
     companion object {
         private val STORAGE_KEY = stringPreferencesKey("user_visit_history")
 
-        /** 与 CardStatsCache 的 400 条同量级；用户记录更小，留 300 条足够 */
-        const val MAX_ENTRIES = 300
+        /** 历史常量兼容保留；运行时已切换 Room 无上限存储。 */
+        const val MAX_ENTRIES = Int.MAX_VALUE
+
+        fun canonicalKey(username: String): String =
+            username.trim().lowercase(Locale.ROOT)
 
         @Volatile
         private var INSTANCE: UserVisitCache? = null

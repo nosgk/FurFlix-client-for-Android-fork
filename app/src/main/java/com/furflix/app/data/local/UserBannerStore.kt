@@ -1,5 +1,7 @@
 package com.furflix.app.data.local
 
+import com.furflix.app.data.remote.ScrapeThrottle
+import com.furflix.app.data.remote.withScrapePriority
 import com.furflix.app.data.repository.FurRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -94,8 +96,9 @@ class UserBannerStore private constructor(private val repository: FurRepository)
         }
     }
 
-    private suspend fun resolveBannerUrl(name: String): String {
-        return if (currentSource == FurRepository.WATCHLIST_BANNER_SOURCE_LATEST) {
+    private suspend fun resolveBannerUrl(name: String): String =
+        withScrapePriority(ScrapeThrottle.Priority.BACKGROUND) {
+        if (currentSource == FurRepository.WATCHLIST_BANNER_SOURCE_LATEST) {
             // 最新作品缩略图；画廊被过滤为空（无作品/屏蔽词）时回落资料页横幅
             val thumb = try {
                 repository.getUserGallery(name, 1).firstOrNull()?.thumbnailUrl ?: ""

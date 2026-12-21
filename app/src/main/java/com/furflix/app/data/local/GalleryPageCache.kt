@@ -99,6 +99,63 @@ class GalleryPageStore(
         computeCachedWorksCount(bucket.pages)
     }
 
+    fun getAllSubmissionIds(contextKey: String): Set<String> = synchronized(lock) {
+        val bucket = buckets[contextKey] ?: return@synchronized emptySet()
+        val ids = HashSet<String>()
+        for (entry in bucket.pages.values) {
+            for (sub in entry.submissions) {
+                if (sub.id.isNotBlank()) ids.add(sub.id)
+            }
+        }
+        ids
+    }
+
+    /**
+     * Prepends a freshly refreshed Page 1 into [contextKey], shifting every previously stored
+     * page `n` right to `n + 1` (so former Page 1 becomes Page 2, Page 2 becomes Page 3, etc.).
+     * Returns the inserted Page 1 entry (with `hasNext = true` whenever any shifted page exists).
+     */
+    fun prependFreshPageAndShift(contextKey: String, freshPage1: GalleryPagePayload): CachedGalleryPage {
+        val inserted: CachedGalleryPage
+        synchronized(lock) {
+            val bucket = touchLocked(contextKey)
+            val hadExisting = bucket.pages.isNotEmpty()
+            val shifted = TreeMap<Int, CachedGalleryPage>()
+            for ((oldPage, entry) in bucket.pages) {
+                val newPage = oldPage + 1
+                shifted[newPage] = entry.copy(
+                    page = newPage,
+                    hasPrev = true
+                )
+            }
+            inserted = CachedGalleryPage(
+                page = 1,
+                submissions = freshPage1.submissions,
+                rawCount = freshPage1.rawCount,
+                hasNext = freshPage1.hasNext || hadExisting,
+                hasPrev = false,
+                nextUrl = freshPage1.nextUrl,
+                prevUrl = null,
+                searchStats = freshPage1.searchStats,
+                visited = true,
+                warmedThumbIds = emptySet(),
+                preheatCompleted = false
+            )
+            shifted[1] = inserted
+            bucket.pages.clear()
+            bucket.pages.putAll(shifted)
+            bucket.activePage = 1
+            // Evict highest tail pages if beyond maxPagesPerContext
+            while (bucket.pages.size > maxPagesPerContext) {
+                val tail = bucket.pages.keys.lastOrNull() ?: break
+                if (tail <= 1) break
+                bucket.pages.remove(tail)
+            }
+        }
+        bumpRevision()
+        return inserted
+    }
+
     fun setActivePage(contextKey: String, page: Int) {
         synchronized(lock) {
             val bucket = touchLocked(contextKey)

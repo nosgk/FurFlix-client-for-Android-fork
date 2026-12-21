@@ -311,11 +311,16 @@ fun LiquidGlassSettingsScreen(
                             iconColor = Color(0xFF00E5FF),
                             title = stringResource(R.string.settings_liquid_glass_refraction),
                             subtitle = stringResource(R.string.settings_liquid_glass_refraction_desc),
-                            value = draftConfig.refraction,
+                            value = previewStyle.refraction,
                             valueRange = LiquidGlassConfig.MIN_OPTICAL..LiquidGlassConfig.MAX_OPTICAL,
-                            valueLabel = "${(draftConfig.refraction * 100f).roundToInt()}%",
-                            onValueChange = { v -> applyImmediate(draftConfig.copy(refraction = v), persist = false) },
-                            onValueChangeFinished = { applyImmediate(draftConfig, persist = true) }
+                            valueLabel = "${(previewStyle.refraction * 100f).roundToInt()}%",
+                            onValueChange = { v ->
+                                previewStyle.refraction = v
+                                liveStyle.refraction = v
+                            },
+                            onValueChangeFinished = {
+                                applyImmediate(draftConfig.copy(refraction = previewStyle.refraction), persist = true)
+                            }
                         )
                         GlassCardDivider()
                         GlassSliderItem(
@@ -323,11 +328,16 @@ fun LiquidGlassSettingsScreen(
                             iconColor = Color(0xFF60A5FA),
                             title = stringResource(R.string.settings_liquid_glass_blur),
                             subtitle = stringResource(R.string.settings_liquid_glass_blur_desc),
-                            value = draftConfig.blur,
+                            value = previewStyle.blur,
                             valueRange = LiquidGlassConfig.MIN_OPTICAL..LiquidGlassConfig.MAX_OPTICAL,
-                            valueLabel = "${(draftConfig.blur * 100f).roundToInt()}%",
-                            onValueChange = { v -> applyImmediate(draftConfig.copy(blur = v), persist = false) },
-                            onValueChangeFinished = { applyImmediate(draftConfig, persist = true) }
+                            valueLabel = "${(previewStyle.blur * 100f).roundToInt()}%",
+                            onValueChange = { v ->
+                                previewStyle.blur = v
+                                liveStyle.blur = v
+                            },
+                            onValueChangeFinished = {
+                                applyImmediate(draftConfig.copy(blur = previewStyle.blur), persist = true)
+                            }
                         )
                         GlassCardDivider()
                         GlassSliderItem(
@@ -335,11 +345,16 @@ fun LiquidGlassSettingsScreen(
                             iconColor = Color(0xFFA78BFA),
                             title = stringResource(R.string.settings_liquid_glass_opacity),
                             subtitle = stringResource(R.string.settings_liquid_glass_opacity_desc),
-                            value = draftConfig.opacity,
+                            value = previewStyle.opacity,
                             valueRange = LiquidGlassConfig.MIN_OPTICAL..LiquidGlassConfig.MAX_OPTICAL,
-                            valueLabel = "${(draftConfig.opacity * 100f).roundToInt()}%",
-                            onValueChange = { v -> applyImmediate(draftConfig.copy(opacity = v), persist = false) },
-                            onValueChangeFinished = { applyImmediate(draftConfig, persist = true) }
+                            valueLabel = "${(previewStyle.opacity * 100f).roundToInt()}%",
+                            onValueChange = { v ->
+                                previewStyle.opacity = v
+                                liveStyle.opacity = v
+                            },
+                            onValueChangeFinished = {
+                                applyImmediate(draftConfig.copy(opacity = previewStyle.opacity), persist = true)
+                            }
                         )
                         GlassCardDivider()
                         GlassSliderItem(
@@ -347,11 +362,16 @@ fun LiquidGlassSettingsScreen(
                             iconColor = Color(0xFFFBBF24),
                             title = stringResource(R.string.settings_liquid_glass_highlight),
                             subtitle = stringResource(R.string.settings_liquid_glass_highlight_desc),
-                            value = draftConfig.highlight,
+                            value = previewStyle.highlight,
                             valueRange = LiquidGlassConfig.MIN_OPTICAL..LiquidGlassConfig.MAX_OPTICAL,
-                            valueLabel = "${(draftConfig.highlight * 100f).roundToInt()}%",
-                            onValueChange = { v -> applyImmediate(draftConfig.copy(highlight = v), persist = false) },
-                            onValueChangeFinished = { applyImmediate(draftConfig, persist = true) }
+                            valueLabel = "${(previewStyle.highlight * 100f).roundToInt()}%",
+                            onValueChange = { v ->
+                                previewStyle.highlight = v
+                                liveStyle.highlight = v
+                            },
+                            onValueChangeFinished = {
+                                applyImmediate(draftConfig.copy(highlight = previewStyle.highlight), persist = true)
+                            }
                         )
                         GlassCardDivider()
                         GlassSliderItem(
@@ -359,11 +379,16 @@ fun LiquidGlassSettingsScreen(
                             iconColor = Color(0xFFF472B6),
                             title = stringResource(R.string.settings_liquid_glass_vibrancy),
                             subtitle = stringResource(R.string.settings_liquid_glass_vibrancy_desc),
-                            value = draftConfig.vibrancy,
+                            value = previewStyle.vibrancy,
                             valueRange = LiquidGlassConfig.MIN_OPTICAL..LiquidGlassConfig.MAX_OPTICAL,
-                            valueLabel = "${(draftConfig.vibrancy * 100f).roundToInt()}%",
-                            onValueChange = { v -> applyImmediate(draftConfig.copy(vibrancy = v), persist = false) },
-                            onValueChangeFinished = { applyImmediate(draftConfig, persist = true) }
+                            valueLabel = "${(previewStyle.vibrancy * 100f).roundToInt()}%",
+                            onValueChange = { v ->
+                                previewStyle.vibrancy = v
+                                liveStyle.vibrancy = v
+                            },
+                            onValueChangeFinished = {
+                                applyImmediate(draftConfig.copy(vibrancy = previewStyle.vibrancy), persist = true)
+                            }
                         )
                         GlassCardDivider()
                         GlassSliderItem(
@@ -371,11 +396,16 @@ fun LiquidGlassSettingsScreen(
                             iconColor = Color(0xFF34D399),
                             title = stringResource(R.string.settings_liquid_glass_corner_scale),
                             subtitle = stringResource(R.string.settings_liquid_glass_corner_scale_desc),
-                            value = draftConfig.cornerScale,
+                            value = previewStyle.cornerScale,
                             valueRange = LiquidGlassConfig.MIN_CORNER_SCALE..LiquidGlassConfig.MAX_CORNER_SCALE,
-                            valueLabel = "${(draftConfig.cornerScale * 100f).roundToInt()}%",
-                            onValueChange = { v -> applyImmediate(draftConfig.copy(cornerScale = v), persist = false) },
-                            onValueChangeFinished = { applyImmediate(draftConfig, persist = true) }
+                            valueLabel = "${(previewStyle.cornerScale * 100f).roundToInt()}%",
+                            onValueChange = { v ->
+                                previewStyle.cornerScale = v
+                                liveStyle.cornerScale = v
+                            },
+                            onValueChangeFinished = {
+                                applyImmediate(draftConfig.copy(cornerScale = previewStyle.cornerScale), persist = true)
+                            }
                         )
                     }
 

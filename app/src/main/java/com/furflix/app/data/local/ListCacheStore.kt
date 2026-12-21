@@ -115,6 +115,8 @@ class ListCacheStore private constructor(private val context: Context) {
 
         fun userFavorites(username: String) = "user:${username.lowercase()}:favorites"
 
+        fun myFavorites(username: String) = "my:${username.lowercase()}:favorites"
+
         @Volatile
         private var INSTANCE: ListCacheStore? = null
 

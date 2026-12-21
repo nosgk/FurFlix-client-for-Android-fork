@@ -8,8 +8,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.filled.HeartBroken
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +67,7 @@ import com.furflix.app.ui.components.AutoAppendNextPageEffect
 import com.furflix.app.ui.components.CustomTabRow
 import com.furflix.app.ui.components.EmptyState
 import com.furflix.app.ui.components.ErrorState
+import com.furflix.app.ui.components.GalleryPageDivider
 import com.furflix.app.ui.components.GalleryPageFooter
 import com.furflix.app.ui.components.LiveScrollSourceEffect
 import com.furflix.app.ui.components.LoadingMoreFooter
@@ -70,6 +75,8 @@ import com.furflix.app.ui.components.PawPullRefreshBox
 import com.furflix.app.ui.components.SubmissionCard
 import com.furflix.app.ui.components.SubmissionFilterBar
 import com.furflix.app.ui.components.SubmissionFilterState
+import com.furflix.app.ui.components.TwitterSubmissionCard
+import com.furflix.app.ui.components.VisiblePageTrackerEffect
 import com.furflix.app.ui.components.applySubmissionFilter
 import com.furflix.app.ui.components.galleryGridCells
 import com.furflix.app.ui.components.masonryGridCells
@@ -90,9 +97,14 @@ import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.liquidFrostedSurface
 import com.furflix.app.ui.theme.*
 import com.furflix.app.data.local.UserBannerStore
+import com.furflix.app.data.model.GalleryFeedEntry
+import com.furflix.app.data.model.GalleryLayoutIndexMap
 import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryPaginationState
+import com.furflix.app.data.model.GalleryStyleTarget
 import com.furflix.app.data.model.GalleryViewMode
+import com.furflix.app.data.model.WatchlistSortLogic
+import com.furflix.app.data.model.WatchlistSortMode
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.viewmodel.WatchlistViewModel
@@ -135,6 +147,9 @@ fun ProfileScreen(
     val currentTab by viewModel.currentTab.collectAsState()
     val followingHasMore by viewModel.followingHasMore.collectAsState()
     val followersHasMore by viewModel.followersHasMore.collectAsState()
+    val watchingTotalCount by viewModel.watchingTotalCount.collectAsState()
+    val watchersTotalCount by viewModel.watchersTotalCount.collectAsState()
+    val watchlistSortMode by viewModel.sortMode.collectAsState()
     val favoritesPagination by viewModel.favoritesPagination.collectAsState()
     val favoritesFilter by viewModel.favoritesFilter.collectAsState()
     val favoritesSearchState by viewModel.favoritesSearchState.collectAsState()
@@ -142,6 +157,7 @@ fun ProfileScreen(
     // 关注卡片的横幅走共享仓库：“我的-关注列表”与用户页关注/粉丝 tab 同源同缓存
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
     val preloadPageCount by repository.preloadPageCountFlow.collectAsState(
         initial = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
     )
@@ -227,10 +243,12 @@ fun ProfileScreen(
         stringResource(R.string.profile_watchlist),
         stringResource(R.string.profile_view_history)
     )
-    val pagerState = rememberPagerState(pageCount = { topTabs.size })
+    val savedTopTab by viewModel.profileTopTab.collectAsState()
+    val pagerState = rememberPagerState(initialPage = savedTopTab, pageCount = { topTabs.size })
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(pagerState.currentPage) {
+        viewModel.setProfileTopTab(pagerState.currentPage)
         if (pagerState.currentPage != 0) {
             onMyFavoritesActiveChanged(false)
         }
@@ -396,6 +414,8 @@ fun ProfileScreen(
                     onNextPage = { viewModel.nextFavoritesPage() },
                     autoAppendEnabled = autoAppendNextPage && pagerState.currentPage == 0,
                     onAppendNextPage = { viewModel.appendNextFavoritesPage() },
+                    onVisiblePageChanged = { viewModel.reportVisibleFavoritesPage(it) },
+                    useTwitterStyle = galleryStyleConfig.isTwitterFor(GalleryStyleTarget.FAVORITES),
                     onJumpToPage = { targetPage -> viewModel.jumpToFavoritesPage(targetPage) },
                     onPreloadCountChange = { count ->
                         coroutineScope.launch { repository.savePreloadPageCount(count) }
@@ -422,34 +442,45 @@ fun ProfileScreen(
                     scrollToTopTrigger = scrollToTopTrigger,
                     onWarmVisibleStats = onWarmVisibleStats
                 )
-                1 -> WatchlistContent(
-                    followingList = followingList,
-                    followersList = followersList,
-                    followingHasMore = followingHasMore,
-                    followersHasMore = followersHasMore,
-                    isLoading = isLoading,
-                    isLoadingMore = isLoadingMore,
-                    errorMessage = errorMessage,
-                    currentTab = currentTab,
-                    isGrid = viewMode != GalleryViewMode.LIST,
-                    banners = userBanners,
-                    bannerSource = bannerSource,
-                    blurDp = watchlistBlur,
-                    notes = userNotes,
-                    onRefresh = { viewModel.refresh() },
-                    onWarmBanners = { bannerStore.prefetch(it) },
-                    onSetTab = { viewModel.setTab(it) },
-                    onLoadMore = { viewModel.loadMore() },
-                    onNavigateToUser = onNavigateToUser,
-                    onEditNote = { noteEditingUser = it },
-                    onRegisterScrollSource = onRegisterScrollSource,
-                    scrollToTopTrigger = scrollToTopTrigger
-                )
+                1 -> {
+                    val lastViewedUsersMap by userVisitCache.lastViewedMapFlow.collectAsState()
+                    WatchlistContent(
+                        followingList = followingList,
+                        followersList = followersList,
+                        followingHasMore = followingHasMore,
+                        followersHasMore = followersHasMore,
+                        watchingTotalCount = watchingTotalCount,
+                        watchersTotalCount = watchersTotalCount,
+                        sortMode = watchlistSortMode,
+                        lastViewedMap = lastViewedUsersMap,
+                        onSetSortMode = { viewModel.setSortMode(it) },
+                        barsVisible = barsVisible,
+                        isLoading = isLoading,
+                        isLoadingMore = isLoadingMore,
+                        errorMessage = errorMessage,
+                        currentTab = currentTab,
+                        isGrid = viewMode != GalleryViewMode.LIST,
+                        banners = userBanners,
+                        bannerSource = bannerSource,
+                        blurDp = watchlistBlur,
+                        notes = userNotes,
+                        onRefresh = { viewModel.refresh() },
+                        onWarmBanners = { bannerStore.prefetch(it) },
+                        onSetTab = { viewModel.setTab(it) },
+                        onLoadMore = { viewModel.loadMore() },
+                        onNavigateToUser = onNavigateToUser,
+                        onEditNote = { noteEditingUser = it },
+                        onRegisterScrollSource = onRegisterScrollSource,
+                        scrollToTopTrigger = scrollToTopTrigger
+                    )
+                }
                 2 -> HistoryContent(
                     entries = historyEntries,
                     userVisits = userVisits,
                     userNotes = userNotes,
                     viewMode = viewMode,
+                    useTwitterStyle = galleryStyleConfig.isTwitterFor(GalleryStyleTarget.HISTORY),
+                    barsVisible = barsVisible,
                     columnsPref = columnsPref,
                     showTitles = showTitles,
                     cardStats = cardStats,
@@ -514,6 +545,8 @@ private fun FavoritesContent(
     onNextPage: () -> Unit,
     autoAppendEnabled: Boolean = false,
     onAppendNextPage: () -> Unit = onNextPage,
+    onVisiblePageChanged: (Int) -> Unit = {},
+    useTwitterStyle: Boolean = false,
     onJumpToPage: (Int) -> Unit,
     onPreloadCountChange: (Int) -> Unit,
     onPreloadClick: () -> Unit,
@@ -608,6 +641,8 @@ private fun FavoritesContent(
                     onNextPage = onNextPage,
                     autoAppendEnabled = autoAppendEnabled,
                     onAppendNextPage = onAppendNextPage,
+                    onVisiblePageChanged = onVisiblePageChanged,
+                    useTwitterStyle = useTwitterStyle,
                     onNavigateToPost = onNavigateToPost,
                     onNavigateToUser = onNavigateToUser,
                     onRefresh = onRefresh,
@@ -640,6 +675,8 @@ private fun MyFavoritesContent(
     onNextPage: () -> Unit,
     autoAppendEnabled: Boolean = false,
     onAppendNextPage: () -> Unit = onNextPage,
+    onVisiblePageChanged: (Int) -> Unit = {},
+    useTwitterStyle: Boolean = false,
     onNavigateToPost: (String) -> Unit,
     onNavigateToUser: (String) -> Unit,
     onRefresh: () -> Unit = {},
@@ -679,10 +716,139 @@ private fun MyFavoritesContent(
                     com.furflix.app.ui.components.GalleryThumbContext(it, paginationState.currentPage)
                 }
             }
+            val favIndexMap = remember(
+                displaySubmissions,
+                paginationState.pageRanges,
+                paginationState.currentPage,
+                showPageFooter
+            ) {
+                GalleryLayoutIndexMap.build(
+                    submissions = displaySubmissions,
+                    pageRanges = if (showPageFooter) paginationState.pageRanges else emptyList(),
+                    defaultPage = paginationState.currentPage,
+                    headerOffset = 0
+                )
+            }
             CompositionLocalProvider(
                 LocalEstimatedCardWidthPx provides favCardWidthPx,
                 com.furflix.app.ui.components.LocalGalleryThumbContext provides favThumbCtx
             ) {
+            if (useTwitterStyle) {
+                val twitterState = rememberLazyListState()
+                var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                LaunchedEffect(paginationState.replaceEpoch) {
+                    if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                        lastReplaceEpochInBranch = paginationState.replaceEpoch
+                        twitterState.scrollToItem(0)
+                    }
+                }
+                LiveScrollSourceEffect(register = onRegisterScrollSource) {
+                    twitterState.firstVisibleItemIndex to twitterState.firstVisibleItemScrollOffset
+                }
+                LaunchedEffect(scrollToTopTrigger) {
+                    if (scrollToTopTrigger > 0) twitterState.animateScrollToItem(0)
+                }
+                val timelineHandle = remember(twitterState) { lazyListHandle(twitterState) }
+                val timelineNodes = remember(displaySubmissions, favIndexMap) {
+                    buildTimelineNodes(displaySubmissions, indexMap = favIndexMap)
+                }
+                ViewportStatsWarmEffect(
+                    submissions = displaySubmissions,
+                    handle = timelineHandle,
+                    indexMap = favIndexMap,
+                    active = true,
+                    onWarmVisibleIds = onWarmVisibleStats
+                )
+                AutoAppendNextPageEffect(
+                    enabled = autoAppendEnabled,
+                    active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                    state = paginationState,
+                    handle = timelineHandle,
+                    itemCount = displaySubmissions.size,
+                    indexMap = favIndexMap,
+                    onAppendNextPage = onAppendNextPage
+                )
+                VisiblePageTrackerEffect(
+                    handle = timelineHandle,
+                    indexMap = favIndexMap,
+                    active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                    onVisiblePageChanged = onVisiblePageChanged
+                )
+                GalleryScrollMemory(
+                    galleryKey = "profile_favorites",
+                    handle = timelineHandle,
+                    nodes = timelineNodes,
+                    page = paginationState.loadedStartPage,
+                    submissions = displaySubmissions,
+                    indexMap = favIndexMap,
+                    detailSourceKey = "favorites",
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                CompositionLocalProvider(
+                    com.furflix.app.translate.ui.LocalTranslationScrolling provides twitterState.isScrollInProgress
+                ) {
+                LazyColumn(
+                    state = twitterState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
+                ) {
+                    items(
+                        items = favIndexMap.entries,
+                        key = { it.key },
+                        contentType = {
+                            when (it) {
+                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                is GalleryFeedEntry.Work -> "twitter_submission"
+                            }
+                        }
+                    ) { entry ->
+                        when (entry) {
+                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                            is GalleryFeedEntry.Work -> {
+                                val submission = entry.submission
+                                val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                    paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                    }
+                                }
+                                CompositionLocalProvider(
+                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                ) {
+                                    TwitterSubmissionCard(
+                                        submission = submission,
+                                        onClick = {
+                                            if (selectionActive) {
+                                                SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
+                                            } else {
+                                                onNavigateToPost(submission.id)
+                                            }
+                                        },
+                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                        forceFavorited = true,
+                                        selectionActive = selectionActive,
+                                        isSelected = selectionActive && selectedIds.contains(submission.id),
+                                        onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
+                                        onAuthorClick = { onNavigateToUser(it) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showPageFooter) {
+                        item(key = "page_footer", contentType = "footer") {
+                            GalleryPageFooter(
+                                state = paginationState,
+                                onPrevPage = onPrevPage,
+                                onNextPage = onNextPage,
+                                autoAppendEnabled = autoAppendEnabled,
+                                onRetryAppend = onAppendNextPage
+                            )
+                        }
+                    }
+                }
+                }
+                }
+            } else {
             Crossfade(targetState = viewMode, animationSpec = tween(300), label = "favViewMode") { mode ->
                 when (mode) {
                     GalleryViewMode.MASONRY -> {
@@ -701,10 +867,13 @@ private fun MyFavoritesContent(
                             if (scrollToTopTrigger > 0) staggeredState.animateScrollToItem(0)
                         }
                         val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
-                        val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
+                        val timelineNodes = remember(displaySubmissions, favIndexMap) {
+                            buildTimelineNodes(displaySubmissions, indexMap = favIndexMap)
+                        }
                         ViewportStatsWarmEffect(
                             submissions = displaySubmissions,
                             handle = timelineHandle,
+                            indexMap = favIndexMap,
                             active = true,
                             onWarmVisibleIds = onWarmVisibleStats
                         )
@@ -714,7 +883,14 @@ private fun MyFavoritesContent(
                             state = paginationState,
                             handle = timelineHandle,
                             itemCount = displaySubmissions.size,
+                            indexMap = favIndexMap,
                             onAppendNextPage = onAppendNextPage
+                        )
+                        VisiblePageTrackerEffect(
+                            handle = timelineHandle,
+                            indexMap = favIndexMap,
+                            active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                            onVisiblePageChanged = onVisiblePageChanged
                         )
                         GalleryScrollMemory(
                             galleryKey = "profile_favorites",
@@ -722,6 +898,7 @@ private fun MyFavoritesContent(
                             nodes = timelineNodes,
                             page = paginationState.loadedStartPage,
                             submissions = displaySubmissions,
+                            indexMap = favIndexMap,
                             detailSourceKey = "favorites",
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -737,30 +914,56 @@ private fun MyFavoritesContent(
                             verticalItemSpacing = 4.dp
                         ) {
                             staggeredItems(
-                                items = displaySubmissions,
-                                key = { it.id },
-                                contentType = { "submission" }
-                            ) { submission ->
-                                SubmissionCard(
-                                    modifier = Modifier.animateItem(),
-                                    submission = submission,
-                                    onClick = {
-                                        if (selectionActive) {
-                                            SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
-                                        } else {
-                                            onNavigateToPost(submission.id)
+                                items = favIndexMap.entries,
+                                key = { it.key },
+                                span = { entry ->
+                                    when (entry) {
+                                        is GalleryFeedEntry.PageDivider -> StaggeredGridItemSpan.FullLine
+                                        is GalleryFeedEntry.Work -> StaggeredGridItemSpan.SingleLane
+                                    }
+                                },
+                                contentType = { entry ->
+                                    when (entry) {
+                                        is GalleryFeedEntry.PageDivider -> "page_divider"
+                                        is GalleryFeedEntry.Work -> "submission"
+                                    }
+                                }
+                            ) { entry ->
+                                when (entry) {
+                                    is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                    is GalleryFeedEntry.Work -> {
+                                        val submission = entry.submission
+                                        val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                            paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                            }
                                         }
-                                    },
-                                    showTitle = showTitles,
-                                    compact = true,
-                                    ratio = submission.thumbnailWidthOnHeightRatio,
-                                    stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                    forceFavorited = true,
-                                    selectionActive = selectionActive,
-                                    isSelected = selectionActive && selectedIds.contains(submission.id),
-                                    onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
-                                    onAuthorClick = { onNavigateToUser(it) }
-                                )
+                                        CompositionLocalProvider(
+                                            com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                        ) {
+                                            SubmissionCard(
+                                                modifier = Modifier.animateItem(),
+                                                submission = submission,
+                                                onClick = {
+                                                    if (selectionActive) {
+                                                        SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
+                                                    } else {
+                                                        onNavigateToPost(submission.id)
+                                                    }
+                                                },
+                                                showTitle = showTitles,
+                                                compact = true,
+                                                ratio = submission.thumbnailWidthOnHeightRatio,
+                                                stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                forceFavorited = true,
+                                                selectionActive = selectionActive,
+                                                isSelected = selectionActive && selectedIds.contains(submission.id),
+                                                onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
+                                                onAuthorClick = { onNavigateToUser(it) }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             if (showPageFooter) {
                                 item(
@@ -797,10 +1000,13 @@ private fun MyFavoritesContent(
                         if (scrollToTopTrigger > 0) gridState.animateScrollToItem(0)
                     }
                     val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
-                    val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
+                    val timelineNodes = remember(displaySubmissions, favIndexMap) {
+                        buildTimelineNodes(displaySubmissions, indexMap = favIndexMap)
+                    }
                     ViewportStatsWarmEffect(
                         submissions = displaySubmissions,
                         handle = timelineHandle,
+                        indexMap = favIndexMap,
                         active = true,
                         onWarmVisibleIds = onWarmVisibleStats
                     )
@@ -810,7 +1016,14 @@ private fun MyFavoritesContent(
                         state = paginationState,
                         handle = timelineHandle,
                         itemCount = displaySubmissions.size,
+                        indexMap = favIndexMap,
                         onAppendNextPage = onAppendNextPage
+                    )
+                    VisiblePageTrackerEffect(
+                        handle = timelineHandle,
+                        indexMap = favIndexMap,
+                        active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                        onVisiblePageChanged = onVisiblePageChanged
                     )
                     GalleryScrollMemory(
                         galleryKey = "profile_favorites",
@@ -818,6 +1031,7 @@ private fun MyFavoritesContent(
                         nodes = timelineNodes,
                         page = paginationState.loadedStartPage,
                         submissions = displaySubmissions,
+                        indexMap = favIndexMap,
                         detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -832,26 +1046,56 @@ private fun MyFavoritesContent(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(displaySubmissions, key = { it.id }, contentType = { "submission" }) { submission ->
-                            SubmissionCard(
-                                modifier = Modifier.animateItem(),
-                                submission = submission,
-                                onClick = {
-                                    if (selectionActive) {
-                                        SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
-                                    } else {
-                                        onNavigateToPost(submission.id)
+                        items(
+                            items = favIndexMap.entries,
+                            key = { it.key },
+                            span = { entry ->
+                                when (entry) {
+                                    is GalleryFeedEntry.PageDivider -> GridItemSpan(maxLineSpan)
+                                    is GalleryFeedEntry.Work -> GridItemSpan(1)
+                                }
+                            },
+                            contentType = { entry ->
+                                when (entry) {
+                                    is GalleryFeedEntry.PageDivider -> "page_divider"
+                                    is GalleryFeedEntry.Work -> "submission"
+                                }
+                            }
+                        ) { entry ->
+                            when (entry) {
+                                is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                is GalleryFeedEntry.Work -> {
+                                    val submission = entry.submission
+                                    val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                        paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                            com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                        }
                                     }
-                                },
-                                showTitle = showTitles,
-                                compact = true,
-                                stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                forceFavorited = true,
-                                selectionActive = selectionActive,
-                                isSelected = selectionActive && selectedIds.contains(submission.id),
-                                onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
-                                onAuthorClick = { onNavigateToUser(it) }
-                            )
+                                    CompositionLocalProvider(
+                                        com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                    ) {
+                                        SubmissionCard(
+                                            modifier = Modifier.animateItem(),
+                                            submission = submission,
+                                            onClick = {
+                                                if (selectionActive) {
+                                                    SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
+                                                } else {
+                                                    onNavigateToPost(submission.id)
+                                                }
+                                            },
+                                            showTitle = showTitles,
+                                            compact = true,
+                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                            forceFavorited = true,
+                                            selectionActive = selectionActive,
+                                            isSelected = selectionActive && selectedIds.contains(submission.id),
+                                            onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
+                                            onAuthorClick = { onNavigateToUser(it) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (showPageFooter) {
                             item(
@@ -888,10 +1132,13 @@ private fun MyFavoritesContent(
                         if (scrollToTopTrigger > 0) listState.animateScrollToItem(0)
                     }
                     val timelineHandle = remember(listState) { lazyListHandle(listState) }
-                    val timelineNodes = remember(displaySubmissions) { buildTimelineNodes(displaySubmissions) }
+                    val timelineNodes = remember(displaySubmissions, favIndexMap) {
+                        buildTimelineNodes(displaySubmissions, indexMap = favIndexMap)
+                    }
                     ViewportStatsWarmEffect(
                         submissions = displaySubmissions,
                         handle = timelineHandle,
+                        indexMap = favIndexMap,
                         active = true,
                         onWarmVisibleIds = onWarmVisibleStats
                     )
@@ -901,7 +1148,14 @@ private fun MyFavoritesContent(
                         state = paginationState,
                         handle = timelineHandle,
                         itemCount = displaySubmissions.size,
+                        indexMap = favIndexMap,
                         onAppendNextPage = onAppendNextPage
+                    )
+                    VisiblePageTrackerEffect(
+                        handle = timelineHandle,
+                        indexMap = favIndexMap,
+                        active = showPageFooter && com.furflix.app.translate.ui.LocalTranslationActive.current,
+                        onVisiblePageChanged = onVisiblePageChanged
                     )
                     GalleryScrollMemory(
                         galleryKey = "profile_favorites",
@@ -909,6 +1163,7 @@ private fun MyFavoritesContent(
                         nodes = timelineNodes,
                         page = paginationState.loadedStartPage,
                         submissions = displaySubmissions,
+                        indexMap = favIndexMap,
                         detailSourceKey = "favorites",
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -921,25 +1176,49 @@ private fun MyFavoritesContent(
                         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(displaySubmissions, key = { it.id }, contentType = { "submission" }) { submission ->
-                            SubmissionCard(
-                                modifier = Modifier.animateItem(),
-                                submission = submission,
-                                onClick = {
-                                    if (selectionActive) {
-                                        SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
-                                    } else {
-                                        onNavigateToPost(submission.id)
+                        items(
+                            items = favIndexMap.entries,
+                            key = { it.key },
+                            contentType = {
+                                when (it) {
+                                    is GalleryFeedEntry.PageDivider -> "page_divider"
+                                    is GalleryFeedEntry.Work -> "submission"
+                                }
+                            }
+                        ) { entry ->
+                            when (entry) {
+                                is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                is GalleryFeedEntry.Work -> {
+                                    val submission = entry.submission
+                                    val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                        paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                            com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                        }
                                     }
-                                },
-                                showTitle = showTitles,
-                                stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                forceFavorited = true,
-                                selectionActive = selectionActive,
-                                isSelected = selectionActive && selectedIds.contains(submission.id),
-                                onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
-                                onAuthorClick = { onNavigateToUser(it) }
-                            )
+                                    CompositionLocalProvider(
+                                        com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                    ) {
+                                        SubmissionCard(
+                                            modifier = Modifier.animateItem(),
+                                            submission = submission,
+                                            onClick = {
+                                                if (selectionActive) {
+                                                    SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id)
+                                                } else {
+                                                    onNavigateToPost(submission.id)
+                                                }
+                                            },
+                                            showTitle = showTitles,
+                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                            forceFavorited = true,
+                                            selectionActive = selectionActive,
+                                            isSelected = selectionActive && selectedIds.contains(submission.id),
+                                            onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_FAVORITES, submission.id) },
+                                            onAuthorClick = { onNavigateToUser(it) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (showPageFooter) {
                             item(key = "page_footer", contentType = "footer") {
@@ -957,6 +1236,7 @@ private fun MyFavoritesContent(
                     }
                     }
                 }
+            }
             }
             }
         }
@@ -1026,6 +1306,8 @@ private fun HistoryContent(
     userVisits: List<com.furflix.app.data.local.UserVisitRecord>,
     userNotes: Map<String, String>,
     viewMode: GalleryViewMode,
+    useTwitterStyle: Boolean = false,
+    barsVisible: Boolean = true,
     columnsPref: Int,
     showTitles: Boolean,
     cardStats: Map<String, com.furflix.app.data.model.CardStats>,
@@ -1063,21 +1345,31 @@ private fun HistoryContent(
         }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        CustomTabRow(
-            tabs = listOf(
-                stringResource(R.string.history_tab_submissions),
-                stringResource(R.string.history_tab_users)
-            ),
-            selectedTab = historyTab,
-            onTabSelected = { historyTab = it },
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-        if (historyTab == 0 && entries.isNotEmpty()) {
-            SubmissionFilterBar(
-                state = histFilter,
-                onStateChange = { histFilter = it },
-                resultCount = histVisible.size
-            )
+        val histFilterActive = histFilter.query.isNotEmpty() ||
+            histFilter.type != com.furflix.app.ui.components.SubmissionTypeGroup.ALL
+        AnimatedVisibility(
+            visible = barsVisible || histFilterActive,
+            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
+        ) {
+            Column {
+                CustomTabRow(
+                    tabs = listOf(
+                        stringResource(R.string.history_tab_submissions),
+                        stringResource(R.string.history_tab_users)
+                    ),
+                    selectedTab = historyTab,
+                    onTabSelected = { historyTab = it },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                if (historyTab == 0 && entries.isNotEmpty()) {
+                    SubmissionFilterBar(
+                        state = histFilter,
+                        onStateChange = { histFilter = it },
+                        resultCount = histVisible.size
+                    )
+                }
+            }
         }
         PawPullRefreshBox(
             isRefreshing = isRefreshing,
@@ -1103,6 +1395,7 @@ private fun HistoryContent(
                             entries = entries,
                             displaySubmissions = histVisible,
                             viewMode = viewMode,
+                            useTwitterStyle = useTwitterStyle,
                             columnsPref = columnsPref,
                             showTitles = showTitles,
                             cardStats = cardStats,
@@ -1128,6 +1421,7 @@ private fun HistorySubmissionsContent(
     entries: List<com.furflix.app.data.model.Submission>,
     displaySubmissions: List<com.furflix.app.data.model.Submission> = entries,
     viewMode: GalleryViewMode,
+    useTwitterStyle: Boolean = false,
     columnsPref: Int,
     showTitles: Boolean,
     cardStats: Map<String, com.furflix.app.data.model.CardStats>,
@@ -1145,6 +1439,64 @@ private fun HistorySubmissionsContent(
         isList = viewMode == GalleryViewMode.LIST
     )
     CompositionLocalProvider(LocalEstimatedCardWidthPx provides histCardWidthPx) {
+    if (useTwitterStyle) {
+        val listState = rememberLazyListState()
+        LiveScrollSourceEffect(register = onRegisterScrollSource) {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+        LaunchedEffect(scrollToTopTrigger) {
+            if (scrollToTopTrigger > 0) listState.animateScrollToItem(0)
+        }
+        val timelineHandle = remember(listState) { lazyListHandle(listState) }
+        val timelineNodes = remember(displaySubmissions) {
+            buildTimelineNodes(displaySubmissions, indexOffset = 1)
+        }
+        ViewportStatsWarmEffect(
+            submissions = displaySubmissions,
+            handle = timelineHandle,
+            indexOffset = 1,
+            active = true,
+            onWarmVisibleIds = onWarmVisibleStats
+        )
+        GalleryScrollMemory(
+            galleryKey = "profile_history",
+            handle = timelineHandle,
+            nodes = timelineNodes,
+            submissions = displaySubmissions,
+            indexOffset = 1,
+            modifier = Modifier.fillMaxSize()
+        ) {
+        CompositionLocalProvider(
+            com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
+        ) {
+            item(key = "header", contentType = "header") { HistoryHeader(entries.size, onClear) }
+            items(displaySubmissions, key = { it.id }, contentType = { "twitter_submission" }) { submission ->
+                TwitterSubmissionCard(
+                    submission = submission,
+                    onClick = {
+                        if (selectionActive) {
+                            SelectionStore.toggle(SELECTION_SOURCE_HISTORY, submission.id)
+                        } else {
+                            onNavigateToPost(submission.id)
+                        }
+                    },
+                    stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                    forceFavorited = submission.isFavorited,
+                    selectionActive = selectionActive,
+                    isSelected = selectionActive && selectedIds.contains(submission.id),
+                    onLongClick = { SelectionStore.toggle(SELECTION_SOURCE_HISTORY, submission.id) },
+                    onAuthorClick = { onNavigateToUser(it) }
+                )
+            }
+        }
+        }
+        }
+    } else {
     Crossfade(targetState = viewMode, animationSpec = tween(300), label = "historyViewMode") { mode ->
         when (mode) {
             GalleryViewMode.MASONRY -> {
@@ -1260,7 +1612,11 @@ private fun HistorySubmissionsContent(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    item(key = "header", contentType = "header") { HistoryHeader(entries.size, onClear) }
+                    item(
+                        span = { GridItemSpan(maxLineSpan) },
+                        key = "header",
+                        contentType = "header"
+                    ) { HistoryHeader(entries.size, onClear) }
                     items(displaySubmissions, key = { it.id }, contentType = { "submission" }) { submission ->
                         SubmissionCard(
                             modifier = Modifier.animateItem(),
@@ -1322,7 +1678,10 @@ private fun HistorySubmissionsContent(
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item(key = "header", contentType = "header") { HistoryHeader(entries.size, onClear) }
+                    item(
+                        key = "header",
+                        contentType = "header"
+                    ) { HistoryHeader(entries.size, onClear) }
                     items(displaySubmissions, key = { it.id }, contentType = { "submission" }) { submission ->
                         SubmissionCard(
                             modifier = Modifier.animateItem(),
@@ -1348,6 +1707,7 @@ private fun HistorySubmissionsContent(
                 }
             }
         }
+    }
     }
     }
 }
@@ -1426,6 +1786,12 @@ private fun WatchlistContent(
     followersList: List<com.furflix.app.data.model.WatchlistUser>,
     followingHasMore: Boolean,
     followersHasMore: Boolean,
+    watchingTotalCount: Int?,
+    watchersTotalCount: Int?,
+    sortMode: WatchlistSortMode,
+    lastViewedMap: Map<String, Long>,
+    onSetSortMode: (WatchlistSortMode) -> Unit,
+    barsVisible: Boolean,
     isLoading: Boolean,
     isLoadingMore: Boolean,
     errorMessage: String?,
@@ -1448,30 +1814,27 @@ private fun WatchlistContent(
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
 
-    // 本地搜索：用户名 / 显示名 / 备注任一命中（只过滤已加载条目，翻页照常）
+    // 本地搜索 + 排序（默认 / 最近查看）
     var searchQuery by remember { mutableStateOf("") }
-    val displayData = remember(currentData, searchQuery, notes) {
-        if (searchQuery.isBlank()) currentData else currentData.filter { user ->
+    var searchFocused by remember { mutableStateOf(false) }
+    val sortedData = remember(currentData, sortMode, lastViewedMap) {
+        WatchlistSortLogic.sort(currentData, sortMode, lastViewedMap)
+    }
+    val displayData = remember(sortedData, searchQuery, notes) {
+        if (searchQuery.isBlank()) sortedData else sortedData.filter { user ->
             user.username.contains(searchQuery, ignoreCase = true) ||
                 user.displayName.contains(searchQuery, ignoreCase = true) ||
                 (notes[user.username.lowercase()] ?: "").contains(searchQuery, ignoreCase = true)
         }
     }
 
-    // 可见用户卡片的横幅预热：滚到谁就补谁的资料页横幅（共享仓库串行限速、去重）；
-    // bannerSource 入 key：设置切换来源后重置本轮去重，可见卡片按新来源重建
+    // 仅网格模式显示卡片背景横幅，列表模式跳过无谓的横幅抓取，降低 FA 请求负担
     val warmedUsers = remember(bannerSource) { mutableSetOf<String>() }
     LaunchedEffect(displayData, isGrid, bannerSource) {
-        if (displayData.isEmpty()) return@LaunchedEffect
+        if (!isGrid || displayData.isEmpty()) return@LaunchedEffect
         snapshotFlow {
-            // grid/list 两种 State 类型没有公共 layoutInfo，分支放流内取值
-            if (isGrid) {
-                gridState.layoutInfo.visibleItemsInfo
-                    .mapNotNull { displayData.getOrNull(it.index)?.username }
-            } else {
-                listState.layoutInfo.visibleItemsInfo
-                    .mapNotNull { displayData.getOrNull(it.index)?.username }
-            }
+            gridState.layoutInfo.visibleItemsInfo
+                .mapNotNull { displayData.getOrNull(it.index)?.username }
         }.collect { visible ->
             val fresh = visible.filter { warmedUsers.add(it) }
             if (fresh.isNotEmpty()) onWarmBanners(fresh)
@@ -1490,112 +1853,165 @@ private fun WatchlistContent(
         }
     }
 
-    val followingCount = followingList.size.let { if (followingHasMore) "${it}+" else "$it" }
-    val followersCount = followersList.size.let { if (followersHasMore) "${it}+" else "$it" }
+    val followingCount = WatchlistSortLogic.formatCountBadge(
+        loadedCount = followingList.size,
+        hasMore = followingHasMore,
+        exactProfileCount = watchingTotalCount
+    )
+    val followersCount = WatchlistSortLogic.formatCountBadge(
+        loadedCount = followersList.size,
+        hasMore = followersHasMore,
+        exactProfileCount = watchersTotalCount
+    )
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-            verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(
+            visible = barsVisible || searchQuery.isNotEmpty() || searchFocused,
+            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
         ) {
-            val isFollowing = currentTab == WatchlistViewModel.TAB_FOLLOWING
-
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSetTab(WatchlistViewModel.TAB_FOLLOWING) }
-                    .background(if (isFollowing) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.profile_following_list).uppercase(),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    letterSpacing = 1.sp,
-                    color = if (isFollowing) MaterialTheme.colorScheme.primary else SubtleGray
-                )
-                Box(
+            Column {
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (isFollowing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        followingCount,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isFollowing) MaterialTheme.colorScheme.onPrimary else SubtleGray
-                    )
-                }
-            }
+                    val isFollowing = currentTab == WatchlistViewModel.TAB_FOLLOWING
 
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSetTab(WatchlistViewModel.TAB_FOLLOWERS) }
-                    .background(if (!isFollowing) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.profile_followers_list).uppercase(),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    letterSpacing = 1.sp,
-                    color = if (!isFollowing) MaterialTheme.colorScheme.primary else SubtleGray
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (!isFollowing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        followersCount,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (!isFollowing) MaterialTheme.colorScheme.onPrimary else SubtleGray
-                    )
-                }
-            }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSetTab(WatchlistViewModel.TAB_FOLLOWING) }
+                            .background(if (isFollowing) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.profile_following_list).uppercase(),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            letterSpacing = 0.6.sp,
+                            color = if (isFollowing) MaterialTheme.colorScheme.primary else SubtleGray
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (isFollowing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                followingCount,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isFollowing) MaterialTheme.colorScheme.onPrimary else SubtleGray
+                            )
+                        }
+                    }
 
-            Spacer(Modifier.weight(1f))
-        }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSetTab(WatchlistViewModel.TAB_FOLLOWERS) }
+                            .background(if (!isFollowing) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.profile_followers_list).uppercase(),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            letterSpacing = 0.6.sp,
+                            color = if (!isFollowing) MaterialTheme.colorScheme.primary else SubtleGray
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (!isFollowing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                followersCount,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (!isFollowing) MaterialTheme.colorScheme.onPrimary else SubtleGray
+                            )
+                        }
+                    }
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = {
-                Text(
-                    stringResource(R.string.watchlist_search_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SubtleGray
-                )
-            },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SubtleGray) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
+                    Spacer(Modifier.weight(1f))
+
+                    // 排序切换芯片：默认 / 最近查看
+                    val isRecentSort = sortMode == WatchlistSortMode.RECENTLY_VIEWED
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isRecentSort) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f)
+                            )
+                            .clickable {
+                                onSetSortMode(
+                                    if (isRecentSort) WatchlistSortMode.DEFAULT else WatchlistSortMode.RECENTLY_VIEWED
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Icon(
-                            Icons.Default.Close,
-                            contentDescription = stringResource(R.string.search_clear_recent),
-                            tint = SubtleGray
+                            imageVector = Icons.Default.SwapVert,
+                            contentDescription = stringResource(R.string.watchlist_sort_label),
+                            tint = if (isRecentSort) MaterialTheme.colorScheme.primary else SubtleGray,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                if (isRecentSort) R.string.watchlist_sort_recently_viewed
+                                else R.string.watchlist_sort_default
+                            ),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isRecentSort) MaterialTheme.colorScheme.primary else SubtleGray,
+                            maxLines = 1
                         )
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-        )
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.watchlist_search_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SubtleGray
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SubtleGray) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.search_clear_recent),
+                                    tint = SubtleGray
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .onFocusChanged { searchFocused = it.isFocused }
+                )
+            }
+        }
 
         PawPullRefreshBox(isRefreshing = isLoading, onRefresh = onRefresh) {
         when {
@@ -1647,7 +2063,11 @@ private fun WatchlistContent(
                                 )
                             }
                             if (isLoadingMore) {
-                                item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                                item(
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    key = "loading_more",
+                                    contentType = "footer"
+                                ) { LoadingMoreFooter() }
                             }
                         }
                     } else {
@@ -1669,7 +2089,10 @@ private fun WatchlistContent(
                                 )
                             }
                             if (isLoadingMore) {
-                                item(key = "loading_more", contentType = "footer") { LoadingMoreFooter() }
+                                item(
+                                    key = "loading_more",
+                                    contentType = "footer"
+                                ) { LoadingMoreFooter() }
                             }
                         }
                     }

@@ -191,6 +191,8 @@ fun UserProfileScreen(
     val noMusicLabel = stringResource(R.string.playlist_no_music)
     // 画廊三视图与列数偏好读取已预热热流 StateFlow，避免详情页返回首帧切回 GRID 丢滚动位置
     val viewMode by repository.viewModeState.collectAsState()
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
+    val useTwitterUserGallery = galleryStyleConfig.isTwitterFor(com.furflix.app.data.model.GalleryStyleTarget.USER_PROFILE)
     val gridColumnsPref by repository.gridColumnsState.collectAsState()
     val scrollResetEpoch by viewModel.scrollResetEpoch.collectAsState()
     val paginationState by viewModel.galleryPagination.collectAsState()
@@ -286,22 +288,58 @@ fun UserProfileScreen(
     // Show the artist's name in the top bar once the hero header is scrolled away
     val showBarTitle by remember { derivedStateOf { listState.firstVisibleItemIndex >= 2 } }
 
+    val submissionsHeaderOffset = remember(
+        userProfile,
+        selectedTab,
+        gallerySection,
+        activeFolder,
+        submissions.isNotEmpty(),
+        favoritesSearchState.active
+    ) {
+        var idx = contentFirstIndex(userProfile)
+        if (selectedTab == UserViewModel.TAB_FAVORITES) {
+            idx++ // fav_collect
+            if (submissions.isNotEmpty() || favoritesSearchState.active) idx++ // fav_filter
+        } else if (selectedTab == UserViewModel.TAB_GALLERY &&
+            gallerySection == UserViewModel.GALLERY_SECTION_MAIN &&
+            activeFolder != null
+        ) {
+            idx++ // folder_header
+        }
+        idx
+    }
+    val userIndexMap = remember(
+        displayedSubmissions,
+        paginationState.pageRanges,
+        paginationState.currentPage,
+        submissionsHeaderOffset,
+        favSearchActive
+    ) {
+        com.furflix.app.data.model.GalleryLayoutIndexMap.build(
+            submissions = displayedSubmissions,
+            pageRanges = if (favSearchActive) emptyList() else paginationState.pageRanges,
+            defaultPage = paginationState.currentPage,
+            headerOffset = submissionsHeaderOffset
+        )
+    }
+
     // 视口优先统计补抓与位置记忆（全页码生效）由 GalleryScrollMemory + ViewportStatsWarmEffect 接管
     val timelineHandle = remember(listState) {
         com.furflix.app.ui.components.lazyStaggeredHandle(listState)
     }
-    val galleryTimelineNodes = remember(displayedSubmissions, userProfile) {
+    val galleryTimelineNodes = remember(displayedSubmissions, userIndexMap, submissionsHeaderOffset) {
         com.furflix.app.ui.components.buildTimelineNodes(
             items = displayedSubmissions,
-            // 作品条目之前有横幅/资料卡等固定头部，节点下标要加上它们
-            indexOffset = contentFirstIndex(userProfile)
+            indexOffset = submissionsHeaderOffset,
+            indexMap = userIndexMap
         )
     }
     val galleryScrollKey = "user_${username.lowercase()}_${selectedTab}_${gallerySection}_${activeFolder?.id.orEmpty()}"
     ViewportStatsWarmEffect(
         submissions = displayedSubmissions,
         handle = timelineHandle,
-        indexOffset = contentFirstIndex(userProfile),
+        indexOffset = submissionsHeaderOffset,
+        indexMap = userIndexMap,
         active = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
         onWarmVisibleIds = mainViewModel::warmVisibleStats
     )
@@ -311,8 +349,15 @@ fun UserProfileScreen(
         state = paginationState,
         handle = timelineHandle,
         itemCount = displayedSubmissions.size,
-        indexOffset = contentFirstIndex(userProfile),
+        indexOffset = submissionsHeaderOffset,
+        indexMap = userIndexMap,
         onAppendNextPage = { viewModel.appendNextGalleryPage() }
+    )
+    com.furflix.app.ui.components.VisiblePageTrackerEffect(
+        handle = timelineHandle,
+        indexMap = userIndexMap,
+        active = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES) && !favSearchActive,
+        onVisiblePageChanged = { viewModel.reportVisibleGalleryPage(it) }
     )
 
     // Infinite scroll
@@ -330,8 +375,10 @@ fun UserProfileScreen(
     val watchKeys = remember(watchingList) { watchingList.mapTo(mutableSetOf()) { it.username } }
     val watcherKeys = remember(watchersList) { watchersList.mapTo(mutableSetOf()) { it.username } }
     val warmedBannerUsers = remember(bannerSource) { mutableSetOf<String>() }
-    LaunchedEffect(selectedTab, watchKeys, watcherKeys, bannerSource) {
-        if (selectedTab != UserViewModel.TAB_WATCHING && selectedTab != UserViewModel.TAB_WATCHERS) {
+    LaunchedEffect(selectedTab, watchKeys, watcherKeys, bannerSource, viewMode) {
+        if (viewMode == GalleryViewMode.LIST ||
+            (selectedTab != UserViewModel.TAB_WATCHING && selectedTab != UserViewModel.TAB_WATCHERS)
+        ) {
             return@LaunchedEffect
         }
         val keys = if (selectedTab == UserViewModel.TAB_WATCHING) watchKeys else watcherKeys
@@ -376,7 +423,13 @@ fun UserProfileScreen(
                 }
             }
     ) {
-    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassConfig = LocalLiquidGlassConfig.current
+    val glassEnabled = glassConfig.enabled
+    val themeAccent = MaterialTheme.colorScheme.primary
+    val wallpaperRenderKey = LocalThemeWallpaperState.current.renderKey
+    val ambientBackdrop = rememberLayerBackdrop(
+        staticKey = listOf(glassConfig.ambientBackdrop, glassConfig.tint, themeAccent, wallpaperRenderKey)
+    )
     val pageBackdrop = rememberLayerBackdrop()
     val topBarContent: @Composable () -> Unit = {
         AnimatedVisibility(
@@ -491,7 +544,11 @@ fun UserProfileScreen(
             .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
     ) {
         if (glassEnabled) {
-            LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+            LiquidGlassAmbientBackground(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(ambientBackdrop)
+            )
         }
         Column(
             modifier = Modifier.fillMaxSize()
@@ -544,6 +601,7 @@ fun UserProfileScreen(
                 CompositionLocalProvider(
                     LocalEstimatedCardWidthPx provides cardWidthPx,
                     com.furflix.app.ui.components.LocalGalleryThumbContext provides userThumbCtx,
+                    com.furflix.app.ui.glass.LocalGlassBackdrop provides (if (glassEnabled) ambientBackdrop else com.furflix.app.ui.glass.LocalGlassBackdrop.current),
                     com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
                 ) {
                 GalleryScrollMemory(
@@ -553,7 +611,8 @@ fun UserProfileScreen(
                     enabled = (selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES),
                     page = paginationState.loadedStartPage,
                     submissions = displayedSubmissions,
-                    indexOffset = contentFirstIndex(userProfile),
+                    indexOffset = submissionsHeaderOffset,
+                    indexMap = userIndexMap,
                     resetEpoch = scrollResetEpoch,
                     detailSourceKey = pageSource,
                     modifier = Modifier.fillMaxSize()
@@ -779,55 +838,151 @@ fun UserProfileScreen(
                                 }
                             }
                             if (displayedSubmissions.isNotEmpty()) {
-                                if (mode == GalleryViewMode.LIST) {
+                                if (useTwitterUserGallery) {
                                     items(
-                                        items = displayedSubmissions,
-                                        key = { it.id },
-                                        span = { StaggeredGridItemSpan.FullLine }
-                                    ) { submission ->
-                                        Box(modifier = Modifier.animateItem().padding(horizontal = 8.dp)) {
-                                            SubmissionCard(
-                                                submission = submission,
-                                                onClick = {
-                                                    if (selectionActive) {
-                                                        com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id)
-                                                    } else {
-                                                        onNavigateToPost(submission.id)
+                                        items = userIndexMap.entries,
+                                        key = { it.key },
+                                        span = { StaggeredGridItemSpan.FullLine },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is com.furflix.app.data.model.GalleryFeedEntry.Work -> "twitter_submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> {
+                                                com.furflix.app.ui.components.GalleryPageDivider(nextPage = entry.toPage)
+                                            }
+                                            is com.furflix.app.data.model.GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                                    paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
                                                     }
-                                                },
-                                                selectionActive = selectionActive,
-                                                isSelected = selectionActive && selection.ids.contains(submission.id),
-                                                onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
-                                                onAuthorClick = { onNavigateToUser(it) },
-                                                stats = rememberCardStats(cardStats, submission.id)
-                                            )
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    com.furflix.app.ui.components.TwitterSubmissionCard(
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (selectionActive) {
+                                                                com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        selectionActive = selectionActive,
+                                                        isSelected = selectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
+                                                        onAuthorClick = { onNavigateToUser(it) },
+                                                        stats = rememberCardStats(cardStats, submission.id)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (mode == GalleryViewMode.LIST) {
+                                    items(
+                                        items = userIndexMap.entries,
+                                        key = { it.key },
+                                        span = { StaggeredGridItemSpan.FullLine },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is com.furflix.app.data.model.GalleryFeedEntry.Work -> "submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> {
+                                                com.furflix.app.ui.components.GalleryPageDivider(nextPage = entry.toPage)
+                                            }
+                                            is com.furflix.app.data.model.GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                                    paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    Box(modifier = Modifier.animateItem().padding(horizontal = 8.dp)) {
+                                                        SubmissionCard(
+                                                            submission = submission,
+                                                            onClick = {
+                                                                if (selectionActive) {
+                                                                    com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id)
+                                                                } else {
+                                                                    onNavigateToPost(submission.id)
+                                                                }
+                                                            },
+                                                            selectionActive = selectionActive,
+                                                            isSelected = selectionActive && selection.ids.contains(submission.id),
+                                                            onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
+                                                            onAuthorClick = { onNavigateToUser(it) },
+                                                            stats = rememberCardStats(cardStats, submission.id)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
                                     items(
-                                        items = displayedSubmissions,
-                                        key = { it.id },
-                                        contentType = { "submission" }
-                                    ) { submission ->
-                                        SubmissionCard(
-                                            modifier = Modifier.animateItem(),
-                                            submission = submission,
-                                            onClick = {
-                                                if (selectionActive) {
-                                                    com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id)
-                                                } else {
-                                                    onNavigateToPost(submission.id)
+                                        items = userIndexMap.entries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            when (entry) {
+                                                is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> StaggeredGridItemSpan.FullLine
+                                                is com.furflix.app.data.model.GalleryFeedEntry.Work -> StaggeredGridItemSpan.SingleLane
+                                            }
+                                        },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is com.furflix.app.data.model.GalleryFeedEntry.Work -> "submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is com.furflix.app.data.model.GalleryFeedEntry.PageDivider -> {
+                                                com.furflix.app.ui.components.GalleryPageDivider(nextPage = entry.toPage)
+                                            }
+                                            is com.furflix.app.data.model.GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                                    paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
                                                 }
-                                            },
-                                            selectionActive = selectionActive,
-                                            isSelected = selectionActive && selection.ids.contains(submission.id),
-                                            onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
-                                            showTitle = mode == GalleryViewMode.GRID,
-                                            compact = true,
-                                            ratio = if (mode == GalleryViewMode.MASONRY) submission.thumbnailWidthOnHeightRatio else 0f,
-                                            stats = rememberCardStats(cardStats, submission.id),
-                                            onAuthorClick = { onNavigateToUser(it) }
-                                        )
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    SubmissionCard(
+                                                        modifier = Modifier.animateItem(),
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (selectionActive) {
+                                                                com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        selectionActive = selectionActive,
+                                                        isSelected = selectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
+                                                        showTitle = mode == GalleryViewMode.GRID,
+                                                        compact = true,
+                                                        ratio = if (mode == GalleryViewMode.MASONRY) submission.thumbnailWidthOnHeightRatio else 0f,
+                                                        stats = rememberCardStats(cardStats, submission.id),
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -280,9 +280,13 @@ object RecommendationRecordOps {
         maxAgeDays: Long = ACTIVITY_MAX_AGE_DAYS
     ): List<ActivitySessionEvent> {
         if (event.tsMs <= 0L) return existing
-        val maxAgeMs = maxAgeDays * 86_400_000L
-        val cutoff = if (nowMs > maxAgeMs) nowMs - maxAgeMs else 0L
-        val out = existing.filter { it.tsMs >= cutoff }.toMutableList()
+        val out = if (maxAgeDays > 0L) {
+            val maxAgeMs = maxAgeDays * 86_400_000L
+            val cutoff = if (nowMs > maxAgeMs) nowMs - maxAgeMs else 0L
+            existing.filter { it.tsMs >= cutoff }.toMutableList()
+        } else {
+            existing.toMutableList()
+        }
         if (event.submissionId.isNotEmpty()) {
             val matchIdx = out.indexOfLast {
                 it.submissionId == event.submissionId && abs(event.tsMs - it.tsMs) <= ACTIVITY_COALESCE_WINDOW_MS

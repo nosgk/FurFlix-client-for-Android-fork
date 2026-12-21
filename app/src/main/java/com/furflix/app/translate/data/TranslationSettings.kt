@@ -168,7 +168,7 @@ class TranslationSettings private constructor(private val context: Context) {
             retryCount = (p[K_RETRY_COUNT] ?: 2).coerceIn(0, 5),
             maxTextLength = p[K_MAX_TEXT_LENGTH] ?: 1200,
             maxParagraphs = p[K_MAX_PARAGRAPHS] ?: 0,
-            cacheLimit = p[K_CACHE_LIMIT] ?: 500,
+            cacheLimit = p[K_CACHE_LIMIT] ?: 2000,
         )
     }.distinctUntilChanged()
 
@@ -285,7 +285,7 @@ class TranslationSettings private constructor(private val context: Context) {
             retryCount = (p[K_RETRY_COUNT] ?: 2).coerceIn(0, 5),
             maxTextLength = p[K_MAX_TEXT_LENGTH] ?: 1200,
             maxParagraphs = p[K_MAX_PARAGRAPHS] ?: 0,
-            cacheLimit = p[K_CACHE_LIMIT] ?: 500,
+            cacheLimit = p[K_CACHE_LIMIT] ?: 2000,
             docOverride = p[K_DOC_OVERRIDE] ?: false,
             docProvider = TranslationProvider.fromId(p[K_DOC_PROVIDER] ?: "").id,
             docTargetLanguage = p[K_DOC_TARGET_LANGUAGE] ?: "",

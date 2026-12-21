@@ -3,6 +3,12 @@ package com.furflix.app.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.furflix.app.data.local.db.CompactBinaryCodec
+import com.furflix.app.data.local.db.DbStringInterner
+import com.furflix.app.data.local.db.FurFlixHistoryDatabase
+import com.furflix.app.data.local.db.StorageBudgetManager
+import com.furflix.app.data.local.db.SubmissionStatsEntity
+import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.repository.dataStore
 import kotlinx.coroutines.CompletableDeferred
@@ -14,22 +20,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 /**
- * 已看帖子的统计缓存：全部条目放 furflix_prefs 的单键（JSON 对象，插入序 =
- * 新旧序），put 时 LRU 上限淘汰；坏 JSON 视为空缓存重来。
- * 选型与翻译缓存一致：blob 型缓存不值得为它引入 Room。
- * 纯逻辑收敛在 [upsert]，便于无 Android 依赖的单测。
+ * 已看帖子的浏览历史与卡片统计仓：
+ * - 升级为专用 Room + 字典驻留 + 紧凑二进制压缩数据库（[FurFlixHistoryDatabase]），
+ *   取消原先 800 条固定上限，容量无限，统一受「存储 → 本地缓存上限」管理；
+ * - 增量按行落盘，不再每次改写整个 DataStore JSON；首次启动自动无损迁移旧 DataStore 数据；
+ * - 纯逻辑保留在 [upsert]/[upsertAll] 供无 Android 依赖的 JVM 单测直接覆盖。
  */
 class CardStatsCache private constructor(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val db = FurFlixHistoryDatabase.getInstance(appContext)
+    private val dao = db.submissionStatsDao()
+    private val interner = DbStringInterner.getInstance(appContext)
 
     private val json = Json { ignoreUnknownKeys = true }
     private val mapSerializer = MapSerializer(String.serializer(), CardStats.serializer())
@@ -38,40 +50,91 @@ class CardStatsCache private constructor(private val context: Context) {
     private val persistMutex = Mutex()
     private val _state = MutableStateFlow<Map<String, CardStats>>(emptyMap())
     private val hydrated = CompletableDeferred<Unit>()
-    private var lastRaw: String? = null
-    private var hasLastRaw = false
-    private var lastWrittenRaw: String? = null
+    private val pendingWriteIds = LinkedHashSet<String>()
+    private var lastSeqMs = 0L
     private var persistJob: Job? = null
 
     init {
         scope.launch {
-            context.dataStore.data
-                .map { prefs -> prefs[STORAGE_KEY] }
-                .distinctUntilChanged()
-                .collect { raw ->
-                    val decoded = decode(raw)
-                    synchronized(cacheLock) {
-                        if (!hasLastRaw) {
-                            hasLastRaw = true
-                            lastRaw = raw
-                            _state.value = if (_state.value.isNotEmpty()) {
-                                upsertAll(decoded, _state.value)
-                            } else {
-                                decoded
-                            }
-                        } else if (raw != lastWrittenRaw && raw != lastRaw) {
-                            lastRaw = raw
-                            _state.value = decoded
-                        } else {
-                            lastRaw = raw
-                        }
-                    }
-                    hydrated.complete(Unit)
-                }
+            runCatching {
+                hydrateAndMigrateFromLegacy()
+            }.onFailure { e ->
+                AppLog.warning("CardStatsCache", "DB hydration failed: ${e.javaClass.simpleName}")
+            }
+            hydrated.complete(Unit)
         }
     }
 
-    /** 内存热流：仅在 [STORAGE_KEY] 真实变化时解码，避免其它偏好写入触发全表反序列化。 */
+    private suspend fun hydrateAndMigrateFromLegacy() {
+        interner.ensureLoaded()
+        val existingRows = dao.getAllOrderedSync()
+        val loaded = LinkedHashMap<String, CardStats>(existingRows.size + 64)
+        var maxUpdated = 0L
+        for (row in existingRows) {
+            if (row.updatedAt > maxUpdated) maxUpdated = row.updatedAt
+            loaded[row.submissionId] = CompactBinaryCodec.decodeCardStats(
+                bytes = row.payload,
+                visited = row.visited != 0,
+                favorited = row.favorited != 0,
+                fetchedAt = row.fetchedAt,
+                interner = interner
+            )
+        }
+
+        // One-time lossless migration from legacy furflix_prefs DataStore JSON
+        val legacyRaw = runCatching { appContext.dataStore.data.first()[STORAGE_KEY] }.getOrNull()
+        if (!legacyRaw.isNullOrEmpty()) {
+            val legacyMap = decodeLegacy(legacyRaw)
+            if (legacyMap.isNotEmpty()) {
+                val baseTs = maxOf(System.currentTimeMillis() - legacyMap.size.toLong(), maxUpdated + 1L)
+                val migratedEntities = ArrayList<SubmissionStatsEntity>(legacyMap.size)
+                var idx = 0L
+                for ((id, stats) in legacyMap) {
+                    if (id.isBlank()) continue
+                    if (!loaded.containsKey(id)) {
+                        loaded[id] = stats
+                        val ts = baseTs + idx++
+                        if (ts > maxUpdated) maxUpdated = ts
+                        migratedEntities.add(toEntity(id, stats, ts))
+                    }
+                }
+                if (migratedEntities.isNotEmpty()) {
+                    db.runInTransaction { dao.upsertAllSync(migratedEntities) }
+                    AppLog.info("CardStatsCache", "Migrated ${migratedEntities.size} legacy card_stats into Room DB")
+                }
+            }
+            runCatching {
+                appContext.dataStore.edit { prefs -> prefs.remove(STORAGE_KEY) }
+            }
+        }
+
+        synchronized(cacheLock) {
+            lastSeqMs = maxOf(lastSeqMs, maxUpdated)
+            _state.value = if (_state.value.isNotEmpty()) {
+                upsertAll(loaded, _state.value, limit = UNLIMITED)
+            } else {
+                loaded
+            }
+        }
+    }
+
+    private fun nextSeqMs(): Long {
+        val now = System.currentTimeMillis()
+        lastSeqMs = if (now > lastSeqMs) now else lastSeqMs + 1L
+        return lastSeqMs
+    }
+
+    private fun toEntity(id: String, stats: CardStats, updatedAt: Long): SubmissionStatsEntity =
+        SubmissionStatsEntity(
+            submissionId = id,
+            visited = if (stats.visited) 1 else 0,
+            favorited = if (stats.favorited) 1 else 0,
+            fetchedAt = stats.fetchedAt,
+            updatedAt = updatedAt,
+            payload = CompactBinaryCodec.encodeCardStats(stats, interner)
+        )
+
+    /** 内存热流：由专用 Room DB 初始化，增量变更零全量反序列化。 */
     val flow: Flow<Map<String, CardStats>> = _state.asStateFlow()
 
     /** 一次性快照（统计预热入口用于 TTL/visited 判定，首次加载后直接命中内存）。 */
@@ -81,31 +144,42 @@ class CardStatsCache private constructor(private val context: Context) {
     }
 
     suspend fun put(id: String, stats: CardStats) {
+        if (id.isBlank()) return
         if (!hydrated.isCompleted) hydrated.await()
         synchronized(cacheLock) {
-            _state.value = upsert(_state.value, id, stats)
+            _state.value = upsert(_state.value, id, stats, limit = UNLIMITED)
+            pendingWriteIds.remove(id)
+            pendingWriteIds.add(id)
             persistJob?.cancel()
             persistJob = null
         }
-        persistLatest()
+        flushPendingWrites()
     }
 
     /**
-     * 批量写入：立即更新内存态让卡片零延迟刷新，磁盘落盘合并为单次 JSON 序列化。
-     * [preserveVisited] 仅预热链路开启：回填（visited=false）撞上真实到访历史
-     * （visited=true）时保留标记只更新计数；显式写 visited 的调用方
-     * （如移除浏览历史）必须保持默认关，否则写 false 会被静默吞掉。
+     * 批量写入：立即更新内存态让卡片零延迟刷新，仅将本次变动行批量写入 SQLite。
      */
     suspend fun putAll(entries: Map<String, CardStats>, preserveVisited: Boolean = false) {
         if (entries.isEmpty()) return
         if (!hydrated.isCompleted) hydrated.await()
         synchronized(cacheLock) {
-            _state.value = upsertAll(_state.value, entries, preserveVisited = preserveVisited)
+            _state.value = upsertAll(
+                _state.value,
+                entries,
+                limit = UNLIMITED,
+                preserveVisited = preserveVisited
+            )
+            for (id in entries.keys) {
+                if (id.isNotBlank()) {
+                    pendingWriteIds.remove(id)
+                    pendingWriteIds.add(id)
+                }
+            }
             if (preserveVisited) {
                 persistJob?.cancel()
                 persistJob = scope.launch {
                     delay(PERSIST_DEBOUNCE_MS)
-                    persistLatest()
+                    flushPendingWrites()
                 }
             } else {
                 persistJob?.cancel()
@@ -113,42 +187,71 @@ class CardStatsCache private constructor(private val context: Context) {
             }
         }
         if (!preserveVisited) {
-            persistLatest()
+            flushPendingWrites()
         }
     }
 
-    private suspend fun persistLatest() {
+    private suspend fun flushPendingWrites() = withContext(Dispatchers.IO) {
         persistMutex.withLock {
-            val current = _state.value
-            val encoded = if (current.isEmpty()) "" else json.encodeToString(mapSerializer, current)
-            synchronized(cacheLock) {
-                if (encoded == lastWrittenRaw) return
-                lastWrittenRaw = encoded
+            val batch: List<Pair<String, CardStats>> = synchronized(cacheLock) {
+                if (pendingWriteIds.isEmpty()) return@withContext
+                val cur = _state.value
+                val list = pendingWriteIds.mapNotNull { id -> cur[id]?.let { id to it } }
+                pendingWriteIds.clear()
+                list
             }
-            context.dataStore.edit { prefs ->
-                if (encoded.isEmpty()) prefs.remove(STORAGE_KEY) else prefs[STORAGE_KEY] = encoded
+            if (batch.isEmpty()) return@withContext
+            runCatching {
+                val entities = batch.map { (id, stats) -> toEntity(id, stats, nextSeqMs()) }
+                db.runInTransaction { dao.upsertAllSync(entities) }
+            }.onFailure { e ->
+                AppLog.warning("CardStatsCache", "Failed to persist stats batch: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            StorageBudgetManager.enforceBudgetIfNeeded(appContext)
+        }
+    }
+
+    suspend fun reloadFromDatabase() = withContext(Dispatchers.IO) {
+        if (!hydrated.isCompleted) hydrated.await()
+        persistMutex.withLock {
+            interner.ensureLoaded()
+            val rows = dao.getAllOrderedSync()
+            val reloaded = LinkedHashMap<String, CardStats>(rows.size + 16)
+            for (row in rows) {
+                reloaded[row.submissionId] = CompactBinaryCodec.decodeCardStats(
+                    bytes = row.payload,
+                    visited = row.visited != 0,
+                    favorited = row.favorited != 0,
+                    fetchedAt = row.fetchedAt,
+                    interner = interner
+                )
+            }
+            synchronized(cacheLock) {
+                _state.value = reloaded
             }
         }
     }
 
-    suspend fun clear() {
+    suspend fun clear() = withContext(Dispatchers.IO) {
         synchronized(cacheLock) {
             persistJob?.cancel()
             persistJob = null
+            pendingWriteIds.clear()
             _state.value = emptyMap()
-            lastRaw = null
-            lastWrittenRaw = ""
-            hasLastRaw = true
         }
         hydrated.complete(Unit)
         persistMutex.withLock {
-            context.dataStore.edit { prefs ->
-                prefs.remove(STORAGE_KEY)
+            runCatching {
+                dao.deleteAllSync()
+                db.reclaimSpace()
+            }
+            runCatching {
+                appContext.dataStore.edit { prefs -> prefs.remove(STORAGE_KEY) }
             }
         }
     }
 
-    private fun decode(raw: String?): Map<String, CardStats> {
+    private fun decodeLegacy(raw: String?): Map<String, CardStats> {
         if (raw.isNullOrEmpty()) return emptyMap()
         return try {
             json.decodeFromString(mapSerializer, raw)
@@ -161,51 +264,46 @@ class CardStatsCache private constructor(private val context: Context) {
         private val STORAGE_KEY = stringPreferencesKey("card_stats")
         private const val PERSIST_DEBOUNCE_MS = 350L
 
-        /**
-         * 800 条 ≈ 单键 ~60KB，对 DataStore 足够轻。统计预热全面铺开后条目流速
-         * 远高于从前，靠下面的"预热条目先淘汰"策略保护 visited 历史条目。
-         */
+        /** 保留给既有单测默认参数；运行时使用 [UNLIMITED] 并由本地缓存上限统一管理。 */
         const val MAX_ENTRIES = 800
+        const val UNLIMITED = Int.MAX_VALUE
 
-    /** 命中即挪到末尾（最新）；超限优先淘汰未到访的预热条目，visited 历史最后淘汰 */
-    fun upsert(
-        existing: Map<String, CardStats>,
-        id: String,
-        stats: CardStats,
-        limit: Int = MAX_ENTRIES
-    ): Map<String, CardStats> = upsertAll(existing, mapOf(id to stats), limit)
+        /** 命中即挪到末尾（最新）；超限优先淘汰未到访的预热条目，visited 历史最后淘汰 */
+        fun upsert(
+            existing: Map<String, CardStats>,
+            id: String,
+            stats: CardStats,
+            limit: Int = MAX_ENTRIES
+        ): Map<String, CardStats> = upsertAll(existing, mapOf(id to stats), limit)
 
-    /**
-     * 批量版 upsert：逐条沿用 [upsert] 的"命中即最新 + 未到访先淘汰"次序。
-     * [preserveVisited] 语义见 [putAll]：开启时预热回填（visited=false）覆盖
-     * 到访历史（visited=true）会保留 visited 标记、只更新计数——预热数据比
-     * 到访时点更新，但不能因此把帖子挤出浏览历史。
-     */
-    fun upsertAll(
-        existing: Map<String, CardStats>,
-        entries: Map<String, CardStats>,
-        limit: Int = MAX_ENTRIES,
-        preserveVisited: Boolean = false
-    ): Map<String, CardStats> {
-        if (entries.isEmpty()) return existing
-        val ordered = LinkedHashMap(existing)
-        for ((id, incoming) in entries) {
-            val merged = if (preserveVisited && !incoming.visited) {
-                ordered[id]?.takeIf { it.visited }?.let { incoming.copy(visited = true) } ?: incoming
-            } else {
-                incoming
+        /**
+         * 批量版 upsert：逐条沿用 [upsert] 的"命中即最新 + 未到访先淘汰"次序。
+         */
+        fun upsertAll(
+            existing: Map<String, CardStats>,
+            entries: Map<String, CardStats>,
+            limit: Int = MAX_ENTRIES,
+            preserveVisited: Boolean = false
+        ): Map<String, CardStats> {
+            if (entries.isEmpty()) return existing
+            val ordered = LinkedHashMap(existing)
+            for ((id, incoming) in entries) {
+                val merged = if (preserveVisited && !incoming.visited) {
+                    ordered[id]?.takeIf { it.visited }?.let { incoming.copy(visited = true) } ?: incoming
+                } else {
+                    incoming
+                }
+                ordered.remove(id)
+                ordered[id] = merged
             }
-            ordered.remove(id)
-            ordered[id] = merged
+            while (ordered.size > limit) {
+                val victim = ordered.entries.firstOrNull { !it.value.visited }?.key
+                    ?: ordered.keys.firstOrNull()
+                    ?: break
+                ordered.remove(victim)
+            }
+            return ordered
         }
-        while (ordered.size > limit) {
-            val victim = ordered.entries.firstOrNull { !it.value.visited }?.key
-                ?: ordered.keys.firstOrNull()
-                ?: break
-            ordered.remove(victim)
-        }
-        return ordered
-    }
 
         @Volatile
         private var INSTANCE: CardStatsCache? = null

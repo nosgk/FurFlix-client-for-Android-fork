@@ -51,6 +51,9 @@ class FurRepository(private val context: Context) {
     private val _searchViewModeState = MutableStateFlow(com.furflix.app.data.model.SearchResultView.MASONRY)
     val searchViewModeState: StateFlow<com.furflix.app.data.model.SearchResultView> = _searchViewModeState.asStateFlow()
 
+    private val _galleryStyleConfigState = MutableStateFlow(com.furflix.app.data.model.GalleryStyleConfig())
+    val galleryStyleConfigState: StateFlow<com.furflix.app.data.model.GalleryStyleConfig> = _galleryStyleConfigState.asStateFlow()
+
     private val _gridColumnsState = MutableStateFlow(2)
     val gridColumnsState: StateFlow<Int> = _gridColumnsState.asStateFlow()
 
@@ -103,10 +106,14 @@ class FurRepository(private val context: Context) {
     private var lastLiquidGlassConfigRaw: String? = null
     @Volatile
     private var lastThemeConfigRaw: String? = null
+    @Volatile
+    private var lastGalleryStyleRaw: String? = null
     private var hasCachedScrollRaw = false
     private var hasCachedGlassRaw = false
     @Volatile
     private var hasCachedThemeRaw = false
+    @Volatile
+    private var hasCachedGalleryStyleRaw = false
 
     /**
      * Application 启动时单次同步预热热流偏好、缓存配额与日志级别，
@@ -161,6 +168,12 @@ class FurRepository(private val context: Context) {
             hasCachedThemeRaw = true
             lastThemeConfigRaw = themeRaw
             _themeConfigState.value = com.furflix.app.ui.theme.ThemeConfig.decodeJson(themeRaw)
+        }
+        val galleryStyleRaw = prefs[GALLERY_STYLE_CONFIG_KEY]
+        if (!hasCachedGalleryStyleRaw || galleryStyleRaw != lastGalleryStyleRaw) {
+            hasCachedGalleryStyleRaw = true
+            lastGalleryStyleRaw = galleryStyleRaw
+            _galleryStyleConfigState.value = com.furflix.app.data.model.GalleryStyleConfig.decodeJson(galleryStyleRaw)
         }
         _predictiveBackEnabledState.value = prefs[PREDICTIVE_BACK_KEY] ?: true
         _edgeSwipeBackEnabledState.value = prefs[EDGE_SWIPE_BACK_KEY] ?: false
@@ -229,6 +242,8 @@ class FurRepository(private val context: Context) {
     private val RECENT_SEARCHES_KEY = stringPreferencesKey("recent_searches")
     private val IS_GRID_KEY = booleanPreferencesKey("is_grid")
     private val VIEW_MODE_KEY = stringPreferencesKey("view_mode")
+    private val GALLERY_STYLE_CONFIG_KEY = stringPreferencesKey("gallery_style_config_v1")
+    private val WATCHLIST_SORT_MODE_KEY = stringPreferencesKey("watchlist_sort_mode")
     private val DOWNLOADS_VIEW_MODE_KEY = stringPreferencesKey("downloads_view_mode")
     private val GRID_COLUMNS_KEY = intPreferencesKey("grid_columns")
     private val THUMBNAIL_QUALITY_KEY = intPreferencesKey("thumbnail_quality")
@@ -253,6 +268,7 @@ class FurRepository(private val context: Context) {
     private val EDGE_SWIPE_BACK_KEY = booleanPreferencesKey("edge_swipe_back_enabled")
     private val CARD_TITLES_KEY = booleanPreferencesKey("card_titles")
         private val DEFAULT_TAB_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab")
+    private val DEFAULT_TAB_V2_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab_v2")
         private val THEME_ID_KEY = androidx.datastore.preferences.core.intPreferencesKey("theme_id")
         private val APP_ICON_KEY = stringPreferencesKey("app_icon")
         private val MUTED_WORDS_KEY = stringPreferencesKey("muted_words")
@@ -464,10 +480,10 @@ class FurRepository(private val context: Context) {
             item.submissionId?.takeIf { it.isNotEmpty() }?.let { seenStoreIds.add(it) }
         }
 
-        // 兼容升级老用户：从既有本地到访/收藏统计快照补充（绝不纳入未到访的列表预热条目）
+        // 兼容升级老用户：从专用数据库中的本地到访/收藏统计快照补充（绝不纳入未到访的列表预热条目）
         try {
             val statsMap = com.furflix.app.data.local.CardStatsCache.getInstance(context).snapshot()
-            for ((id, stats) in statsMap.entries.reversed().take(160)) {
+            for ((id, stats) in statsMap.entries.reversed()) {
                 if (id in seenStoreIds) continue
                 val source = when {
                     stats.favorited -> com.furflix.app.data.model.RecommendationSignalSource.FAVORITED
@@ -526,10 +542,10 @@ class FurRepository(private val context: Context) {
             com.furflix.app.data.log.AppLog.debug("Recommendation", "latest cache read skipped: ${e.javaClass.simpleName}")
         }
 
-        // 最近访问的画师主页（低权重历史信号）
+        // 最近访问的画师主页（低权重历史信号；无硬上限）
         try {
             val visitedUsers = com.furflix.app.data.local.UserVisitCache.getInstance(context).flow.first()
-            for (user in visitedUsers.take(30)) {
+            for (user in visitedUsers.take(120)) {
                 seeds.add(
                     com.furflix.app.data.model.RecommendationSeed(
                         source = com.furflix.app.data.model.RecommendationSignalSource.HISTORY,
@@ -642,7 +658,8 @@ class FurRepository(private val context: Context) {
             recallPlan = ctx.recallPlan,
             mutedWordCount = ctx.mutedWords.size,
             blockedArtistCount = ctx.blockedArtists.size,
-            maxStoreCapacity = com.furflix.app.data.local.RecommendationSignalStore.MAX_RECORDS
+            maxStoreCapacity = com.furflix.app.data.local.RecommendationSignalStore.MAX_RECORDS,
+            dbSizeBytes = com.furflix.app.data.local.db.StorageBudgetManager.historyDbBytes(context)
         )
     }
 
@@ -663,16 +680,23 @@ class FurRepository(private val context: Context) {
         cardStatsSnapshot: Map<String, com.furflix.app.data.model.CardStats> = emptyMap(),
         storedSeedsById: Map<String, com.furflix.app.data.model.RecommendationSeed> = emptyMap(),
         storeState: com.furflix.app.data.model.RecommendationStoreState = com.furflix.app.data.model.RecommendationStoreState(),
-        sessionSalt: Int = 0
+        sessionSalt: Int = 0,
+        excludeIds: Set<String> = emptySet(),
+        remotePageOverride: Int? = null
     ): RecommendedBrowsePage {
         val (mutedWords, blockedArtists) = loadDenylist()
-        val effectivePage = page.coerceAtLeast(1)
+        val effectivePage = (remotePageOverride ?: page).coerceAtLeast(1)
         val exploration = com.furflix.app.data.model.ExplorationLevel.fromKey(storeState.explorationLevel)
 
         if (profile.isColdStart || forceFallbackBrowse) {
             val fallback = getBrowseWithPagination(effectivePage, filters)
+            val freshFallback = if (excludeIds.isEmpty()) {
+                fallback.submissions
+            } else {
+                fallback.submissions.filterNot { it.id in excludeIds }.ifEmpty { fallback.submissions }
+            }
             return RecommendedBrowsePage(
-                payload = fallback,
+                payload = fallback.copy(page = page.coerceAtLeast(1), submissions = freshFallback),
                 usedFallbackBrowse = true,
                 effectiveRange = preferredRange ?: "30days",
                 recallQuery = ""
@@ -691,8 +715,13 @@ class FurRepository(private val context: Context) {
         )
         if (plan.query.isBlank()) {
             val fallback = getBrowseWithPagination(effectivePage, filters)
+            val freshFallback = if (excludeIds.isEmpty()) {
+                fallback.submissions
+            } else {
+                fallback.submissions.filterNot { it.id in excludeIds }.ifEmpty { fallback.submissions }
+            }
             return RecommendedBrowsePage(
-                payload = fallback,
+                payload = fallback.copy(page = page.coerceAtLeast(1), submissions = freshFallback),
                 usedFallbackBrowse = true,
                 effectiveRange = plan.range,
                 recallQuery = ""
@@ -701,8 +730,14 @@ class FurRepository(private val context: Context) {
 
         var activeRange = preferredRange ?: plan.range
         var usedFallback = false
+        // Rotate sort criteria gently on refreshes so pulling to refresh surfaces genuinely fresh slices
+        val recallOrderBy = when {
+            sessionSalt > 0 && sessionSalt % 3 == 1 -> "date"
+            sessionSalt > 0 && sessionSalt % 3 == 2 -> "relevancy"
+            else -> "popularity"
+        }
         val recallFilters = filters.copy(
-            orderBy = "popularity",
+            orderBy = recallOrderBy,
             orderDirection = "desc",
             range = activeRange,
             rangeFrom = "",
@@ -713,20 +748,34 @@ class FurRepository(private val context: Context) {
         ).normalized()
 
         var raw = FurAffinityScraper.searchWithPagination(plan.query, effectivePage, recallFilters)
-        if (effectivePage == 1 && raw.submissions.isEmpty() && recallFilters.range != "all") {
+        if (raw.submissions.isEmpty() && effectivePage > 1) {
+            // Remote page ran past search results; wrap to page 1 with wider range
             activeRange = "all"
             raw = FurAffinityScraper.searchWithPagination(
                 plan.query,
-                effectivePage,
+                1,
+                recallFilters.copy(range = "all", orderBy = "date")
+            )
+        }
+        if (page == 1 && raw.submissions.isEmpty() && recallFilters.range != "all") {
+            activeRange = "all"
+            raw = FurAffinityScraper.searchWithPagination(
+                plan.query,
+                1,
                 recallFilters.copy(range = "all")
             )
         }
-        if (effectivePage == 1 && raw.submissions.isEmpty()) {
+        if (page == 1 && raw.submissions.isEmpty()) {
             usedFallback = true
             raw = FurAffinityScraper.getBrowsePageWithPagination(effectivePage, filters)
         }
 
-        val filtered = filterSubmissions(raw.submissions)
+        val filteredAll = filterSubmissions(raw.submissions)
+        val filtered = if (excludeIds.isEmpty()) {
+            filteredAll
+        } else {
+            filteredAll.filterNot { it.id in excludeIds }
+        }
         val metadataProvider: (Submission) -> com.furflix.app.data.model.CandidateMetadata? = { sub ->
             val detail = extraDetails[sub.id]
             val stats = cardStatsSnapshot[sub.id]
@@ -764,17 +813,19 @@ class FurRepository(private val context: Context) {
             ranked = rank(filtered, excludeSeen = false)
         }
 
-        // 第 1 页命中时最多追加 1 路副通道/探索池（破除信息茧房；失败或 CF 拦截时静默降级）
-        if (effectivePage == 1 && !usedFallback && ranked.size >= 4 && plan.explorationRatio > 0.0) {
+        // 第 1 页命中（或刷新排重后不足整页）时最多追加 1 路副通道/探索池，保证刷新直接产出满屏新鲜内容
+        val needSupplement = page == 1 && !usedFallback && (ranked.size < 36 || (ranked.size >= 4 && plan.explorationRatio > 0.0))
+        if (needSupplement) {
+            val secPage = ((sessionSalt / 2) % 4) + 1
             val secondaryRaw = try {
                 if (plan.secondaryQuery.isNotBlank()) {
                     FurAffinityScraper.searchWithPagination(
                         plan.secondaryQuery,
-                        1,
+                        secPage,
                         recallFilters.copy(range = plan.secondaryRange)
                     ).submissions
                 } else {
-                    FurAffinityScraper.getBrowsePageWithPagination(1, filters).submissions
+                    FurAffinityScraper.getBrowsePageWithPagination(secPage, filters).submissions
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -783,17 +834,30 @@ class FurRepository(private val context: Context) {
                 emptyList()
             }
             if (secondaryRaw.isNotEmpty()) {
-                val explorationPool = rank(filterSubmissions(secondaryRaw), excludeSeen = true)
-                ranked = com.furflix.app.data.model.LocalRecommendationEngine.interleaveExploration(
-                    primary = ranked,
-                    explorationPool = explorationPool,
-                    ratio = plan.explorationRatio
-                )
+                val secFiltered = filterSubmissions(secondaryRaw).let { list ->
+                    if (excludeIds.isEmpty()) list else list.filterNot { it.id in excludeIds }
+                }
+                val explorationPool = rank(secFiltered, excludeSeen = true).ifEmpty {
+                    rank(secFiltered, excludeSeen = false)
+                }
+                ranked = if (ranked.size < 4) {
+                    (ranked + explorationPool).distinctBy { it.id }
+                } else {
+                    com.furflix.app.data.model.LocalRecommendationEngine.interleaveExploration(
+                        primary = ranked,
+                        explorationPool = explorationPool,
+                        ratio = if (ranked.size < 36) 0.5 else plan.explorationRatio
+                    )
+                }
             }
+        }
+        // Final fallback if strict excludeIds emptied the whole page
+        if (ranked.isEmpty() && filteredAll.isNotEmpty()) {
+            ranked = rank(filteredAll, excludeSeen = false)
         }
 
         return RecommendedBrowsePage(
-            payload = raw.copy(submissions = ranked),
+            payload = raw.copy(page = page.coerceAtLeast(1), submissions = ranked),
             usedFallbackBrowse = usedFallback,
             effectiveRange = activeRange,
             recallQuery = plan.query
@@ -926,9 +990,11 @@ class FurRepository(private val context: Context) {
         return raw.copy(submissions = filterSubmissions(raw.submissions))
     }
 
-    /** 用户画廊文件夹（画廊页侧栏解析；缓存命中零请求）。 */
-    suspend fun getUserGalleryFolders(username: String): List<com.furflix.app.data.model.GalleryFolder> =
-        FurAffinityScraper.getUserGalleryFolders(username)
+    /** 用户画廊文件夹（画廊页侧栏解析；与 getUserGallery 共用 NSFW 会话指纹实现缓存/单飞复用）。 */
+    suspend fun getUserGalleryFolders(username: String): List<com.furflix.app.data.model.GalleryFolder> {
+        val nsfwEnabled = context.dataStore.data.first()[NSFW_ENABLED_KEY] ?: true
+        return FurAffinityScraper.getUserGalleryFolders(username, forceNsfw = nsfwEnabled)
+    }
 
     /** 用户日志列表：与作品列表同一套 NSFW + 屏蔽词过滤（rating 判定）。 */
     suspend fun getUserJournals(username: String, page: Int): List<com.furflix.app.data.model.Journal> {
@@ -969,12 +1035,18 @@ class FurRepository(private val context: Context) {
 
     // --- Appearance Preferences ---
     val defaultTabFlow: kotlinx.coroutines.flow.Flow<Int> = context.dataStore.data.map { prefs ->
-        prefs[DEFAULT_TAB_KEY] ?: 0
+        prefs[DEFAULT_TAB_V2_KEY]?.coerceIn(0, 2) ?: when (prefs[DEFAULT_TAB_KEY] ?: 0) {
+            2 -> 1
+            3 -> 2
+            else -> 0
+        }
     }.distinctUntilChanged()
 
     suspend fun saveDefaultTab(tab: Int) {
+        val clamped = tab.coerceIn(0, 2)
         context.dataStore.edit { prefs ->
-            prefs[DEFAULT_TAB_KEY] = tab
+            prefs[DEFAULT_TAB_V2_KEY] = clamped
+            prefs[DEFAULT_TAB_KEY] = clamped
         }
     }
 
@@ -1102,6 +1174,35 @@ class FurRepository(private val context: Context) {
         _cardTitlesState.value = show
         context.dataStore.edit { prefs ->
             prefs[CARD_TITLES_KEY] = show
+        }
+    }
+
+    /** 画廊浏览风格配置（经典 / Twitter，支持全局或按页面多选）。 */
+    val galleryStyleConfigFlow: kotlinx.coroutines.flow.Flow<com.furflix.app.data.model.GalleryStyleConfig> =
+        context.dataStore.data.map { prefs ->
+            com.furflix.app.data.model.GalleryStyleConfig.decodeJson(prefs[GALLERY_STYLE_CONFIG_KEY])
+        }.distinctUntilChanged()
+
+    suspend fun saveGalleryStyleConfig(config: com.furflix.app.data.model.GalleryStyleConfig) {
+        val clean = config.normalized()
+        val encoded = clean.encodeJson()
+        hasCachedGalleryStyleRaw = true
+        lastGalleryStyleRaw = encoded
+        _galleryStyleConfigState.value = clean
+        context.dataStore.edit { prefs ->
+            prefs[GALLERY_STYLE_CONFIG_KEY] = encoded
+        }
+    }
+
+    /** 关注列表排序方式："default" / "recently_viewed"。 */
+    val watchlistSortModeFlow: kotlinx.coroutines.flow.Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[WATCHLIST_SORT_MODE_KEY] ?: "default"
+    }.distinctUntilChanged()
+
+    suspend fun saveWatchlistSortMode(mode: String) {
+        val normalized = if (mode == "recently_viewed") "recently_viewed" else "default"
+        context.dataStore.edit { prefs ->
+            prefs[WATCHLIST_SORT_MODE_KEY] = normalized
         }
     }
 
@@ -1603,7 +1704,7 @@ class FurRepository(private val context: Context) {
     }
 
     val galleryPagerCollapsedFlow: kotlinx.coroutines.flow.Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: false
+        prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: true
     }.distinctUntilChanged()
 
     suspend fun saveGalleryPagerCollapsed(collapsed: Boolean) {
@@ -1612,7 +1713,7 @@ class FurRepository(private val context: Context) {
 
     val galleryPagerOffsetFlow: kotlinx.coroutines.flow.Flow<Pair<Float, Float>> = context.dataStore.data.map { prefs ->
         val x = prefs[GALLERY_PAGER_OFFSET_X_KEY] ?: -12f
-        val y = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 68f
+        val y = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 172f
         x to y
     }.distinctUntilChanged()
 
@@ -1768,9 +1869,10 @@ class FurRepository(private val context: Context) {
                 galleryPreloadPageCount = com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(
                     prefs[PRELOAD_PAGE_COUNT_KEY] ?: com.furflix.app.data.model.GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
                 ),
-                galleryPagerCollapsed = prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: false,
+                galleryPagerCollapsed = prefs[GALLERY_PAGER_COLLAPSED_KEY] ?: true,
                 galleryPagerOffsetXDp = prefs[GALLERY_PAGER_OFFSET_X_KEY] ?: -12f,
-                galleryPagerOffsetYDp = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 68f
+                galleryPagerOffsetYDp = prefs[GALLERY_PAGER_OFFSET_Y_KEY] ?: 172f,
+                galleryStyle = com.furflix.app.data.model.GalleryStyleConfig.decodeJson(prefs[GALLERY_STYLE_CONFIG_KEY])
             ),
             image = com.furflix.app.data.model.ImageSettingsBackup(
                 thumbnailQuality = thumbQuality,
@@ -1842,6 +1944,7 @@ class FurRepository(private val context: Context) {
                 prefs[GALLERY_PAGER_COLLAPSED_KEY] = b.galleryPagerCollapsed
                 prefs[GALLERY_PAGER_OFFSET_X_KEY] = b.galleryPagerOffsetXDp
                 prefs[GALLERY_PAGER_OFFSET_Y_KEY] = b.galleryPagerOffsetYDp
+                prefs[GALLERY_STYLE_CONFIG_KEY] = b.galleryStyle.normalized().encodeJson()
             }
             clean.image?.let { img ->
                 prefs[THUMBNAIL_QUALITY_KEY] = img.thumbnailQuality
@@ -1898,6 +2001,10 @@ class FurRepository(private val context: Context) {
             _hideBottomBarLabelsState.value = b.hideBottomBarLabels
             _autoAppendNextPageState.value = b.autoAppendNextPage
             _rememberTimelinePositionState.value = b.rememberTimelinePosition
+            val cleanStyle = b.galleryStyle.normalized()
+            _galleryStyleConfigState.value = cleanStyle
+            hasCachedGalleryStyleRaw = true
+            lastGalleryStyleRaw = cleanStyle.encodeJson()
         }
         clean.behavior?.let { beh ->
             _personalizedRecommendationsState.value = beh.personalizedRecommendations

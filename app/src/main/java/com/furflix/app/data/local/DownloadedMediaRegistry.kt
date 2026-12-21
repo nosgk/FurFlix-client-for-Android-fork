@@ -3,6 +3,9 @@ package com.furflix.app.data.local
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 import java.util.concurrent.ConcurrentHashMap
@@ -33,6 +36,10 @@ object DownloadedMediaRegistry {
 
     private val byPostId = ConcurrentHashMap<String, Uri>()
 
+    private val _version = MutableStateFlow(0L)
+    /** 登记表版本号：下载/删除/重校时自增，供画廊卡片即时切到本地高清副本。 */
+    val version: StateFlow<Long> = _version.asStateFlow()
+
     @Volatile
     private var warmedUp = false
 
@@ -43,17 +50,22 @@ object DownloadedMediaRegistry {
     /** 登记单个已下载条目（下载完成时调用，uri 为空则忽略）。 */
     fun register(postId: String, uri: Uri?) {
         if (postId.isBlank() || uri == null) return
-        byPostId[postId] = uri
+        val prev = byPostId.put(postId, uri)
+        if (prev != uri) _version.value++
     }
 
     /** 批量登记（下载页加载完列表后调用，用的是它已经查出来的那份数据）。 */
     fun registerAll(items: List<DownloadedItem>, context: Context? = null) {
+        var changed = false
         items.forEach { item ->
             if (!isImageFileName(item.filename)) return@forEach
             val postId = (if (context != null) DownloadHelper.resolvePostId(context, item.uri, item.filename) else null)
                 ?: postIdFromFileName(item.filename)
-            postId?.let { byPostId[it] = item.uri }
+            postId?.let {
+                if (byPostId.put(it, item.uri) != item.uri) changed = true
+            }
         }
+        if (changed) _version.value++
     }
 
     /** 查本地副本；没有（或未下载过）返回 null，调用方回落网络 URL。 */
@@ -62,7 +74,9 @@ object DownloadedMediaRegistry {
 
     /** 撤销登记：删除本地文件后必须立刻调用，否则已删文件仍会被当成"已下载"。 */
     fun unregister(postId: String?) {
-        postId?.takeIf { it.isNotBlank() }?.let { byPostId.remove(it) }
+        postId?.takeIf { it.isNotBlank() }?.let {
+            if (byPostId.remove(it) != null) _version.value++
+        }
     }
 
     /**
@@ -81,6 +95,7 @@ object DownloadedMediaRegistry {
                     .filter { !DownloadHelper.exists(context, it.value) }
                     .map { it.key }
                 gone.forEach { byPostId.remove(it) }
+                if (gone.isNotEmpty()) _version.value++
                 registerAll(known ?: DownloadHelper.getDownloadedImages(context), context)
             }
         } finally {

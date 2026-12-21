@@ -145,10 +145,8 @@ fun BackdropEffectScope.lens(
     // A sub-pixel lens (e.g. a press spring settling near 0) degenerates into a seam along the center line.
     if (refractionHeight < 0.5f || refractionAmount < 0.5f) return
 
-    if (padding > 0f) {
-        padding = (padding - refractionHeight).fastCoerceAtLeast(0f)
-    }
-
+    // Keep padding monotonic across animated refraction springs instead of shrinking the
+    // backing GraphicsLayer every frame (which causes a visible 1-frame pop on press/release).
     val radii = extractCornerRadii()
     val shader = if (!chromaticAberration) {
         obtainRuntimeShader("Refraction", RoundedRectRefractionShaderString)

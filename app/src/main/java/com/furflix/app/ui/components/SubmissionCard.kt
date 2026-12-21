@@ -238,61 +238,22 @@ fun SubmissionCard(
                     .clip(cardShape)
             ) {
                 val cardContext = LocalContext.current
-                val heroVersion by com.furflix.app.data.local.HeroUpgradeRegistry.version
-                    .collectAsState()
-                val upgradedUrl = remember(heroVersion, submission.id, displayUrl, cardContext) {
-                    val heroUrl = com.furflix.app.data.local.HeroUpgradeRegistry.lookup(submission.id)
-                    if (heroUrl != null &&
-                        ImageLoaderFactory.getInstance(cardContext)
-                            .memoryCache?.get(coil3.memory.MemoryCache.Key(heroUrl)) != null
-                    ) heroUrl else null
-                }
-                val targetBaseUrl = upgradedUrl ?: displayUrl
                 val thumbFidelity = thumbnailFidelity()
                 val galleryThumbCtx = LocalGalleryThumbContext.current
-                val retryState = rememberRetryImageState(targetBaseUrl)
-                val bypassCache = targetBaseUrl.isNotEmpty() &&
-                    (retryState.attempt > 0 || retryState.manualRound > 0)
                 val requestWidth = boxWidthPx.toInt().coerceAtLeast(100)
                 val requestHeight = boxHeightPx.toInt().coerceAtLeast(100)
-                val cardRequest = remember(
-                    cardContext,
-                    retryState.effectiveUrl,
-                    targetBaseUrl,
-                    submission.thumbnailUrl,
-                    requestWidth,
-                    requestHeight,
-                    thumbFidelity,
-                    bypassCache
-                ) {
-                    ImageRequest.Builder(cardContext)
-                        .data(retryState.effectiveUrl)
-                        .size(requestWidth, requestHeight)
-                        .apply {
-                            if (targetBaseUrl.isNotEmpty()) {
-                                diskCacheKey(targetBaseUrl)
-                                if (!thumbFidelity) memoryCacheKey(targetBaseUrl)
-                                if (bypassCache) {
-                                    memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
-                                    diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
-                                }
-                            }
-                            if (submission.thumbnailUrl.isNotBlank()) {
-                                httpHeaders(
-                                    NetworkHeaders.Builder()
-                                        .set(
-                                            com.furflix.app.data.remote.DynamicThumbnail.NATIVE_THUMB_HEADER,
-                                            submission.thumbnailUrl
-                                        )
-                                        .build()
-                                )
-                            }
-                        }
-                        .crossfade(220)
-                        // 缩略图保真由"总开关 + 子开关"共同决定（默认不应用）
-                        .applyFidelity(thumbFidelity)
-                        .build()
-                }
+                val cardImage = rememberResolvedCardImage(
+                    context = cardContext,
+                    submissionId = submission.id,
+                    nativeThumbnailUrl = submission.thumbnailUrl,
+                    displayUrl = displayUrl,
+                    requestWidth = requestWidth,
+                    requestHeight = requestHeight,
+                    thumbFidelity = thumbFidelity
+                )
+                val targetBaseUrl = cardImage.targetBaseUrl
+                val retryState = cardImage.retryState
+                val cardRequest = cardImage.request
                 AsyncImage(
                     model = cardRequest,
                     imageLoader = ImageLoaderFactory.getInstance(cardContext),
@@ -335,8 +296,12 @@ fun SubmissionCard(
                         }
                     },
                     onError = { errorState ->
-                        retryState.onError(errorState.result.throwable)
-                        if (retryState.exhausted) imageLoaded = true
+                        if (cardImage.onDecodeError()) {
+                            // 已自动回落到缩略图（例如原图磁盘缓存刚被淘汰）
+                        } else {
+                            retryState.onError(errorState.result.throwable)
+                            if (retryState.exhausted) imageLoaded = true
+                        }
                     }
                 )
                 // 多选角标优先于右上角媒体类型徽标
@@ -857,12 +822,12 @@ fun SubmissionCard(
     }
 }
 
-private data class CardMediaBadge(
+internal data class CardMediaBadge(
     val label: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector?
 )
 
-private fun resolveSpecialMediaBadge(isVideo: Boolean, fileType: String, fileExt: String): CardMediaBadge? {
+internal fun resolveSpecialMediaBadge(isVideo: Boolean, fileType: String, fileExt: String): CardMediaBadge? {
     if (isVideo) return CardMediaBadge("VIDEO", Icons.Default.PlayArrow)
     val ext = fileExt.lowercase()
     val type = fileType.lowercase()

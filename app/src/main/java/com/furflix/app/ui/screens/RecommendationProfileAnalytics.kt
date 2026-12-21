@@ -391,6 +391,11 @@ internal fun BriefDetailPage(
                                 color = palette.textSecondary
                             )
                         }
+                        com.furflix.app.ui.components.ProfileTagTranslationText(
+                            rawTag = tag.tag,
+                            color = palette.accent,
+                            fontSize = 11.sp
+                        )
                         DottedProgressTrack(tag.normalized, palette.secondary, palette.barTrack)
                     }
                 }
@@ -518,7 +523,8 @@ internal fun HistoryDetailPage(
         }
     }
 
-    val recent = remember(insight.allEvents) { insight.allEvents.take(60) }
+    var visibleLimit by remember(insight.allEvents.size) { mutableIntStateOf(60) }
+    val recent = remember(insight.allEvents, visibleLimit) { insight.allEvents.take(visibleLimit) }
     if (recent.isEmpty()) {
         ExpressiveBentoCard(containerColor = palette.cardNeutral, corner = 22.dp, modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -568,8 +574,22 @@ internal fun HistoryDetailPage(
         }
     }
 
+    if (insight.allEvents.size > recent.size) {
+        androidx.compose.material3.OutlinedButton(
+            onClick = { visibleLimit += 80 },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = stringResource(
+                    R.string.user_profile_history_load_more,
+                    insight.allEvents.size - recent.size
+                )
+            )
+        }
+    }
+
     Text(
-        text = stringResource(R.string.user_profile_history_limit_note, recent.size),
+        text = stringResource(R.string.user_profile_history_unlimited_note, recent.size, insight.allEvents.size),
         fontSize = 11.sp,
         color = palette.textSecondary,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)

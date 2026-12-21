@@ -96,8 +96,8 @@ object FurAffinityScraper {
     /** HTML 体积超过该阈值时把 CPU 密集的 Jsoup HTML5 分词移至 [Dispatchers.Default]，避免阻塞 IO 线程池。 */
     private const val LARGE_HTML_PARSE_THRESHOLD = 48_000
 
-    private val WATCH_SLUG_REGEX = Regex("""/watch/([^/?#]+)/?""")
-    private val FAV_ID_REGEX = Regex("""/fav/(\d+)/?""")
+    private val WATCH_SLUG_REGEX = Regex("""/(?:un)?watch/([^/?#]+)/?""")
+    private val FAV_ID_REGEX = Regex("""/(?:un)?fav/(\d+)/?""")
     private val DATED_AVATAR_PATH_REGEX =
         Regex("""^https?://a\.furaffinity\.net/\d{8}/[^/?#]+$""", RegexOption.IGNORE_CASE)
     private val NUMBERED_AVATAR_PATH_REGEX =
@@ -867,11 +867,11 @@ object FurAffinityScraper {
         }
     }
 
-    suspend fun getUserGalleryFolders(username: String): List<GalleryFolder> = withContext(Dispatchers.IO) {
-        userFoldersCache[userFolderKey(username, sessionFingerprint(null))]?.let { return@withContext it }
+    suspend fun getUserGalleryFolders(username: String, forceNsfw: Boolean? = null): List<GalleryFolder> = withContext(Dispatchers.IO) {
+        val sessionKey = sessionFingerprint(forceNsfw)
+        userFoldersCache[userFolderKey(username, sessionKey)]?.let { return@withContext it }
         try {
-            val sessionKey = sessionFingerprint(null)
-            val doc = fetchDocument("$FA_BASE/gallery/$username/")
+            val doc = fetchDocument("$FA_BASE/gallery/$username/", forceNsfw)
             if (FaHtmlParsers.isGuestGate(doc)) throw GuestBlockedException()
             val folders = FaHtmlParsers.parseGalleryFolders(doc)
             cacheUserFolders(username, folders, sessionKey)

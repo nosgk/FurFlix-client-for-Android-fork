@@ -126,9 +126,6 @@ internal fun EngineDetailPage(
                     color = palette.textSecondary
                 )
             }
-            if (!personalizedEnabled) {
-                Text(stringResource(R.string.user_profile_paused_notice), fontSize = 12.sp, color = palette.error)
-            }
         }
     }
 
@@ -260,7 +257,15 @@ internal fun SignalsDetailPage(
                 subColor = palette.textSecondary
             )
             ExpressiveStatusPill(
-                text = stringResource(R.string.user_profile_store_capacity, insight.storedSeedCount, insight.maxStoreCapacity),
+                text = if (insight.maxStoreCapacity > 0) {
+                    stringResource(R.string.user_profile_store_capacity, insight.storedSeedCount, insight.maxStoreCapacity)
+                } else {
+                    stringResource(
+                        R.string.user_profile_store_unlimited,
+                        insight.storedSeedCount,
+                        com.furflix.app.ui.theme.formatBytes(insight.dbSizeBytes.coerceAtLeast(0L))
+                    )
+                },
                 containerColor = palette.pillMutedBg,
                 contentColor = palette.pillMutedFg
             )
@@ -515,6 +520,7 @@ internal fun TagsDetailPage(
                     } else null
                     EditableWeightedRow(
                         label = "${idx + 1}. #${term.key}",
+                        rawTagForTranslation = term.key,
                         subtitle = subtitle,
                         term = term,
                         showHotBadge = mode == 0 && term.isShortTermHot,
@@ -608,7 +614,8 @@ private fun EditableWeightedRow(
     onClick: () -> Unit,
     onDismiss: () -> Unit,
     dismissCd: String,
-    subtitle: String? = null
+    subtitle: String? = null,
+    rawTagForTranslation: String? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -645,6 +652,13 @@ private fun EditableWeightedRow(
                     String.format(Locale.US, "%d%%", (term.normalized * 100f).roundToInt()),
                     fontSize = 11.sp,
                     color = palette.textSecondary
+                )
+            }
+            if (!rawTagForTranslation.isNullOrBlank()) {
+                com.furflix.app.ui.components.ProfileTagTranslationText(
+                    rawTag = rawTagForTranslation,
+                    color = palette.accent,
+                    fontSize = 11.sp
                 )
             }
             if (!subtitle.isNullOrBlank()) {

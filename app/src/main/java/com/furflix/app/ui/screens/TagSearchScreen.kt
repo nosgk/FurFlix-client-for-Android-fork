@@ -42,13 +42,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.stringResource
 import com.furflix.app.R
+import com.furflix.app.data.model.GalleryFeedEntry
+import com.furflix.app.data.model.GalleryLayoutIndexMap
 import com.furflix.app.data.model.GalleryPaginationLogic
+import com.furflix.app.data.model.GalleryStyleTarget
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.AutoAppendNextPageEffect
+import com.furflix.app.ui.components.GalleryPageDivider
 import com.furflix.app.ui.components.GalleryPageFooter
 import com.furflix.app.ui.components.GalleryPaginationOverlay
 import com.furflix.app.ui.components.LiveScrollSourceEffect
 import com.furflix.app.ui.components.PawPullRefreshBox
+import com.furflix.app.ui.components.TwitterSubmissionCard
+import com.furflix.app.ui.components.VisiblePageTrackerEffect
 import com.furflix.app.ui.components.rememberBarsVisibility
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.screens.InlineFiltersRow
@@ -101,6 +107,8 @@ fun TagSearchScreen(
     val autoAppendNextPage by repository.autoAppendNextPageState.collectAsState()
     // 搜索结果视图与列数读预热热流 StateFlow，详情页返回首帧零闪烁
     val searchView by repository.searchViewModeState.collectAsState()
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
+    val useTwitterSearch = galleryStyleConfig.isTwitterFor(GalleryStyleTarget.SEARCH)
     var pendingSearchView by remember { mutableStateOf<com.furflix.app.data.model.SearchResultView?>(null) }
     val effectiveSearchView = pendingSearchView ?: searchView
     val gridColumnsPref by repository.gridColumnsState.collectAsState()
@@ -403,13 +411,25 @@ fun TagSearchScreen(
                     )
                 }
 
+                val tagIndexMap = remember(
+                    submissions,
+                    paginationState.pageRanges,
+                    paginationState.currentPage
+                ) {
+                    GalleryLayoutIndexMap.build(
+                        submissions = submissions,
+                        pageRanges = paginationState.pageRanges,
+                        defaultPage = paginationState.currentPage,
+                        headerOffset = 0
+                    )
+                }
                 val tagCardWidthPx = rememberEstimatedCardWidthPx(
-                    columnsPref = when (effectiveSearchView) {
+                    columnsPref = if (useTwitterSearch) 1 else when (effectiveSearchView) {
                         com.furflix.app.data.model.SearchResultView.COMPACT -> 0
                         com.furflix.app.data.model.SearchResultView.LARGE -> 2
                         else -> gridColumnsPref
                     },
-                    isList = effectiveSearchView == com.furflix.app.data.model.SearchResultView.LIST
+                    isList = useTwitterSearch || effectiveSearchView == com.furflix.app.data.model.SearchResultView.LIST
                 )
                 val tagThumbCtx = remember(paginationState.contextKey, paginationState.currentPage) {
                     paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
@@ -420,6 +440,117 @@ fun TagSearchScreen(
                     LocalEstimatedCardWidthPx provides tagCardWidthPx,
                     com.furflix.app.ui.components.LocalGalleryThumbContext provides tagThumbCtx
                 ) {
+                if (useTwitterSearch) {
+                    val listState = rememberLazyListState()
+                    LiveScrollSourceEffect(register = { source -> tagScrollSource.value = source }) {
+                        listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                    }
+                    var lastReplaceEpochInBranch by remember { mutableIntStateOf(paginationState.replaceEpoch) }
+                    LaunchedEffect(paginationState.replaceEpoch) {
+                        if (lastReplaceEpochInBranch != paginationState.replaceEpoch) {
+                            lastReplaceEpochInBranch = paginationState.replaceEpoch
+                            listState.scrollToItem(0)
+                        }
+                    }
+                    val timelineHandle = remember(listState) { lazyListHandle(listState) }
+                    val timelineNodes = remember(submissions, tagIndexMap) {
+                        buildTimelineNodes(submissions, indexMap = tagIndexMap)
+                    }
+                    ViewportStatsWarmEffect(
+                        submissions = submissions,
+                        handle = timelineHandle,
+                        indexMap = tagIndexMap,
+                        active = true,
+                        onWarmVisibleIds = mainViewModel::warmVisibleStats
+                    )
+                    AutoAppendNextPageEffect(
+                        enabled = autoAppendNextPage,
+                        active = true,
+                        state = paginationState,
+                        handle = timelineHandle,
+                        itemCount = submissions.size,
+                        indexMap = tagIndexMap,
+                        onAppendNextPage = { viewModel.appendNextPage() }
+                    )
+                    VisiblePageTrackerEffect(
+                        handle = timelineHandle,
+                        indexMap = tagIndexMap,
+                        active = true,
+                        onVisiblePageChanged = { viewModel.reportVisiblePage(it) }
+                    )
+                    GalleryScrollMemory(
+                        galleryKey = "tag_$tag",
+                        handle = timelineHandle,
+                        nodes = timelineNodes,
+                        page = paginationState.loadedStartPage,
+                        submissions = submissions,
+                        indexMap = tagIndexMap,
+                        resetEpoch = scrollResetEpoch,
+                        detailSourceKey = pageSource,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                    CompositionLocalProvider(
+                        com.furflix.app.translate.ui.LocalTranslationScrolling provides listState.isScrollInProgress
+                    ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp)
+                    ) {
+                        listItems(
+                            items = tagIndexMap.entries,
+                            key = { it.key },
+                            contentType = {
+                                when (it) {
+                                    is GalleryFeedEntry.PageDivider -> "page_divider"
+                                    is GalleryFeedEntry.Work -> "twitter_submission"
+                                }
+                            }
+                        ) { entry ->
+                            when (entry) {
+                                is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                is GalleryFeedEntry.Work -> {
+                                    val submission = entry.submission
+                                    val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                        paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                            com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                        }
+                                    }
+                                    CompositionLocalProvider(
+                                        com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                    ) {
+                                        TwitterSubmissionCard(
+                                            submission = submission,
+                                            onClick = {
+                                                if (selectionActive) {
+                                                    com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id)
+                                                } else {
+                                                    onNavigateToPost(submission.id)
+                                                }
+                                            },
+                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                            selectionActive = selectionActive,
+                                            isSelected = selectionActive && selection.ids.contains(submission.id),
+                                            onLongClick = { com.furflix.app.data.selection.SelectionStore.toggle(pageSource, submission.id) },
+                                            onAuthorClick = { onNavigateToUser(it) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "page_footer", contentType = "footer") {
+                            GalleryPageFooter(
+                                state = paginationState,
+                                onPrevPage = { viewModel.prevPage() },
+                                onNextPage = { viewModel.nextPage() },
+                                autoAppendEnabled = autoAppendNextPage,
+                                onRetryAppend = { viewModel.appendNextPage() }
+                            )
+                        }
+                    }
+                    }
+                    }
+                } else {
                 Crossfade(targetState = effectiveSearchView, animationSpec = tween(300), label = "tagViewMode") { mode ->
                     when (mode) {
                         com.furflix.app.data.model.SearchResultView.MASONRY -> {
@@ -435,10 +566,13 @@ fun TagSearchScreen(
                                 }
                             }
                             val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
-                            val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                            val timelineNodes = remember(submissions, tagIndexMap) {
+                                buildTimelineNodes(submissions, indexMap = tagIndexMap)
+                            }
                             ViewportStatsWarmEffect(
                                 submissions = submissions,
                                 handle = timelineHandle,
+                                indexMap = tagIndexMap,
                                 active = true,
                                 onWarmVisibleIds = mainViewModel::warmVisibleStats
                             )
@@ -448,7 +582,14 @@ fun TagSearchScreen(
                                 state = paginationState,
                                 handle = timelineHandle,
                                 itemCount = submissions.size,
+                                indexMap = tagIndexMap,
                                 onAppendNextPage = { viewModel.appendNextPage() }
+                            )
+                            VisiblePageTrackerEffect(
+                                handle = timelineHandle,
+                                indexMap = tagIndexMap,
+                                active = true,
+                                onVisiblePageChanged = { viewModel.reportVisiblePage(it) }
                             )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
@@ -456,6 +597,7 @@ fun TagSearchScreen(
                                 nodes = timelineNodes,
                                 page = paginationState.loadedStartPage,
                                 submissions = submissions,
+                                indexMap = tagIndexMap,
                                 resetEpoch = scrollResetEpoch,
                                 detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
@@ -472,10 +614,37 @@ fun TagSearchScreen(
                                 verticalItemSpacing = 4.dp
                             ) {
                                 staggeredItems(
-                                    items = submissions,
-                                    key = { it.id },
-                                    contentType = { "submission" }
-                                ) { submission -> submissionCard(submission, Modifier.animateItem()) }
+                                    items = tagIndexMap.entries,
+                                    key = { it.key },
+                                    span = { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> StaggeredGridItemSpan.FullLine
+                                            is GalleryFeedEntry.Work -> StaggeredGridItemSpan.SingleLane
+                                        }
+                                    },
+                                    contentType = { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> "page_divider"
+                                            is GalleryFeedEntry.Work -> "submission"
+                                        }
+                                    }
+                                ) { entry ->
+                                    when (entry) {
+                                        is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                        is GalleryFeedEntry.Work -> {
+                                            val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                                paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                    com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                }
+                                            }
+                                            CompositionLocalProvider(
+                                                com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                            ) {
+                                                submissionCard(entry.submission, Modifier.animateItem())
+                                            }
+                                        }
+                                    }
+                                }
                                 item(
                                     span = StaggeredGridItemSpan.FullLine,
                                     key = "page_footer",
@@ -506,10 +675,13 @@ fun TagSearchScreen(
                                 }
                             }
                             val timelineHandle = remember(listState) { lazyListHandle(listState) }
-                            val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                            val timelineNodes = remember(submissions, tagIndexMap) {
+                                buildTimelineNodes(submissions, indexMap = tagIndexMap)
+                            }
                             ViewportStatsWarmEffect(
                                 submissions = submissions,
                                 handle = timelineHandle,
+                                indexMap = tagIndexMap,
                                 active = true,
                                 onWarmVisibleIds = mainViewModel::warmVisibleStats
                             )
@@ -519,7 +691,14 @@ fun TagSearchScreen(
                                 state = paginationState,
                                 handle = timelineHandle,
                                 itemCount = submissions.size,
+                                indexMap = tagIndexMap,
                                 onAppendNextPage = { viewModel.appendNextPage() }
+                            )
+                            VisiblePageTrackerEffect(
+                                handle = timelineHandle,
+                                indexMap = tagIndexMap,
+                                active = true,
+                                onVisiblePageChanged = { viewModel.reportVisiblePage(it) }
                             )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
@@ -527,6 +706,7 @@ fun TagSearchScreen(
                                 nodes = timelineNodes,
                                 page = paginationState.loadedStartPage,
                                 submissions = submissions,
+                                indexMap = tagIndexMap,
                                 resetEpoch = scrollResetEpoch,
                                 detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
@@ -541,10 +721,31 @@ fun TagSearchScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 listItems(
-                                    items = submissions,
-                                    key = { it.id },
-                                    contentType = { "submission" }
-                                ) { submission -> submissionCard(submission, Modifier.animateItem()) }
+                                    items = tagIndexMap.entries,
+                                    key = { it.key },
+                                    contentType = {
+                                        when (it) {
+                                            is GalleryFeedEntry.PageDivider -> "page_divider"
+                                            is GalleryFeedEntry.Work -> "submission"
+                                        }
+                                    }
+                                ) { entry ->
+                                    when (entry) {
+                                        is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                        is GalleryFeedEntry.Work -> {
+                                            val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                                paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                    com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                }
+                                            }
+                                            CompositionLocalProvider(
+                                                com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                            ) {
+                                                submissionCard(entry.submission, Modifier.animateItem())
+                                            }
+                                        }
+                                    }
+                                }
                                 item(key = "page_footer", contentType = "footer") {
                                     GalleryPageFooter(
                                         state = paginationState,
@@ -571,10 +772,13 @@ fun TagSearchScreen(
                                 }
                             }
                             val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
-                            val timelineNodes = remember(submissions) { buildTimelineNodes(submissions) }
+                            val timelineNodes = remember(submissions, tagIndexMap) {
+                                buildTimelineNodes(submissions, indexMap = tagIndexMap)
+                            }
                             ViewportStatsWarmEffect(
                                 submissions = submissions,
                                 handle = timelineHandle,
+                                indexMap = tagIndexMap,
                                 active = true,
                                 onWarmVisibleIds = mainViewModel::warmVisibleStats
                             )
@@ -584,7 +788,14 @@ fun TagSearchScreen(
                                 state = paginationState,
                                 handle = timelineHandle,
                                 itemCount = submissions.size,
+                                indexMap = tagIndexMap,
                                 onAppendNextPage = { viewModel.appendNextPage() }
+                            )
+                            VisiblePageTrackerEffect(
+                                handle = timelineHandle,
+                                indexMap = tagIndexMap,
+                                active = true,
+                                onVisiblePageChanged = { viewModel.reportVisiblePage(it) }
                             )
                             GalleryScrollMemory(
                                 galleryKey = "tag_$tag",
@@ -592,6 +803,7 @@ fun TagSearchScreen(
                                 nodes = timelineNodes,
                                 page = paginationState.loadedStartPage,
                                 submissions = submissions,
+                                indexMap = tagIndexMap,
                                 resetEpoch = scrollResetEpoch,
                                 detailSourceKey = pageSource,
                                 modifier = Modifier.fillMaxSize()
@@ -613,10 +825,37 @@ fun TagSearchScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 items(
-                                    items = submissions,
-                                    key = { it.id },
-                                    contentType = { "submission" }
-                                ) { submission -> submissionCard(submission, Modifier.animateItem()) }
+                                    items = tagIndexMap.entries,
+                                    key = { it.key },
+                                    span = { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GridItemSpan(maxLineSpan)
+                                            is GalleryFeedEntry.Work -> GridItemSpan(1)
+                                        }
+                                    },
+                                    contentType = { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> "page_divider"
+                                            is GalleryFeedEntry.Work -> "submission"
+                                        }
+                                    }
+                                ) { entry ->
+                                    when (entry) {
+                                        is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                        is GalleryFeedEntry.Work -> {
+                                            val itemThumbCtx = remember(paginationState.contextKey, entry.page) {
+                                                paginationState.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                    com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                }
+                                            }
+                                            CompositionLocalProvider(
+                                                com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                            ) {
+                                                submissionCard(entry.submission, Modifier.animateItem())
+                                            }
+                                        }
+                                    }
+                                }
                                 item(
                                     span = { GridItemSpan(maxLineSpan) },
                                     key = "page_footer",
@@ -635,6 +874,7 @@ fun TagSearchScreen(
                             }
                         }
                     }
+                }
                 }
                 }
             }

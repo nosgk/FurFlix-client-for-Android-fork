@@ -3,12 +3,8 @@
  */
 package com.furflix.app.ui.glass.backdrop
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.neverEqualPolicy
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
@@ -18,6 +14,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -174,8 +171,10 @@ private class DrawBackdropNode(
 
     private var graphicsLayer: GraphicsLayer? = null
 
-    private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
-    private var padding by mutableFloatStateOf(0f)
+    private var layoutCoordinates: LayoutCoordinates? = null
+    private var lastWindowPosition: Offset = Offset.Unspecified
+    private var lastLayoutSize: IntSize = IntSize.Zero
+    private var padding: Float = 0f
 
     private val recordBackdropBlock: (DrawScope.() -> Unit) = {
         val canvas = drawContext.canvas
@@ -225,7 +224,7 @@ private class DrawBackdropNode(
 
     override fun ContentDrawScope.draw() {
         if (effectScope.update(this)) {
-            updateEffects()
+            observeEffects()
         }
 
         onDrawBehind?.invoke(this)
@@ -255,9 +254,22 @@ private class DrawBackdropNode(
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
             if (backdrop.isCoordinatesDependent) {
+                val pos = coordinates.positionInWindow()
+                val sz = coordinates.size
+                val changed = layoutCoordinates == null ||
+                    pos != lastWindowPosition ||
+                    sz != lastLayoutSize
                 layoutCoordinates = coordinates
+                if (changed) {
+                    lastWindowPosition = pos
+                    lastLayoutSize = sz
+                    invalidateDraw()
+                }
             } else if (layoutCoordinates != null) {
                 layoutCoordinates = null
+                lastWindowPosition = Offset.Unspecified
+                lastLayoutSize = IntSize.Zero
+                invalidateDraw()
             }
             exportedBackdrop?.layerCoordinates = coordinates
         }
@@ -295,6 +307,8 @@ private class DrawBackdropNode(
         }
         effectScope.reset()
         layoutCoordinates = null
+        lastWindowPosition = Offset.Unspecified
+        lastLayoutSize = IntSize.Zero
         exportedBackdrop?.layerCoordinates = null
     }
 }

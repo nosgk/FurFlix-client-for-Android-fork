@@ -90,14 +90,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val searchErrorMessage: StateFlow<String?> = _searchErrorMessage.asStateFlow()
 
     private val recommendationStore by lazy { RecommendationSignalStore.getInstance(getApplication()) }
-    private val _personalizedRecommendationsEnabled =
-        MutableStateFlow(repository.personalizedRecommendationsState.value)
+    private val _personalizedRecommendationsEnabled = MutableStateFlow(true)
     val personalizedRecommendationsEnabled: StateFlow<Boolean> =
         _personalizedRecommendationsEnabled.asStateFlow()
 
-    private val _browseFeedMode = MutableStateFlow(
-        if (repository.personalizedRecommendationsState.value) BrowseFeedMode.FOR_YOU else BrowseFeedMode.ALL
-    )
+    private val _browseFeedMode = MutableStateFlow(BrowseFeedMode.FOR_YOU)
     val browseFeedMode: StateFlow<BrowseFeedMode> = _browseFeedMode.asStateFlow()
 
     private val _recommendationStatus = MutableStateFlow(RecommendationFeedStatus())
@@ -108,8 +105,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var profileRefreshJob: kotlinx.coroutines.Job? = null
 
     private var browseContextIsForYou = false
-    private var browseModeInitialized = false
     private var browseRefreshSalt = 0
+    private var forYouShiftOffset = 0
     private var browseLoadJob: kotlinx.coroutines.Job? = null
 
     private val _isLoadingMore = MutableStateFlow(false)
@@ -306,50 +303,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val latestPagination: StateFlow<GalleryPaginationState> get() = latestPager.state
     val searchPagination: StateFlow<GalleryPaginationState> get() = searchPager.state
 
+    private fun activeBrowsePager(): GalleryPaginationController =
+        if (_browseFeedMode.value == BrowseFeedMode.FOLLOWING) latestPager else browsePager
+
     fun updateWarmingSpec(tab: Int, spec: ThumbnailWarmingSpec) {
         when (tab) {
-            TAB_BROWSE -> browsePager.updateWarmingSpec(spec)
-            TAB_LATEST -> latestPager.updateWarmingSpec(spec)
+            TAB_BROWSE -> {
+                browsePager.updateWarmingSpec(spec)
+                latestPager.updateWarmingSpec(spec)
+            }
             TAB_SEARCH -> searchPager.updateWarmingSpec(spec)
         }
     }
 
     fun nextPageForTab(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.nextPage()
-            TAB_LATEST -> latestPager.nextPage()
+            TAB_BROWSE -> activeBrowsePager().nextPage()
             TAB_SEARCH -> searchPager.nextPage()
         }
     }
 
     fun appendNextPageForTab(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.appendNextPage()
-            TAB_LATEST -> latestPager.appendNextPage()
+            TAB_BROWSE -> activeBrowsePager().appendNextPage()
             TAB_SEARCH -> searchPager.appendNextPage()
+        }
+    }
+
+    fun reportVisiblePageForTab(tab: Int, page: Int) {
+        when (tab) {
+            TAB_BROWSE -> activeBrowsePager().reportVisiblePage(page)
+            TAB_SEARCH -> searchPager.reportVisiblePage(page)
         }
     }
 
     fun prevPageForTab(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.prevPage()
-            TAB_LATEST -> latestPager.prevPage()
+            TAB_BROWSE -> activeBrowsePager().prevPage()
             TAB_SEARCH -> searchPager.prevPage()
         }
     }
 
     fun jumpToPageForTab(tab: Int, page: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.jumpToPage(page)
-            TAB_LATEST -> latestPager.jumpToPage(page)
+            TAB_BROWSE -> activeBrowsePager().jumpToPage(page)
             TAB_SEARCH -> searchPager.jumpToPage(page)
         }
     }
 
     fun preloadNextPagesForTab(tab: Int, count: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.preloadNextPages(count)
-            TAB_LATEST -> latestPager.preloadNextPages(count)
+            TAB_BROWSE -> activeBrowsePager().preloadNextPages(count)
             TAB_SEARCH -> searchPager.preloadNextPages(count)
         }
     }
@@ -357,32 +361,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 「预热本页」：补齐当前页尚未进缓存的缩略图（不换页、不抓后续页） */
     fun preloadCurrentPageForTab(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.preloadCurrentPage()
-            TAB_LATEST -> latestPager.preloadCurrentPage()
+            TAB_BROWSE -> activeBrowsePager().preloadCurrentPage()
             TAB_SEARCH -> searchPager.preloadCurrentPage()
         }
     }
 
     fun cancelPreloadForTab(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.cancelPreload()
-            TAB_LATEST -> latestPager.cancelPreload()
+            TAB_BROWSE -> {
+                browsePager.cancelPreload()
+                latestPager.cancelPreload()
+            }
             TAB_SEARCH -> searchPager.cancelPreload()
         }
     }
 
     fun clearPreloadErrorForTab(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.clearPreloadError()
-            TAB_LATEST -> latestPager.clearPreloadError()
+            TAB_BROWSE -> activeBrowsePager().clearPreloadError()
             TAB_SEARCH -> searchPager.clearPreloadError()
         }
     }
 
     fun retryTabFailure(tab: Int) {
         when (tab) {
-            TAB_BROWSE -> browsePager.retryLastFailure()
-            TAB_LATEST -> latestPager.retryLastFailure()
+            TAB_BROWSE -> activeBrowsePager().retryLastFailure()
             TAB_SEARCH -> searchPager.retryLastFailure()
         }
     }
@@ -397,7 +400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // UI 是最后一个入口：面板里的越界组合（如手动日期只填一半）也在这里
         // 收敛成站点合法入参，请求与持久化读到的都是同一份规范值
         _searchFilters.value = filters.normalized()
-        if (_searchQuery.value.isNotEmpty() || filters.hasKeywords || _selectedTab.value == 2) {
+        if (_searchQuery.value.isNotEmpty() || filters.hasKeywords || _selectedTab.value == TAB_SEARCH) {
             scheduleSearchReload()
         }
     }
@@ -648,7 +651,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             getApplication(),
             ids
         ) { batch ->
-            _submissionDetails.update { current -> current + batch }
+            _submissionDetails.update { current ->
+                val merged = current + batch
+                if (merged.size <= MAX_IN_MEMORY_SUBMISSION_DETAILS) merged
+                else {
+                    val keep = LinkedHashMap<String, Submission>(MAX_IN_MEMORY_SUBMISSION_DETAILS)
+                    merged.entries.toList().takeLast(MAX_IN_MEMORY_SUBMISSION_DETAILS)
+                        .forEach { (k, v) -> keep[k] = v }
+                    keep
+                }
+            }
         }
     }
 
@@ -686,6 +698,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _preferredTags = MutableStateFlow<Set<String>>(emptySet())
+    /** 当前用户自定义偏爱的标签集合（规范小写，供详情页标签长按菜单与视觉角标实时联动）。 */
+    val preferredTags: StateFlow<Set<String>> = _preferredTags.asStateFlow()
+
+    private val _avoidedTags = MutableStateFlow<Set<String>>(emptySet())
+    /** 当前用户设置为避免的标签集合（规范小写，供详情页标签长按菜单与视觉角标实时联动）。 */
+    val avoidedTags: StateFlow<Set<String>> = _avoidedTags.asStateFlow()
+
+    private suspend fun syncTagPreferenceSets() {
+        val state = runCatching { recommendationStore.snapshotState() }.getOrNull() ?: return
+        _preferredTags.value = state.customTags
+            .map { com.furflix.app.data.model.LocalRecommendationEngine.normalizeTag(it.tag) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        _avoidedTags.value = state.suppressedTags
+            .map { com.furflix.app.data.model.LocalRecommendationEngine.normalizeTag(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
@@ -710,10 +742,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val TAB_BROWSE = 0
-        const val TAB_LATEST = 1
-        const val TAB_SEARCH = 2
-        const val TAB_WATCHLIST = 3
+        const val TAB_SEARCH = 1
+        const val TAB_WATCHLIST = 2
         const val TAB_PROFILE = TAB_WATCHLIST
+        /** Following feed (`/msg/submissions/`) is now integrated inside Browse (`BrowseFeedMode.FOLLOWING`). */
+        const val TAB_LATEST = -1
 
         /** 筛选连续调整的防抖窗口：最后一次调整后 450ms 才真正发请求。 */
         private const val SEARCH_RELOAD_DEBOUNCE_MS = 450L
@@ -738,6 +771,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 抓取链在一次运行内最多续跑的目标数（定位中连续点进别处作品的极端情况）。 */
         private const val AUTHOR_GALLERY_LOCATE_MAX_ROUNDS = 3
+
+        /** 内存中保留的完整作品详情最大条数（超出按 FIFO/LRU 裁剪，防止长刷画廊占满 RAM）。 */
+        private const val MAX_IN_MEMORY_SUBMISSION_DETAILS = 250
     }
 
     init {
@@ -745,10 +781,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val initialNsfw = repository.nsfwEnabledFlow.first()
             _nsfwEnabled.value = initialNsfw
-            val initialRecEnabled = repository.personalizedRecommendationsFlow.first()
-            _personalizedRecommendationsEnabled.value = initialRecEnabled
-            _browseFeedMode.value = if (initialRecEnabled) BrowseFeedMode.FOR_YOU else BrowseFeedMode.ALL
-            browseModeInitialized = true
+            _browseFeedMode.value = BrowseFeedMode.FOR_YOU
             // Restore last-used search filters (order/range/types/keywords survive
             // restarts), then re-apply the NSFW gate — the sfw cookie outranks
             // remembered rating checkboxes.
@@ -759,24 +792,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ratingAdult = initialNsfw
             )
 
-            val defaultTab = repository.defaultTabFlow.first()
+            val defaultTab = repository.defaultTabFlow.first().coerceIn(0, 2)
             _selectedTab.value = defaultTab
             // Trigger load based on default tab（缓存优先：本地有就先出，不自动联网）
-            when (defaultTab) {
-                0 -> loadBrowse(allowCacheRestore = true)
-                1 -> loadLatest(allowCacheRestore = true)
+            if (defaultTab == TAB_BROWSE) {
+                loadBrowse(allowCacheRestore = true)
             }
         }
         _isLoggedIn.value = FurAffinityScraper.isLoggedIn()
         viewModelScope.launch {
             cardStatsCache.flow.collect { _cardStats.value = it }
         }
-        // 画像与推荐实时联动：任一页面写入信号、自定义标签、模式切换、收藏/关注/屏蔽词变动后立即同步刷新画像快照
+        // 画像与推荐实时联动：任一页面写入信号、自定义标签、模式切换、收藏/关注/屏蔽词变动后立即同步刷新画像快照与偏爱/避免标签集
         viewModelScope.launch {
+            syncTagPreferenceSets()
             var lastRev = recommendationStore.stateRevision.value
             recommendationStore.stateRevision.collect { rev ->
                 if (rev != lastRev) {
                     lastRev = rev
+                    syncTagPreferenceSets()
                     if (_profileInsight.value != null) {
                         refreshProfileInsight()
                     }
@@ -812,19 +846,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            repository.personalizedRecommendationsFlow.collect { enabled ->
-                val changed = _personalizedRecommendationsEnabled.value != enabled
-                _personalizedRecommendationsEnabled.value = enabled
-                if (changed && browseModeInitialized) {
-                    _browseFeedMode.value = if (enabled) BrowseFeedMode.FOR_YOU else BrowseFeedMode.ALL
-                    _browseSubmissions.value = emptyList()
-                    _browseRestoredFromCache.value = false
-                    _browseErrorMessage.value = null
-                    loadBrowse(allowCacheRestore = false)
-                }
-            }
-        }
-        viewModelScope.launch {
             repository.nsfwEnabledFlow.collect { nsfw ->
                 val changed = _nsfwEnabled.value != nsfw
                 _nsfwEnabled.value = nsfw
@@ -836,8 +857,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (changed && hasInitialized) {
                     when (_selectedTab.value) {
-                        TAB_BROWSE -> loadBrowse()
-                        TAB_LATEST -> loadLatest()
+                        TAB_BROWSE -> {
+                            if (_browseFeedMode.value == BrowseFeedMode.FOLLOWING) loadLatest()
+                            else loadBrowse(allowCacheRestore = false, shiftOnForYouRefresh = false)
+                        }
                         TAB_SEARCH -> loadSearch(_searchQuery.value)
                         TAB_WATCHLIST -> { /* Profile handles its own refresh */ }
                     }
@@ -873,10 +896,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Session",
                         "Restored saved session for user=${_username.value}"
                     )
-                    // 会话恢复后按默认/当前选中页签补载（修复启动页设为"最新"时冷启动在 cookie 恢复前拉空的问题）
                     when (_selectedTab.value) {
-                        TAB_LATEST -> if (_latestSubmissions.value.isEmpty()) loadLatest()
-                        TAB_BROWSE -> if (_browseSubmissions.value.isEmpty()) loadBrowse()
+                        TAB_BROWSE -> {
+                            if (_browseFeedMode.value == BrowseFeedMode.FOLLOWING) {
+                                if (_latestSubmissions.value.isEmpty()) loadLatest(allowCacheRestore = true)
+                            } else {
+                                if (_browseSubmissions.value.isEmpty()) loadBrowse(allowCacheRestore = true)
+                            }
+                        }
                         else -> if (_browseSubmissions.value.isEmpty()) loadBrowse(allowCacheRestore = true)
                     }
                     warmKnownFavoritesIfStale(_username.value)
@@ -919,11 +946,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             com.furflix.app.data.log.AppLog.info("Session", "WebView login active for user=$name")
             
             when (_selectedTab.value) {
-                TAB_BROWSE -> loadBrowse()
-                TAB_LATEST -> loadLatest()
+                TAB_BROWSE -> {
+                    if (_browseFeedMode.value == BrowseFeedMode.FOLLOWING) loadLatest()
+                    else loadBrowse(allowCacheRestore = false, shiftOnForYouRefresh = false)
+                }
                 TAB_SEARCH -> loadSearch(_searchQuery.value)
                 TAB_WATCHLIST -> { /* Profile handles its own refresh */ }
-                else -> loadBrowse()
+                else -> loadBrowse(allowCacheRestore = false, shiftOnForYouRefresh = false)
             }
             warmKnownFavoritesIfStale(name, force = true)
         }
@@ -949,11 +978,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 切换「浏览」页子模式（猜你喜欢 / 全部浏览）；若总开关关闭则固定为全部浏览。 */
+    /** 切换「浏览」页子模式（猜你喜欢 / 关注 / 最新发布）。 */
     fun setBrowseFeedMode(mode: BrowseFeedMode) {
-        val effective = if (_personalizedRecommendationsEnabled.value) mode else BrowseFeedMode.ALL
-        if (_browseFeedMode.value == effective) return
-        _browseFeedMode.value = effective
+        if (_browseFeedMode.value == mode) return
+        _browseFeedMode.value = mode
+        if (mode == BrowseFeedMode.FOLLOWING) {
+            if (_latestSubmissions.value.isEmpty()) {
+                loadLatest(allowCacheRestore = true)
+            }
+            return
+        }
         _browseSubmissions.value = emptyList()
         _browseRestoredFromCache.value = false
         _browseErrorMessage.value = null
@@ -1165,11 +1199,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 浏览 tab 加载：[allowCacheRestore]（首次进入/冷启动）时先吃本地缓存，
-     * 命中即零流量出列表、不发网络请求；下拉刷新/NSFW 翻转/登录态变化走网络
-     * 并整页回写缓存——缓存优先，刷新即校验。开启个性化推荐且处于「猜你喜欢」模式时，
-     * 单次会话固定一份本地画像快照，确保翻页不中途洗牌。
+     * 命中即零流量出列表、不发网络请求；下拉刷新时：
+     * - 「猜你喜欢」模式下且已有内容时（[shiftOnForYouRefresh] = true）：直接抓取一整页全新内容
+     *   作为第 1 页，原先第 n 页顺延为第 n+1 页（无缝保留旧页，无需重抓）；
+     * - 「关注」模式委托 [loadLatest]；
+     * - 「最新发布」模式走标准 `/browse/` 刷新。
      */
-    fun loadBrowse(allowCacheRestore: Boolean = false) {
+    fun loadBrowse(
+        allowCacheRestore: Boolean = false,
+        shiftOnForYouRefresh: Boolean = true
+    ) {
+        if (_browseFeedMode.value == BrowseFeedMode.FOLLOWING) {
+            loadLatest(allowCacheRestore = allowCacheRestore)
+            return
+        }
         browseLoadJob?.cancel()
         browsePage = 1
         browseHasMore = true
@@ -1179,14 +1222,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         browseActiveFilters = _searchFilters.value
         val activeFilters = browseActiveFilters
         val nsfw = _nsfwEnabled.value
-        val isForYou = _personalizedRecommendationsEnabled.value &&
-            _browseFeedMode.value == BrowseFeedMode.FOR_YOU
+        val isForYou = _browseFeedMode.value == BrowseFeedMode.FOR_YOU
         browseContextIsForYou = isForYou
         val ctxKey = GalleryPaginationController.browseContextKey(activeFilters, nsfw, forYou = isForYou)
         val cacheKey = if (isForYou) ListCacheStore.KEY_BROWSE_FOR_YOU else ListCacheStore.KEY_BROWSE
 
         if (isForYou) {
+            val shouldShiftExisting = !allowCacheRestore &&
+                shiftOnForYouRefresh &&
+                _browseSubmissions.value.isNotEmpty() &&
+                browsePager.state.value.contextKey == ctxKey
+
             val sessionSalt = if (!allowCacheRestore) ++browseRefreshSalt else browseRefreshSalt
+            if (!shouldShiftExisting && !allowCacheRestore) {
+                forYouShiftOffset = 0
+            }
             var sessionCtx: FurRepository.RecommendationContext? = null
             var sessionRange: String? = null
             var sessionFallback = false
@@ -1199,6 +1249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _recommendationStatus.value = status
                     built
                 }
+                val remotePage = (page - forYouShiftOffset).coerceAtLeast(1)
                 val result = repository.getRecommendedBrowseWithPagination(
                     page = page,
                     filters = activeFilters,
@@ -1209,7 +1260,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cardStatsSnapshot = _cardStats.value,
                     storedSeedsById = activeCtx.seedsById,
                     storeState = activeCtx.storeState,
-                    sessionSalt = sessionSalt
+                    sessionSalt = sessionSalt,
+                    remotePageOverride = remotePage
                 )
                 if (page == 1) {
                     sessionRange = result.effectiveRange
@@ -1221,6 +1273,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 result.payload
+            }
+
+            if (shouldShiftExisting) {
+                // 猜你喜欢刷新：直接抓取全新一整页排到第 1 页，原先第 n 页顺延至第 n+1 页
+                val alreadyServedIds = HashSet<String>().apply {
+                    addAll(browsePager.getAllCachedSubmissionIds())
+                    _browseSubmissions.value.forEach { if (it.id.isNotBlank()) add(it.id) }
+                }
+                browseLoadJob = viewModelScope.launch {
+                    _browseLoading.value = true
+                    _isLoading.value = true
+                    try {
+                        val (builtCtx, status) = buildRecommendationSnapshot(nsfw, sessionSalt)
+                        sessionCtx = builtCtx
+                        _recommendationStatus.value = status
+                        val nextShift = forYouShiftOffset + 1
+                        val freshRemotePage = ((nextShift) % 8) + 1
+                        val result = repository.getRecommendedBrowseWithPagination(
+                            page = 1,
+                            filters = activeFilters,
+                            profile = builtCtx.profile,
+                            preferredRange = sessionRange,
+                            forceFallbackBrowse = sessionFallback,
+                            extraDetails = _submissionDetails.value,
+                            cardStatsSnapshot = _cardStats.value,
+                            storedSeedsById = builtCtx.seedsById,
+                            storeState = builtCtx.storeState,
+                            sessionSalt = sessionSalt,
+                            excludeIds = alreadyServedIds,
+                            remotePageOverride = freshRemotePage
+                        )
+                        sessionRange = result.effectiveRange
+                        sessionFallback = result.usedFallbackBrowse
+                        if (!builtCtx.profile.isColdStart) {
+                            _recommendationStatus.update {
+                                it.copy(usingFallbackBrowse = result.usedFallbackBrowse)
+                            }
+                        }
+                        if (result.payload.submissions.isNotEmpty()) {
+                            forYouShiftOffset = nextShift
+                            _browseResetEpoch.update { it + 1 }
+                            browsePager.prependRefreshedFirstPage(result.payload)
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = formatFetchError(e)
+                        if (_browseSubmissions.value.isEmpty()) {
+                            _browseErrorMessage.value = msg
+                            _errorMessage.value = msg
+                        }
+                    } finally {
+                        _browseLoading.value = false
+                        _isLoading.value = _latestLoading.value || _searchLoading.value
+                    }
+                }
+                return
             }
         } else {
             _recommendationStatus.value = RecommendationFeedStatus()
@@ -1453,12 +1562,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val sub = _submissionDetails.value[postId]
-        if (sub?.fullImageUrl?.isNotEmpty() == true) {
-            val request = coil3.request.ImageRequest.Builder(getApplication())
-                .data(sub.fullImageUrl)
+        val fullUrl = sub?.fullImageUrl?.substringBefore('#')?.trim().orEmpty()
+        if (fullUrl.isNotEmpty() && !fullUrl.substringBefore('?').endsWith(".gif", ignoreCase = true)) {
+            val app = getApplication<Application>()
+            // 仅预热到磁盘缓存（禁用 RAM 写入，避免全分辨率 Bitmap 冲垮 30% 内存缓存并把其他原图挤出），
+            // 成功后登记到 HeroUpgradeRegistry，画廊卡片即可零网络升级高清图。
+            val request = coil3.request.ImageRequest.Builder(app)
+                .data(fullUrl)
+                .diskCacheKey(fullUrl)
+                .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
+                .listener(
+                    onSuccess = { _, _ ->
+                        com.furflix.app.data.local.HeroUpgradeRegistry.record(postId, fullUrl, app)
+                    }
+                )
                 .build()
             com.furflix.app.ui.components.ImageLoaderFactory
-                .getInstance(getApplication())
+                .getInstance(app)
                 .enqueue(request)
         }
     }
@@ -1467,6 +1587,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun prefetchSubmission(postId: String) {
         if (postId.isBlank()) return
         viewModelScope.launch { prefetchSubmissionSuspend(postId) }
+    }
+
+    /** 漫画/系列解析器拉取到章节详情后并入共享缓存，避免瀑布流阅读器重复请求。 */
+    fun cacheResolvedSubmission(submission: Submission) {
+        if (submission.id.isBlank()) return
+        _submissionDetails.update { current ->
+            val merged = current + (submission.id to submission)
+            if (merged.size <= MAX_IN_MEMORY_SUBMISSION_DETAILS) merged
+            else {
+                val keep = LinkedHashMap<String, Submission>(MAX_IN_MEMORY_SUBMISSION_DETAILS)
+                merged.entries.toList().takeLast(MAX_IN_MEMORY_SUBMISSION_DETAILS)
+                    .forEach { (k, v) -> keep[k] = v }
+                keep
+            }
+        }
     }
 
     // ── 详情页「作者画廊」共享队列（minigallery 辅助索引定位）─────────────────
@@ -1740,7 +1875,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(source = source, loading = true, knownTotal = maxOf(it.knownTotal, total))
                 }
                 val window = try {
-                    locateAuthorGalleryWindow(source, roundTarget, total, roundNeighbours)
+                    com.furflix.app.data.remote.withScrapePriority(
+                        com.furflix.app.data.remote.ScrapeThrottle.Priority.BACKGROUND
+                    ) {
+                        locateAuthorGalleryWindow(source, roundTarget, total, roundNeighbours)
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     updateAuthorGalleryFeed(key) { it.copy(loading = false) }
                     throw e

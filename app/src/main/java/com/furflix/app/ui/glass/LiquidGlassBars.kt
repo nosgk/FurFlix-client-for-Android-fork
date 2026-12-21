@@ -356,14 +356,14 @@ fun LiquidGlassBottomBar(
             )
         }
 
-        // Layer 2: Hidden accented copy recorded into tabsBackdrop ONLY while dragging/gliding
-        // so idle scroll pays zero extra LayerBackdrop or RenderEffect cost.
+        // Layer 2: Offscreen accented copy recorded into tabsBackdrop cleanly (record BEFORE alpha=0
+        // so the captured GraphicsLayer is never blanked by an upstream alpha(0f) modifier).
         if (hasSelection && isPillActive) {
             Row(
                 modifier = Modifier
                     .padding(vertical = 4.dp)
                     .fillMaxSize()
-                    .alpha(0f)
+                    .graphicsLayer { alpha = 0f }
                     .layerBackdrop(tabsBackdrop)
                     .graphicsLayer { translationX = panelOffset }
                     .padding(horizontal = 4.dp)
@@ -381,9 +381,11 @@ fun LiquidGlassBottomBar(
         }
 
         // Layer 3: Draggable / gliding Liquid Lens Pill magnifying the active tab.
-        // Gesture host stays stable across idle/active transitions so pointer tracking never resets.
+        // Keep the frosted resting pill mounted underneath and smoothly cross-fade the
+        // refractive lens overlay on top to eliminate Frame-1 blank flashes and release pops.
         if (hasSelection) {
             val pillBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
+            val hi = style.highlight.coerceIn(0f, 2f)
             Box(
                 modifier = Modifier
                     .padding(4.dp)
@@ -400,10 +402,51 @@ fun LiquidGlassBottomBar(
                         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                     }
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = dampedDrag.pressProgress
+                            alpha = (1f - p * 0.85f).coerceIn(0.15f, 1f)
+                            scaleX = dampedDrag.scaleX
+                            scaleY = dampedDrag.scaleY
+                        }
+                        .clip(CircleShape)
+                        .drawBehind {
+                            drawRect(activeColor.copy(alpha = 0.16f))
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = (0.18f * (0.5f + 0.5f * hi)).coerceIn(0f, 0.30f)),
+                                    0.55f to Color.White.copy(alpha = 0.07f),
+                                    1f to Color.Black.copy(alpha = 0.05f)
+                                )
+                            )
+                        }
+                        .then(
+                            if (hi > 0.01f) {
+                                Modifier.border(
+                                    width = 0.75.dp,
+                                    brush = Brush.linearGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = (0.28f * hi).coerceIn(0f, 0.58f)),
+                                            Color.White.copy(alpha = (0.08f * hi).coerceIn(0f, 0.20f)),
+                                            activeColor.copy(alpha = (0.22f * hi).coerceIn(0f, 0.45f))
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
                 if (isPillActive) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (dampedDrag.pressProgress * 3.5f).coerceIn(0f, 1f)
+                            }
                             .drawBackdrop(
                                 backdrop = pillBackdrop,
                                 shape = { CircleShape },
@@ -442,40 +485,6 @@ fun LiquidGlassBottomBar(
                                     val progress = dampedDrag.pressProgress
                                     drawRect(Color.White.copy(alpha = (0.13f * (1f - progress)).coerceIn(0f, 0.25f)))
                                     drawRect(activeColor.copy(alpha = (0.15f * (1f - progress * 0.5f)).coerceIn(0f, 0.28f)))
-                                }
-                            )
-                    )
-                } else {
-                    val hi = style.highlight.coerceIn(0f, 2f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .drawBehind {
-                                drawRect(activeColor.copy(alpha = 0.16f))
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.White.copy(alpha = (0.18f * (0.5f + 0.5f * hi)).coerceIn(0f, 0.30f)),
-                                        0.55f to Color.White.copy(alpha = 0.07f),
-                                        1f to Color.Black.copy(alpha = 0.05f)
-                                    )
-                                )
-                            }
-                            .then(
-                                if (hi > 0.01f) {
-                                    Modifier.border(
-                                        width = 0.75.dp,
-                                        brush = Brush.linearGradient(
-                                            listOf(
-                                                Color.White.copy(alpha = (0.28f * hi).coerceIn(0f, 0.58f)),
-                                                Color.White.copy(alpha = (0.08f * hi).coerceIn(0f, 0.20f)),
-                                                activeColor.copy(alpha = (0.22f * hi).coerceIn(0f, 0.45f))
-                                            )
-                                        ),
-                                        shape = CircleShape
-                                    )
-                                } else {
-                                    Modifier
                                 }
                             )
                     )

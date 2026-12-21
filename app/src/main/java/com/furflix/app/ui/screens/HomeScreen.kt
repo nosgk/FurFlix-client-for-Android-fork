@@ -18,6 +18,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -91,7 +94,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.furflix.app.ui.components.AutoAppendNextPageEffect
 import com.furflix.app.ui.components.BrowseRecommendationHeader
+import com.furflix.app.ui.components.GalleryPageDivider
 import com.furflix.app.ui.components.SubmissionCard
+import com.furflix.app.ui.components.TwitterSubmissionCard
+import com.furflix.app.ui.components.VisiblePageTrackerEffect
 import com.furflix.app.ui.components.galleryGridCells
 import com.furflix.app.ui.components.masonryGridCells
 import com.furflix.app.ui.components.EmptyState
@@ -108,6 +114,7 @@ import com.furflix.app.ui.components.GalleryScrollMemory
 import com.furflix.app.ui.components.ViewportStatsWarmEffect
 import com.furflix.app.ui.components.buildTimelineNodes
 import com.furflix.app.ui.components.lazyGridHandle
+import com.furflix.app.ui.components.lazyListHandle
 import com.furflix.app.ui.components.lazyStaggeredHandle
 import com.furflix.app.data.selection.SelectionStore
 import com.furflix.app.data.download.DownloadManager
@@ -121,6 +128,7 @@ import com.furflix.app.ui.components.PawPullIndicator
 import com.furflix.app.ui.components.rememberThumbnailWarmingSpec
 import com.furflix.app.ui.glass.LiquidGlassAmbientBackground
 import com.furflix.app.ui.glass.LiquidGlassTopEdgeScrim
+import com.furflix.app.ui.glass.LocalGlassBackdrop
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.backdrop.Backdrop
@@ -140,7 +148,10 @@ import com.furflix.app.data.FA_CATEGORIES
 import com.furflix.app.data.FA_ART_TYPES
 import com.furflix.app.data.FA_GENDER_OPTIONS
 import com.furflix.app.data.model.BrowseFeedMode
+import com.furflix.app.data.model.GalleryFeedEntry
+import com.furflix.app.data.model.GalleryLayoutIndexMap
 import com.furflix.app.data.model.GalleryPaginationLogic
+import com.furflix.app.data.model.GalleryStyleTarget
 import com.furflix.app.data.model.GalleryViewMode
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.addTagToken
@@ -196,15 +207,13 @@ fun HomeScreen(
     // Resolve tab labels as plain strings first — stringResource() is @Composable,
     // so it must not be called inside `remember { ... }`.
     val tabBrowse = stringResource(R.string.nav_tab_browse)
-    val tabLatest = stringResource(R.string.nav_tab_latest)
     val tabSearch = stringResource(R.string.nav_tab_search)
     val tabProfile = stringResource(R.string.nav_tab_profile)
 
     val hazeState = remember { HazeState() }
-    val bottomBarItems = remember(tabBrowse, tabLatest, tabSearch, tabProfile) {
+    val bottomBarItems = remember(tabBrowse, tabSearch, tabProfile) {
         listOf(
             GlassBarTab(tabBrowse, FurryTabIcons.PawOutline, TabBrowseAccent),
-            GlassBarTab(tabLatest, FurryTabIcons.TailSpark, TabLatestAccent),
             GlassBarTab(tabSearch, FurryTabIcons.SharkSearch, TabSearchAccent),
             GlassBarTab(tabProfile, FurryTabIcons.MuzzleProfile, TabProfileAccent)
         )
@@ -214,6 +223,7 @@ fun HomeScreen(
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
     val persistedViewMode by repository.viewModeState.collectAsState()
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
     val gridColumnsPref by repository.gridColumnsState.collectAsState()
     val browseResetEpoch by viewModel.browseResetEpoch.collectAsState()
     val latestResetEpoch by viewModel.latestResetEpoch.collectAsState()
@@ -267,7 +277,6 @@ fun HomeScreen(
     )
     LaunchedEffect(homeWarmingSpec) {
         viewModel.updateWarmingSpec(MainViewModel.TAB_BROWSE, homeWarmingSpec)
-        viewModel.updateWarmingSpec(MainViewModel.TAB_LATEST, homeWarmingSpec)
     }
     val searchWarmingSpec = rememberThumbnailWarmingSpec(
         columnsPref = when (searchView) {
@@ -329,25 +338,32 @@ fun HomeScreen(
     }
     val barsVisible = !autoHideBars || barsVisibility.visible
 
-    // 多选批量（浏览/最新/搜索）
+    // 多选批量（浏览[猜你喜欢/关注/最新发布]/搜索）
     val selection by com.furflix.app.data.selection.SelectionStore.state.collectAsState()
-    val currentSource = when (selectedTab) { 0 -> "browse"; 1 -> "latest"; 2 -> "search"; else -> "profile" }
+    val currentSource = when (selectedTab) {
+        MainViewModel.TAB_BROWSE -> if (browseFeedMode == BrowseFeedMode.FOLLOWING) "latest" else "browse"
+        MainViewModel.TAB_SEARCH -> "search"
+        else -> "profile"
+    }
     val selectionActive = selection.active && selection.source == currentSource
     var profileScrollToTopTrigger by remember { mutableIntStateOf(0) }
 
     val focusManager = LocalFocusManager.current
-    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassConfig = LocalLiquidGlassConfig.current
+    val glassEnabled = glassConfig.enabled
+    val themeAccent = MaterialTheme.colorScheme.primary
+    val wallpaperRenderKey = com.furflix.app.ui.theme.LocalThemeWallpaperState.current.renderKey
+    val ambientBackdrop = rememberLayerBackdrop(
+        staticKey = listOf(glassConfig.ambientBackdrop, glassConfig.tint, themeAccent, wallpaperRenderKey)
+    )
     val pageBackdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topBarClearance = if (glassEnabled) statusBarTop + 68.dp else 0.dp
 
     val topBarContent: @Composable (Backdrop?) -> Unit = { barBackdrop ->
-        AnimatedVisibility(
-            visible = barsVisible || selectionActive,
-            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
-            exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
-        ) {
+        val topBarShown = barsVisible || selectionActive
+        val renderTopBar: @Composable () -> Unit = {
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (glassEnabled) {
                     LiquidGlassTopEdgeScrim()
@@ -403,8 +419,11 @@ fun HomeScreen(
                             val batchQueuedText = stringResource(R.string.toast_batch_download_queued, selection.ids.size)
                             IconButton(onClick = {
                                 val ids = when (selectedTab) {
-                                    0 -> viewModel.browseSubmissions.value
-                                    1 -> viewModel.latestSubmissions.value
+                                    MainViewModel.TAB_BROWSE -> if (browseFeedMode == BrowseFeedMode.FOLLOWING) {
+                                        viewModel.latestSubmissions.value
+                                    } else {
+                                        viewModel.browseSubmissions.value
+                                    }
                                     else -> viewModel.searchSubmissions.value
                                 }.map { it.id }
                                 SelectionStore.selectAll(currentSource, ids)
@@ -505,6 +524,31 @@ fun HomeScreen(
                 )
             }
         }
+        if (glassEnabled) {
+            val topBarProgress by animateFloatAsState(
+                targetValue = if (topBarShown) 1f else 0f,
+                animationSpec = tween(220),
+                label = "glassTopBarProgress"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = topBarProgress
+                        translationY = -size.height * (1f - topBarProgress)
+                    }
+            ) {
+                renderTopBar()
+            }
+        } else {
+            AnimatedVisibility(
+                visible = topBarShown,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it }
+            ) {
+                renderTopBar()
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -528,8 +572,8 @@ fun HomeScreen(
                 .padding(padding)
         ) {
             val pagerState = rememberPagerState(
-                initialPage = selectedTab,
-                pageCount = { 4 }
+                initialPage = selectedTab.coerceIn(0, 2),
+                pageCount = { 3 }
             )
 
             val loadedTabs = remember { mutableSetOf<Int>() }
@@ -542,14 +586,14 @@ fun HomeScreen(
                         if (page != selectedTab) {
                             viewModel.setSelectedTab(page)
                             if (page !in loadedTabs) {
-                                when (page) {
-                                    0 -> if (viewModel.browseSubmissions.value.isEmpty()) {
+                                if (page == MainViewModel.TAB_BROWSE) {
+                                    if (browseFeedMode == BrowseFeedMode.FOLLOWING) {
+                                        if (viewModel.latestSubmissions.value.isEmpty()) {
+                                            viewModel.loadLatest(allowCacheRestore = true)
+                                        }
+                                    } else if (viewModel.browseSubmissions.value.isEmpty()) {
                                         viewModel.loadBrowse(allowCacheRestore = true)
                                     }
-                                    1 -> if (viewModel.latestSubmissions.value.isEmpty()) {
-                                        viewModel.loadLatest(allowCacheRestore = true)
-                                    }
-                                    else -> Unit
                                 }
                                 loadedTabs.add(page)
                             }
@@ -559,8 +603,9 @@ fun HomeScreen(
 
             // Sync: selectedTab change → scroll pager
             LaunchedEffect(selectedTab) {
-                if (selectedTab != pagerState.currentPage) {
-                    pagerState.scrollToPage(selectedTab)
+                val safeTarget = selectedTab.coerceIn(0, 2)
+                if (safeTarget != pagerState.currentPage) {
+                    pagerState.scrollToPage(safeTarget)
                 }
             }
 
@@ -595,9 +640,8 @@ fun HomeScreen(
             var hasTriggered by remember { mutableStateOf(false) }
 
             val activeTabLoading = when (pagerState.currentPage) {
-                0 -> browseLoading
-                1 -> latestLoading
-                2 -> searchLoading
+                MainViewModel.TAB_BROWSE -> if (browseFeedMode == BrowseFeedMode.FOLLOWING) latestLoading else browseLoading
+                MainViewModel.TAB_SEARCH -> searchLoading
                 else -> watchlistIsLoading
             }
             LaunchedEffect(activeTabLoading, isRefreshing) {
@@ -617,19 +661,18 @@ fun HomeScreen(
                         available: Offset,
                         source: NestedScrollSource
                     ): Offset {
-                        // 第 3 页（我的）有自己的 PawPullRefreshBox：外层不再参与，
+                        // 「我的」页(page 2)有自己的 PawPullRefreshBox：外层不再参与，
                         // 否则内层刷新期间继续下拉会同时弹出两个爪印
                         if (available.y > 0 && source == NestedScrollSource.UserInput && !isRefreshing &&
-                            pagerState.currentPage != 3
+                            pagerState.currentPage != MainViewModel.TAB_PROFILE
                         ) {
                             pullProgress = (pullProgress + available.y * 0.65f).coerceIn(0f, pullThreshold * 1.5f)
                             if (pullProgress >= pullThreshold && !hasTriggered) {
                                 hasTriggered = true
                                 isRefreshing = true
                                 when (pagerState.currentPage) {
-                                    0 -> viewModel.loadBrowse()
-                                    1 -> viewModel.loadLatest()
-                                    2 -> viewModel.loadSearch(currentSearchQuery)
+                                    MainViewModel.TAB_BROWSE -> viewModel.loadBrowse()
+                                    MainViewModel.TAB_SEARCH -> viewModel.loadSearch(currentSearchQuery)
                                 }
                             }
                             return Offset(0f, available.y)
@@ -653,8 +696,13 @@ fun HomeScreen(
                     .nestedScroll(nestedScrollConnection)
             ) {
                 if (glassEnabled) {
-                    LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+                    LiquidGlassAmbientBackground(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(ambientBackdrop)
+                    )
                 }
+                CompositionLocalProvider(LocalGlassBackdrop provides (if (glassEnabled) ambientBackdrop else LocalGlassBackdrop.current)) {
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier
@@ -665,44 +713,61 @@ fun HomeScreen(
                         .graphicsLayer { translationY = contentTranslationY },
                     beyondViewportPageCount = 0
             ) { page ->
-                val pageSource = when (page) { 0 -> "browse"; 1 -> "latest"; 2 -> "search"; else -> "profile" }
+                val pageSource = when (page) {
+                    MainViewModel.TAB_BROWSE -> if (browseFeedMode == BrowseFeedMode.FOLLOWING) "latest" else "browse"
+                    MainViewModel.TAB_SEARCH -> "search"
+                    else -> "profile"
+                }
                 val pageSelectionActive = selectionActive && selection.source == pageSource
                 when (page) {
-                    0, 1 -> {
+                    MainViewModel.TAB_BROWSE -> {
+                        val isFollowingMode = browseFeedMode == BrowseFeedMode.FOLLOWING
                         val isList = viewMode == GalleryViewMode.LIST
                         val gridPadding = if (isList) 12.dp else 6.dp
                         val itemSpacing = if (isList) 12.dp else 4.dp
                         val compact = !isList
                         val bottomBarClearance = 120.dp + if (glassEnabled) navBarBottom else 0.dp
-                        val submissions = if (page == 0) browseSubmissions else latestSubmissions
-                        val pagePagination = if (page == 0) browsePagination else latestPagination
-                        val tabIsLoading = if (page == 0) browseLoading else latestLoading
-                        val tabErrorMessage = if (page == 0) browseErrorMessage else latestErrorMessage
+                        val submissions = if (isFollowingMode) latestSubmissions else browseSubmissions
+                        val pagePagination = if (isFollowingMode) latestPagination else browsePagination
+                        val tabIsLoading = if (isFollowingMode) latestLoading else browseLoading
+                        val tabErrorMessage = if (isFollowingMode) latestErrorMessage else browseErrorMessage
                         val browseRestored by viewModel.browseRestoredFromCache.collectAsState()
                         val latestRestored by viewModel.latestRestoredFromCache.collectAsState()
-                        val tabRestoredFromCache = if (page == 0) browseRestored else latestRestored
-                        val showBrowseRecHeader = page == 0 && personalizedRecEnabled
-                        val isForYouMode = showBrowseRecHeader && browseFeedMode == BrowseFeedMode.FOR_YOU
-                        val headerOffset = if (showBrowseRecHeader) 1 else 0
-                        val headerClearance = if (showBrowseRecHeader) {
-                            if (isForYouMode) 94.dp else 54.dp
-                        } else {
-                            0.dp
+                        val tabRestoredFromCache = if (isFollowingMode) latestRestored else browseRestored
+                        val showBrowseRecHeader = true
+                        val isForYouMode = browseFeedMode == BrowseFeedMode.FOR_YOU
+                        val headerOffset = 1
+                        val headerClearance = if (isForYouMode) 94.dp else 54.dp
+                        val galleryKey = when (browseFeedMode) {
+                            BrowseFeedMode.FOR_YOU -> "home_browse_for_you"
+                            BrowseFeedMode.FOLLOWING -> "home_latest"
+                            BrowseFeedMode.ALL -> "home_browse"
                         }
-                        val galleryKey = when {
-                            page == 0 && isForYouMode -> "home_browse_for_you"
-                            page == 0 -> "home_browse"
-                            else -> "home_latest"
-                        }
+                        val tabResetEpoch = if (isFollowingMode) latestResetEpoch else browseResetEpoch
 
                         Box(modifier = Modifier.fillMaxSize()) {
-                        if (page == 1 && !isLoggedIn) {
-                            LoginContent(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = bottomBarClearance),
-                                onLoginSuccess = { viewModel.loadLatest() },
-                                viewModel = viewModel
-                            )
+                        if (isFollowingMode && !isLoggedIn) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                BrowseRecommendationHeader(
+                                    mode = browseFeedMode,
+                                    status = recommendationStatus,
+                                    isLoading = tabIsLoading,
+                                    restoredFromCache = false,
+                                    onModeChange = viewModel::setBrowseFeedMode,
+                                    onRefresh = { viewModel.loadBrowse() },
+                                    modifier = Modifier.padding(
+                                        start = gridPadding,
+                                        end = gridPadding,
+                                        top = gridPadding + topBarClearance
+                                    )
+                                )
+                                LoginContent(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentPadding = PaddingValues(bottom = bottomBarClearance),
+                                    onLoginSuccess = { viewModel.loadLatest() },
+                                    viewModel = viewModel
+                                )
+                            }
                         } else if (tabIsLoading && submissions.isEmpty()) {
                             // 首屏骨架：与目标网格同构占位，加载完成零跳动
                             Box(modifier = Modifier.fillMaxSize()) {
@@ -790,7 +855,7 @@ fun HomeScreen(
                                     Button(
                                         onClick = {
                                             viewModel.clearError()
-                                            if (page == 0) viewModel.loadBrowse() else viewModel.loadLatest()
+                                            viewModel.loadBrowse()
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                                     ) {
@@ -847,7 +912,7 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Button(
                                         onClick = {
-                                            if (page == 0) viewModel.loadBrowse() else viewModel.loadLatest()
+                                            viewModel.loadBrowse()
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                                     ) {
@@ -856,7 +921,178 @@ fun HomeScreen(
                                 }
                             }
                         } else {
-                            if (viewMode == GalleryViewMode.MASONRY) {
+                            val browseStyleTarget = when (browseFeedMode) {
+                                BrowseFeedMode.FOR_YOU -> GalleryStyleTarget.BROWSE_FOR_YOU
+                                BrowseFeedMode.FOLLOWING -> GalleryStyleTarget.BROWSE_FOLLOWING
+                                BrowseFeedMode.ALL -> GalleryStyleTarget.BROWSE_LATEST
+                            }
+                            val useTwitterBrowse = galleryStyleConfig.isTwitterFor(browseStyleTarget)
+                            val browseIndexMap = remember(
+                                submissions,
+                                pagePagination.pageRanges,
+                                pagePagination.currentPage,
+                                headerOffset
+                            ) {
+                                GalleryLayoutIndexMap.build(
+                                    submissions = submissions,
+                                    pageRanges = pagePagination.pageRanges,
+                                    defaultPage = pagePagination.currentPage,
+                                    headerOffset = headerOffset
+                                )
+                            }
+                            if (useTwitterBrowse) {
+                                val twitterListState = rememberLazyListState()
+                                var lastReplaceEpochInBranch by remember(page) { mutableIntStateOf(pagePagination.replaceEpoch) }
+                                LaunchedEffect(pagePagination.replaceEpoch) {
+                                    if (lastReplaceEpochInBranch != pagePagination.replaceEpoch) {
+                                        lastReplaceEpochInBranch = pagePagination.replaceEpoch
+                                        twitterListState.scrollToItem(0)
+                                    }
+                                }
+                                SideEffect {
+                                    scrollers[page] = { twitterListState.animateScrollToItem(0) }
+                                }
+                                LiveScrollSourceEffect(register = { source -> registerScrollSource(page, source) }) {
+                                    twitterListState.firstVisibleItemIndex to twitterListState.firstVisibleItemScrollOffset
+                                }
+                                DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
+                                val timelineHandle = remember(twitterListState) { lazyListHandle(twitterListState) }
+                                val timelineNodes = remember(submissions, browseIndexMap) {
+                                    buildTimelineNodes(submissions, indexOffset = headerOffset, indexMap = browseIndexMap)
+                                }
+                                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = 1, isList = true)
+                                CompositionLocalProvider(
+                                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == page),
+                                    com.furflix.app.translate.ui.LocalTranslationScrolling provides twitterListState.isScrollInProgress
+                                ) {
+                                GalleryScrollMemory(
+                                    galleryKey = galleryKey,
+                                    handle = timelineHandle,
+                                    nodes = timelineNodes,
+                                    page = pagePagination.loadedStartPage,
+                                    submissions = submissions,
+                                    indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
+                                    resetEpoch = tabResetEpoch,
+                                    detailSourceKey = if (isFollowingMode) "main_tab_following" else "main_tab_browse",
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                LazyColumn(
+                                    state = twitterListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        top = gridPadding + topBarClearance,
+                                        bottom = gridPadding + bottomBarClearance
+                                    )
+                                ) {
+                                    if (showBrowseRecHeader) {
+                                        item(
+                                            key = "browse_rec_header",
+                                            contentType = "header"
+                                        ) {
+                                            BrowseRecommendationHeader(
+                                                mode = browseFeedMode,
+                                                status = recommendationStatus,
+                                                isLoading = tabIsLoading,
+                                                restoredFromCache = tabRestoredFromCache,
+                                                onModeChange = viewModel::setBrowseFeedMode,
+                                                onRefresh = { viewModel.loadBrowse() },
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    lazyItems(
+                                        items = browseIndexMap.entries,
+                                        key = { it.key },
+                                        contentType = {
+                                            when (it) {
+                                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is GalleryFeedEntry.Work -> "twitter_submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                            is GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(pagePagination.contextKey, entry.page) {
+                                                    pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    TwitterSubmissionCard(
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (pageSelectionActive) {
+                                                                SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                viewModel.prefetchSubmission(submission.id)
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                        selectionActive = pageSelectionActive,
+                                                        isSelected = pageSelectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item(
+                                        key = "page_footer",
+                                        contentType = "footer"
+                                    ) {
+                                        GalleryPageFooter(
+                                            state = pagePagination,
+                                            onPrevPage = { viewModel.prevPageForTab(page) },
+                                            onNextPage = { viewModel.nextPageForTab(page) },
+                                            autoAppendEnabled = autoAppendNextPage,
+                                            onRetryAppend = { viewModel.appendNextPageForTab(page) }
+                                        )
+                                    }
+                                }
+                                }
+                                }
+                                ViewportStatsWarmEffect(
+                                    submissions = submissions,
+                                    handle = timelineHandle,
+                                    indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
+                                    active = (selectedTab == page),
+                                    onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                AutoAppendNextPageEffect(
+                                    enabled = autoAppendNextPage,
+                                    active = (selectedTab == page),
+                                    state = pagePagination,
+                                    handle = timelineHandle,
+                                    itemCount = submissions.size,
+                                    indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) }
+                                )
+                                VisiblePageTrackerEffect(
+                                    handle = timelineHandle,
+                                    indexMap = browseIndexMap,
+                                    active = (selectedTab == page),
+                                    onVisiblePageChanged = { viewModel.reportVisiblePageForTab(page, it) }
+                                )
+                                BrowseImpressionEffect(
+                                    submissions = submissions,
+                                    handle = timelineHandle,
+                                    indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
+                                    sessionKey = browseResetEpoch,
+                                    active = (selectedTab == 0 && isForYouMode),
+                                    onImpressions = viewModel::recordBrowseImpressions
+                                )
+                            } else if (viewMode == GalleryViewMode.MASONRY) {
                                 val staggeredState = rememberLazyStaggeredGridState()
                                 var lastReplaceEpochInBranch by remember(page) { mutableIntStateOf(pagePagination.replaceEpoch) }
                                 LaunchedEffect(pagePagination.replaceEpoch) {
@@ -873,10 +1109,9 @@ fun HomeScreen(
                                 }
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
                                 val timelineHandle = remember(staggeredState) { lazyStaggeredHandle(staggeredState) }
-                                val timelineNodes = remember(submissions, headerOffset) {
-                                    buildTimelineNodes(submissions, indexOffset = headerOffset)
+                                val timelineNodes = remember(submissions, browseIndexMap) {
+                                    buildTimelineNodes(submissions, indexOffset = headerOffset, indexMap = browseIndexMap)
                                 }
-                                val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
                                 val pageThumbCtx = remember(pagePagination.contextKey, pagePagination.currentPage) {
                                     pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
@@ -896,8 +1131,9 @@ fun HomeScreen(
                                     page = pagePagination.loadedStartPage,
                                     submissions = submissions,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     resetEpoch = tabResetEpoch,
-                                    detailSourceKey = "main_tab_$page",
+                                    detailSourceKey = if (isFollowingMode) "main_tab_following" else "main_tab_browse",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalStaggeredGrid(
@@ -930,32 +1166,58 @@ fun HomeScreen(
                                         }
                                     }
                                     staggeredItems(
-                                        items = submissions,
-                                        key = { it.id },
-                                        contentType = { "submission" }
-                                    ) { submission ->
-                                        SubmissionCard(
-                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
-                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
-                                            modifier = Modifier,
-                                            submission = submission,
-                                            onClick = {
-                    if (pageSelectionActive) {
-                        SelectionStore.toggle(pageSource, submission.id)
-                    } else {
-                        viewModel.prefetchSubmission(submission.id)
-                        onNavigateToPost(submission.id)
-                    }
-                },
-                selectionActive = pageSelectionActive,
-                isSelected = pageSelectionActive && selection.ids.contains(submission.id),
-                onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
-                                            showTitle = showTitles,
-                                            compact = compact,
-                                            ratio = submission.thumbnailWidthOnHeightRatio,
-                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                            onAuthorClick = { onNavigateToUser(it) }
-                                        )
+                                        items = browseIndexMap.entries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> StaggeredGridItemSpan.FullLine
+                                                is GalleryFeedEntry.Work -> StaggeredGridItemSpan.SingleLane
+                                            }
+                                        },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is GalleryFeedEntry.Work -> "submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                            is GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(pagePagination.contextKey, entry.page) {
+                                                    pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    SubmissionCard(
+                                                        // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
+                                                        // 新列表插入头部造成的全体位移放大成"缩略图乱动"
+                                                        modifier = Modifier,
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (pageSelectionActive) {
+                                                                SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                viewModel.prefetchSubmission(submission.id)
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        selectionActive = pageSelectionActive,
+                                                        isSelected = pageSelectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
+                                                        showTitle = showTitles,
+                                                        compact = compact,
+                                                        ratio = submission.thumbnailWidthOnHeightRatio,
+                                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
 
                                     item(
@@ -978,6 +1240,7 @@ fun HomeScreen(
                                     submissions = submissions,
                                     handle = timelineHandle,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     active = (selectedTab == page),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
                                 )
@@ -988,12 +1251,20 @@ fun HomeScreen(
                                     handle = timelineHandle,
                                     itemCount = submissions.size,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     onAppendNextPage = { viewModel.appendNextPageForTab(page) }
+                                )
+                                VisiblePageTrackerEffect(
+                                    handle = timelineHandle,
+                                    indexMap = browseIndexMap,
+                                    active = (selectedTab == page),
+                                    onVisiblePageChanged = { viewModel.reportVisiblePageForTab(page, it) }
                                 )
                                 BrowseImpressionEffect(
                                     submissions = submissions,
                                     handle = timelineHandle,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     sessionKey = browseResetEpoch,
                                     active = (selectedTab == 0 && isForYouMode),
                                     onImpressions = viewModel::recordBrowseImpressions
@@ -1003,7 +1274,8 @@ fun HomeScreen(
                                     gridState = staggeredState,
                                     active = selectedTab == page,
                                     laneCount = estimatedMasonryLanes,
-                                    indexOffset = headerOffset
+                                    indexOffset = headerOffset,
+                                    indexMap = browseIndexMap
                                 )
                             } else {
                                 val gridState = rememberLazyGridState()
@@ -1022,10 +1294,9 @@ fun HomeScreen(
                                 }
                                 DisposableEffect(Unit) { onDispose { scrollers.keys.remove(page) } }
                                 val timelineHandle = remember(gridState) { lazyGridHandle(gridState) }
-                                val timelineNodes = remember(submissions, headerOffset) {
-                                    buildTimelineNodes(submissions, indexOffset = headerOffset)
+                                val timelineNodes = remember(submissions, browseIndexMap) {
+                                    buildTimelineNodes(submissions, indexOffset = headerOffset, indexMap = browseIndexMap)
                                 }
-                                val tabResetEpoch = if (page == 0) browseResetEpoch else latestResetEpoch
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = gridColumnsPref, isList = isList)
                                 val pageThumbCtx = remember(pagePagination.contextKey, pagePagination.currentPage) {
                                     pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
@@ -1045,8 +1316,9 @@ fun HomeScreen(
                                     page = pagePagination.loadedStartPage,
                                     submissions = submissions,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     resetEpoch = tabResetEpoch,
-                                    detailSourceKey = "main_tab_$page",
+                                    detailSourceKey = if (isFollowingMode) "main_tab_following" else "main_tab_browse",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalGrid(
@@ -1079,31 +1351,57 @@ fun HomeScreen(
                                         }
                                     }
                                     items(
-                                        items = submissions,
-                                        key = { it.id },
-                                        contentType = { "submission" }
-                                    ) { submission ->
-                                        SubmissionCard(
-                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
-                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
-                                            modifier = Modifier,
-                                            submission = submission,
-                                            onClick = {
-                    if (pageSelectionActive) {
-                        SelectionStore.toggle(pageSource, submission.id)
-                    } else {
-                        viewModel.prefetchSubmission(submission.id)
-                        onNavigateToPost(submission.id)
-                    }
-                },
-                selectionActive = pageSelectionActive,
-                isSelected = pageSelectionActive && selection.ids.contains(submission.id),
-                onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
-                                            showTitle = showTitles,
-                                            compact = compact,
-                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                            onAuthorClick = { onNavigateToUser(it) }
-                                        )
+                                        items = browseIndexMap.entries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> GridItemSpan(maxLineSpan)
+                                                is GalleryFeedEntry.Work -> GridItemSpan(1)
+                                            }
+                                        },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is GalleryFeedEntry.Work -> "submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                            is GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(pagePagination.contextKey, entry.page) {
+                                                    pagePagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    SubmissionCard(
+                                                        // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
+                                                        // 新列表插入头部造成的全体位移放大成"缩略图乱动"
+                                                        modifier = Modifier,
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (pageSelectionActive) {
+                                                                SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                viewModel.prefetchSubmission(submission.id)
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        selectionActive = pageSelectionActive,
+                                                        isSelected = pageSelectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
+                                                        showTitle = showTitles,
+                                                        compact = compact,
+                                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
 
                                     item(
@@ -1126,6 +1424,7 @@ fun HomeScreen(
                                     submissions = submissions,
                                     handle = timelineHandle,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     active = (selectedTab == page),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
                                 )
@@ -1136,12 +1435,20 @@ fun HomeScreen(
                                     handle = timelineHandle,
                                     itemCount = submissions.size,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     onAppendNextPage = { viewModel.appendNextPageForTab(page) }
+                                )
+                                VisiblePageTrackerEffect(
+                                    handle = timelineHandle,
+                                    indexMap = browseIndexMap,
+                                    active = (selectedTab == page),
+                                    onVisiblePageChanged = { viewModel.reportVisiblePageForTab(page, it) }
                                 )
                                 BrowseImpressionEffect(
                                     submissions = submissions,
                                     handle = timelineHandle,
                                     indexOffset = headerOffset,
+                                    indexMap = browseIndexMap,
                                     sessionKey = browseResetEpoch,
                                     active = (selectedTab == 0 && isForYouMode),
                                     onImpressions = viewModel::recordBrowseImpressions
@@ -1189,7 +1496,7 @@ fun HomeScreen(
                         }
                         }
                     }
-                    2 -> {
+                    MainViewModel.TAB_SEARCH -> {
                         // 搜索结果视图参数：紧凑=自适应多列无标题 / 瀑布流=跟随全局 / 大图=2 列带标题 / 列表
                         val isList = searchView == com.furflix.app.data.model.SearchResultView.LIST
                         val isMasonry = searchView == com.furflix.app.data.model.SearchResultView.MASONRY
@@ -1222,7 +1529,7 @@ fun HomeScreen(
                         // 新搜索 / 筛选重搜回顶由 GalleryScrollMemory(resetEpoch = searchResetEpoch)
                         // 精确驱动；此处不再监听 searchQuery 盲目 scrollToItem(0)，彻底消除详情页返回重置。
                         
-                        androidx.activity.compose.BackHandler(enabled = (pagerState.currentPage == 2 && hasSearched)) {
+                        androidx.activity.compose.BackHandler(enabled = (pagerState.currentPage == MainViewModel.TAB_SEARCH && hasSearched)) {
                             if (showFilters) {
                                 showFilters = false
                             } else {
@@ -1586,7 +1893,138 @@ fun HomeScreen(
                                 icon = Icons.Default.SearchOff
                             )
                         } else {
-                            if (isMasonry) {
+                            val useTwitterSearch = galleryStyleConfig.isTwitterFor(GalleryStyleTarget.SEARCH)
+                            val searchIndexMap = remember(
+                                searchSubmissions,
+                                searchPagination.pageRanges,
+                                searchPagination.currentPage
+                            ) {
+                                GalleryLayoutIndexMap.build(
+                                    submissions = searchSubmissions,
+                                    pageRanges = searchPagination.pageRanges,
+                                    defaultPage = searchPagination.currentPage,
+                                    headerOffset = 0
+                                )
+                            }
+                            if (useTwitterSearch) {
+                                val searchTwitterState = rememberLazyListState()
+                                var lastReplaceEpochInBranch by remember { mutableIntStateOf(searchPagination.replaceEpoch) }
+                                LaunchedEffect(searchPagination.replaceEpoch) {
+                                    if (lastReplaceEpochInBranch != searchPagination.replaceEpoch) {
+                                        lastReplaceEpochInBranch = searchPagination.replaceEpoch
+                                        searchTwitterState.scrollToItem(0)
+                                    }
+                                }
+                                SideEffect {
+                                    scrollers[MainViewModel.TAB_SEARCH] = { searchTwitterState.animateScrollToItem(0) }
+                                }
+                                LiveScrollSourceEffect(register = { source -> registerScrollSource(MainViewModel.TAB_SEARCH, source) }) {
+                                    searchTwitterState.firstVisibleItemIndex to searchTwitterState.firstVisibleItemScrollOffset
+                                }
+                                DisposableEffect(Unit) { onDispose { scrollers.keys.remove(MainViewModel.TAB_SEARCH) } }
+                                val timelineHandle = remember(searchTwitterState) { lazyListHandle(searchTwitterState) }
+                                val timelineNodes = remember(searchSubmissions, searchIndexMap) {
+                                    buildTimelineNodes(searchSubmissions, indexMap = searchIndexMap)
+                                }
+                                val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = 1, isList = true)
+                                CompositionLocalProvider(
+                                    LocalEstimatedCardWidthPx provides cardWidthPx,
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == MainViewModel.TAB_SEARCH),
+                                    com.furflix.app.translate.ui.LocalTranslationScrolling provides searchTwitterState.isScrollInProgress
+                                ) {
+                                GalleryScrollMemory(
+                                    galleryKey = "home_search",
+                                    handle = timelineHandle,
+                                    nodes = timelineNodes,
+                                    page = searchPagination.loadedStartPage,
+                                    submissions = searchSubmissions,
+                                    indexMap = searchIndexMap,
+                                    resetEpoch = searchResetEpoch,
+                                    detailSourceKey = "main_tab_${MainViewModel.TAB_SEARCH}",
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                LazyColumn(
+                                    state = searchTwitterState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = gridPadding + searchBottomClearance)
+                                ) {
+                                    lazyItems(
+                                        items = searchIndexMap.entries,
+                                        key = { it.key },
+                                        contentType = {
+                                            when (it) {
+                                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is GalleryFeedEntry.Work -> "twitter_submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                            is GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(searchPagination.contextKey, entry.page) {
+                                                    searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    TwitterSubmissionCard(
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (pageSelectionActive) {
+                                                                SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                viewModel.prefetchSubmission(submission.id)
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                        selectionActive = pageSelectionActive,
+                                                        isSelected = pageSelectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item(key = "page_footer", contentType = "footer") {
+                                        GalleryPageFooter(
+                                            state = searchPagination,
+                                            onPrevPage = { viewModel.prevPageForTab(MainViewModel.TAB_SEARCH) },
+                                            onNextPage = { viewModel.nextPageForTab(MainViewModel.TAB_SEARCH) },
+                                            autoAppendEnabled = autoAppendNextPage,
+                                            onRetryAppend = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                        )
+                                    }
+                                }
+                                }
+                                }
+                                ViewportStatsWarmEffect(
+                                    submissions = searchSubmissions,
+                                    handle = timelineHandle,
+                                    indexMap = searchIndexMap,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
+                                    onWarmVisibleIds = viewModel::warmVisibleStats
+                                )
+                                AutoAppendNextPageEffect(
+                                    enabled = autoAppendNextPage,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
+                                    state = searchPagination,
+                                    handle = timelineHandle,
+                                    itemCount = searchSubmissions.size,
+                                    indexMap = searchIndexMap,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                )
+                                VisiblePageTrackerEffect(
+                                    handle = timelineHandle,
+                                    indexMap = searchIndexMap,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
+                                    onVisiblePageChanged = { viewModel.reportVisiblePageForTab(MainViewModel.TAB_SEARCH, it) }
+                                )
+                            } else if (isMasonry) {
                                 var lastReplaceEpochInBranch by remember { mutableIntStateOf(searchPagination.replaceEpoch) }
                                 LaunchedEffect(searchPagination.replaceEpoch) {
                                     if (lastReplaceEpochInBranch != searchPagination.replaceEpoch) {
@@ -1595,14 +2033,16 @@ fun HomeScreen(
                                     }
                                 }
                                 SideEffect {
-                                    scrollers[2] = { searchStaggeredState.animateScrollToItem(0) }
+                                    scrollers[MainViewModel.TAB_SEARCH] = { searchStaggeredState.animateScrollToItem(0) }
                                 }
-                                LiveScrollSourceEffect(register = { source -> registerScrollSource(2, source) }) {
+                                LiveScrollSourceEffect(register = { source -> registerScrollSource(MainViewModel.TAB_SEARCH, source) }) {
                                     searchStaggeredState.firstVisibleItemIndex to searchStaggeredState.firstVisibleItemScrollOffset
                                 }
-                                DisposableEffect(Unit) { onDispose { scrollers.keys.remove(2) } }
+                                DisposableEffect(Unit) { onDispose { scrollers.keys.remove(MainViewModel.TAB_SEARCH) } }
                                 val timelineHandle = remember(searchStaggeredState) { lazyStaggeredHandle(searchStaggeredState) }
-                                val timelineNodes = remember(searchSubmissions) { buildTimelineNodes(searchSubmissions) }
+                                val timelineNodes = remember(searchSubmissions, searchIndexMap) {
+                                    buildTimelineNodes(searchSubmissions, indexMap = searchIndexMap)
+                                }
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = searchColumnsPref, isList = isList)
                                 val searchThumbCtx = remember(searchPagination.contextKey, searchPagination.currentPage) {
                                     searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
@@ -1612,7 +2052,7 @@ fun HomeScreen(
                                 CompositionLocalProvider(
                                     LocalEstimatedCardWidthPx provides cardWidthPx,
                                     com.furflix.app.ui.components.LocalGalleryThumbContext provides searchThumbCtx,
-                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == 2),
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == MainViewModel.TAB_SEARCH),
                                     com.furflix.app.translate.ui.LocalTranslationScrolling provides searchStaggeredState.isScrollInProgress
                                 ) {
                                 GalleryScrollMemory(
@@ -1621,8 +2061,9 @@ fun HomeScreen(
                                     nodes = timelineNodes,
                                     page = searchPagination.loadedStartPage,
                                     submissions = searchSubmissions,
+                                    indexMap = searchIndexMap,
                                     resetEpoch = searchResetEpoch,
-                                    detailSourceKey = "main_tab_2",
+                                    detailSourceKey = "main_tab_${MainViewModel.TAB_SEARCH}",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalStaggeredGrid(
@@ -1639,32 +2080,56 @@ fun HomeScreen(
                                     verticalItemSpacing = itemSpacing
                                 ) {
                                     staggeredItems(
-                                        items = searchSubmissions,
-                                        key = { it.id },
-                                        contentType = { "submission" }
-                                    ) { submission ->
-                                        SubmissionCard(
-                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
-                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
-                                            modifier = Modifier,
-                                            submission = submission,
-                                            onClick = {
-                    if (pageSelectionActive) {
-                        SelectionStore.toggle(pageSource, submission.id)
-                    } else {
-                        viewModel.prefetchSubmission(submission.id)
-                        onNavigateToPost(submission.id)
-                    }
-                },
-                selectionActive = pageSelectionActive,
-                isSelected = pageSelectionActive && selection.ids.contains(submission.id),
-                onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
-                                            showTitle = searchShowTitles,
-                                            compact = true,
-                                            ratio = submission.thumbnailWidthOnHeightRatio,
-                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                            onAuthorClick = { onNavigateToUser(it) }
-                                        )
+                                        items = searchIndexMap.entries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> StaggeredGridItemSpan.FullLine
+                                                is GalleryFeedEntry.Work -> StaggeredGridItemSpan.SingleLane
+                                            }
+                                        },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is GalleryFeedEntry.Work -> "submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                            is GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(searchPagination.contextKey, entry.page) {
+                                                    searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    SubmissionCard(
+                                                        modifier = Modifier,
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (pageSelectionActive) {
+                                                                SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                viewModel.prefetchSubmission(submission.id)
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        selectionActive = pageSelectionActive,
+                                                        isSelected = pageSelectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
+                                                        showTitle = searchShowTitles,
+                                                        compact = true,
+                                                        ratio = submission.thumbnailWidthOnHeightRatio,
+                                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     item(
                                         span = StaggeredGridItemSpan.FullLine,
@@ -1673,10 +2138,10 @@ fun HomeScreen(
                                     ) {
                                         GalleryPageFooter(
                                             state = searchPagination,
-                                            onPrevPage = { viewModel.prevPageForTab(2) },
-                                            onNextPage = { viewModel.nextPageForTab(2) },
+                                            onPrevPage = { viewModel.prevPageForTab(MainViewModel.TAB_SEARCH) },
+                                            onNextPage = { viewModel.nextPageForTab(MainViewModel.TAB_SEARCH) },
                                             autoAppendEnabled = autoAppendNextPage,
-                                            onRetryAppend = { viewModel.appendNextPageForTab(2) }
+                                            onRetryAppend = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
                                         )
                                     }
                                 }
@@ -1685,22 +2150,31 @@ fun HomeScreen(
                                 ViewportStatsWarmEffect(
                                     submissions = searchSubmissions,
                                     handle = timelineHandle,
-                                    active = (selectedTab == 2),
+                                    indexMap = searchIndexMap,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
                                 )
                                 AutoAppendNextPageEffect(
                                     enabled = autoAppendNextPage,
-                                    active = (selectedTab == 2),
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
                                     state = searchPagination,
                                     handle = timelineHandle,
                                     itemCount = searchSubmissions.size,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(2) }
+                                    indexMap = searchIndexMap,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                )
+                                VisiblePageTrackerEffect(
+                                    handle = timelineHandle,
+                                    indexMap = searchIndexMap,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
+                                    onVisiblePageChanged = { viewModel.reportVisiblePageForTab(MainViewModel.TAB_SEARCH, it) }
                                 )
                                 MasonryPrefetchEffect(
                                     submissions = searchSubmissions,
                                     gridState = searchStaggeredState,
-                                    active = selectedTab == 2,
-                                    laneCount = estimatedMasonryLanes
+                                    active = selectedTab == MainViewModel.TAB_SEARCH,
+                                    laneCount = estimatedMasonryLanes,
+                                    indexMap = searchIndexMap
                                 )
                             } else {
                                 var lastReplaceEpochInBranch by remember { mutableIntStateOf(searchPagination.replaceEpoch) }
@@ -1711,14 +2185,16 @@ fun HomeScreen(
                                     }
                                 }
                                 SideEffect {
-                                    scrollers[2] = { searchGridState.animateScrollToItem(0) }
+                                    scrollers[MainViewModel.TAB_SEARCH] = { searchGridState.animateScrollToItem(0) }
                                 }
-                                LiveScrollSourceEffect(register = { source -> registerScrollSource(2, source) }) {
+                                LiveScrollSourceEffect(register = { source -> registerScrollSource(MainViewModel.TAB_SEARCH, source) }) {
                                     searchGridState.firstVisibleItemIndex to searchGridState.firstVisibleItemScrollOffset
                                 }
-                                DisposableEffect(Unit) { onDispose { scrollers.keys.remove(2) } }
+                                DisposableEffect(Unit) { onDispose { scrollers.keys.remove(MainViewModel.TAB_SEARCH) } }
                                 val timelineHandle = remember(searchGridState) { lazyGridHandle(searchGridState) }
-                                val timelineNodes = remember(searchSubmissions) { buildTimelineNodes(searchSubmissions) }
+                                val timelineNodes = remember(searchSubmissions, searchIndexMap) {
+                                    buildTimelineNodes(searchSubmissions, indexMap = searchIndexMap)
+                                }
                                 val cardWidthPx = rememberEstimatedCardWidthPx(columnsPref = searchColumnsPref, isList = isList)
                                 val searchThumbCtx = remember(searchPagination.contextKey, searchPagination.currentPage) {
                                     searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
@@ -1728,7 +2204,7 @@ fun HomeScreen(
                                 CompositionLocalProvider(
                                     LocalEstimatedCardWidthPx provides cardWidthPx,
                                     com.furflix.app.ui.components.LocalGalleryThumbContext provides searchThumbCtx,
-                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == 2),
+                                    com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == MainViewModel.TAB_SEARCH),
                                     com.furflix.app.translate.ui.LocalTranslationScrolling provides searchGridState.isScrollInProgress
                                 ) {
                                 GalleryScrollMemory(
@@ -1737,8 +2213,9 @@ fun HomeScreen(
                                     nodes = timelineNodes,
                                     page = searchPagination.loadedStartPage,
                                     submissions = searchSubmissions,
+                                    indexMap = searchIndexMap,
                                     resetEpoch = searchResetEpoch,
-                                    detailSourceKey = "main_tab_2",
+                                    detailSourceKey = "main_tab_${MainViewModel.TAB_SEARCH}",
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                 LazyVerticalGrid(
@@ -1755,31 +2232,55 @@ fun HomeScreen(
                                     verticalArrangement = Arrangement.spacedBy(itemSpacing)
                                 ) {
                                     items(
-                                        items = searchSubmissions,
-                                        key = { it.id },
-                                        contentType = { "submission" }
-                                    ) { submission ->
-                                        SubmissionCard(
-                                            // 刷新整表替换时不做位移动画:key=id 稳定,animateItem 会把
-                                            // 新列表插入头部造成的全体位移放大成"缩略图乱动"
-                                            modifier = Modifier,
-                                            submission = submission,
-                                            onClick = {
-                    if (pageSelectionActive) {
-                        SelectionStore.toggle(pageSource, submission.id)
-                    } else {
-                        viewModel.prefetchSubmission(submission.id)
-                        onNavigateToPost(submission.id)
-                    }
-                },
-                selectionActive = pageSelectionActive,
-                isSelected = pageSelectionActive && selection.ids.contains(submission.id),
-                onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
-                                            showTitle = searchShowTitles,
-                                            compact = !isList,
-                                            stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
-                                            onAuthorClick = { onNavigateToUser(it) }
-                                        )
+                                        items = searchIndexMap.entries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> GridItemSpan(maxLineSpan)
+                                                is GalleryFeedEntry.Work -> GridItemSpan(1)
+                                            }
+                                        },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryFeedEntry.PageDivider -> "page_divider"
+                                                is GalleryFeedEntry.Work -> "submission"
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryFeedEntry.PageDivider -> GalleryPageDivider(nextPage = entry.toPage)
+                                            is GalleryFeedEntry.Work -> {
+                                                val submission = entry.submission
+                                                val itemThumbCtx = remember(searchPagination.contextKey, entry.page) {
+                                                    searchPagination.contextKey.takeIf { it.isNotEmpty() }?.let {
+                                                        com.furflix.app.ui.components.GalleryThumbContext(it, entry.page)
+                                                    }
+                                                }
+                                                CompositionLocalProvider(
+                                                    com.furflix.app.ui.components.LocalGalleryThumbContext provides itemThumbCtx
+                                                ) {
+                                                    SubmissionCard(
+                                                        modifier = Modifier,
+                                                        submission = submission,
+                                                        onClick = {
+                                                            if (pageSelectionActive) {
+                                                                SelectionStore.toggle(pageSource, submission.id)
+                                                            } else {
+                                                                viewModel.prefetchSubmission(submission.id)
+                                                                onNavigateToPost(submission.id)
+                                                            }
+                                                        },
+                                                        selectionActive = pageSelectionActive,
+                                                        isSelected = pageSelectionActive && selection.ids.contains(submission.id),
+                                                        onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
+                                                        showTitle = searchShowTitles,
+                                                        compact = !isList,
+                                                        stats = com.furflix.app.ui.components.rememberCardStats(cardStats, submission.id),
+                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     item(
                                         span = { GridItemSpan(maxLineSpan) },
@@ -1788,10 +2289,10 @@ fun HomeScreen(
                                     ) {
                                         GalleryPageFooter(
                                             state = searchPagination,
-                                            onPrevPage = { viewModel.prevPageForTab(2) },
-                                            onNextPage = { viewModel.nextPageForTab(2) },
+                                            onPrevPage = { viewModel.prevPageForTab(MainViewModel.TAB_SEARCH) },
+                                            onNextPage = { viewModel.nextPageForTab(MainViewModel.TAB_SEARCH) },
                                             autoAppendEnabled = autoAppendNextPage,
-                                            onRetryAppend = { viewModel.appendNextPageForTab(2) }
+                                            onRetryAppend = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
                                         )
                                     }
                                 }
@@ -1800,28 +2301,36 @@ fun HomeScreen(
                                 ViewportStatsWarmEffect(
                                     submissions = searchSubmissions,
                                     handle = timelineHandle,
-                                    active = (selectedTab == 2),
+                                    indexMap = searchIndexMap,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
                                     onWarmVisibleIds = viewModel::warmVisibleStats
                                 )
                                 AutoAppendNextPageEffect(
                                     enabled = autoAppendNextPage,
-                                    active = (selectedTab == 2),
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
                                     state = searchPagination,
                                     handle = timelineHandle,
                                     itemCount = searchSubmissions.size,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(2) }
+                                    indexMap = searchIndexMap,
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                )
+                                VisiblePageTrackerEffect(
+                                    handle = timelineHandle,
+                                    indexMap = searchIndexMap,
+                                    active = (selectedTab == MainViewModel.TAB_SEARCH),
+                                    onVisiblePageChanged = { viewModel.reportVisiblePageForTab(MainViewModel.TAB_SEARCH, it) }
                                 )
                             }
                         }
                         }
                         }
                     }
-                    3 -> {
+                    MainViewModel.TAB_PROFILE -> {
                         LaunchedEffect(isLoggedIn) {
                             watchlistViewModel.refreshIfNeeded()
                         }
                         CompositionLocalProvider(
-                            com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == 3)
+                            com.furflix.app.translate.ui.LocalTranslationActive provides (selectedTab == MainViewModel.TAB_PROFILE)
                         ) {
                         ProfileScreen(
                             viewMode = viewMode,
@@ -1845,7 +2354,7 @@ fun HomeScreen(
                             onNavigateToFavoritesPost = onNavigateToFavoritesPost,
                             onOpenCollectedFavorites = onOpenCollectedFavorites,
                             scrollToTopTrigger = profileScrollToTopTrigger,
-                            onRegisterScrollSource = { source -> registerScrollSource(3, source) },
+                            onRegisterScrollSource = { source -> registerScrollSource(MainViewModel.TAB_PROFILE, source) },
                             barsVisible = barsVisible,
                             topClearance = topBarClearance,
                             onMyFavoritesActiveChanged = { profileFavoritesActive = it },
@@ -1853,6 +2362,7 @@ fun HomeScreen(
                         )
                         }
                     }
+                }
                 }
             }
             } // close Box(nestedScroll)
@@ -1922,7 +2432,7 @@ fun HomeScreen(
                     backdrop = if (glassEnabled) pageBackdrop else null,
                     onTabSelected = { index ->
                         if (selectedTab == index) {
-                            if (index == 3) {
+                            if (index == MainViewModel.TAB_PROFILE) {
                                 profileScrollToTopTrigger++
                             } else {
                                 coroutineScope.launch {
@@ -1935,8 +2445,14 @@ fun HomeScreen(
                             viewModel.setSelectedTab(index)
                             if (index !in loadedTabs) {
                                 when (index) {
-                                    0 -> if (viewModel.browseSubmissions.value.isEmpty()) viewModel.loadBrowse(allowCacheRestore = true)
-                                    1 -> if (viewModel.latestSubmissions.value.isEmpty()) viewModel.loadLatest(allowCacheRestore = true)
+                                    MainViewModel.TAB_BROWSE -> {
+                                        val isEmpty = if (browseFeedMode == BrowseFeedMode.FOLLOWING) {
+                                            viewModel.latestSubmissions.value.isEmpty()
+                                        } else {
+                                            viewModel.browseSubmissions.value.isEmpty()
+                                        }
+                                        if (isEmpty) viewModel.loadBrowse(allowCacheRestore = true)
+                                    }
                                     else -> Unit
                                 }
                                 loadedTabs.add(index)
@@ -1950,10 +2466,13 @@ fun HomeScreen(
 
     val activeTab = selectedTab
     val activePaginationState = when (activeTab) {
-        0 -> if (browsePagination.contextKey.isNotEmpty() && !(browseLoading && browseSubmissions.isEmpty())) browsePagination else null
-        1 -> if (isLoggedIn && latestPagination.contextKey.isNotEmpty() && !(latestLoading && latestSubmissions.isEmpty())) latestPagination else null
-        2 -> if (hasSearched && searchPagination.contextKey.isNotEmpty() && !(searchLoading && searchSubmissions.isEmpty())) searchPagination else null
-        3 -> if (profileFavoritesActive && favoritesPagination.contextKey.isNotEmpty() && !(watchlistIsLoading && favoritesList.isEmpty())) favoritesPagination else null
+        MainViewModel.TAB_BROWSE -> if (browseFeedMode == BrowseFeedMode.FOLLOWING) {
+            if (isLoggedIn && latestPagination.contextKey.isNotEmpty() && !(latestLoading && latestSubmissions.isEmpty())) latestPagination else null
+        } else {
+            if (browsePagination.contextKey.isNotEmpty() && !(browseLoading && browseSubmissions.isEmpty())) browsePagination else null
+        }
+        MainViewModel.TAB_SEARCH -> if (hasSearched && searchPagination.contextKey.isNotEmpty() && !(searchLoading && searchSubmissions.isEmpty())) searchPagination else null
+        MainViewModel.TAB_PROFILE -> if (profileFavoritesActive && favoritesPagination.contextKey.isNotEmpty() && !(watchlistIsLoading && favoritesList.isEmpty())) favoritesPagination else null
         else -> null
     }
     if (activePaginationState != null) {
@@ -1969,22 +2488,22 @@ fun HomeScreen(
                 coroutineScope.launch { repository.saveGalleryPagerCollapsed(!pagerCollapsed) }
             },
             onPrevPage = {
-                if (activeTab == 3) watchlistViewModel.prevFavoritesPage()
+                if (activeTab == MainViewModel.TAB_PROFILE) watchlistViewModel.prevFavoritesPage()
                 else viewModel.prevPageForTab(activeTab)
             },
             onNextPage = {
-                if (activeTab == 3) watchlistViewModel.nextFavoritesPage()
+                if (activeTab == MainViewModel.TAB_PROFILE) watchlistViewModel.nextFavoritesPage()
                 else viewModel.nextPageForTab(activeTab)
             },
             onJumpToPage = { targetPage ->
-                if (activeTab == 3) watchlistViewModel.jumpToFavoritesPage(targetPage)
+                if (activeTab == MainViewModel.TAB_PROFILE) watchlistViewModel.jumpToFavoritesPage(targetPage)
                 else viewModel.jumpToPageForTab(activeTab, targetPage)
             },
             onPreloadCountChange = { count ->
                 coroutineScope.launch { repository.savePreloadPageCount(count) }
             },
             onPreloadClick = {
-                if (activeTab == 3) {
+                if (activeTab == MainViewModel.TAB_PROFILE) {
                     if (activePaginationState.isPreloading) watchlistViewModel.cancelFavoritesPreload()
                     else watchlistViewModel.preloadNextFavoritesPages(preloadPageCount)
                 } else {
@@ -1993,15 +2512,15 @@ fun HomeScreen(
                 }
             },
             onPreloadCurrentPage = {
-                if (activeTab == 3) watchlistViewModel.preloadCurrentFavoritesPage()
+                if (activeTab == MainViewModel.TAB_PROFILE) watchlistViewModel.preloadCurrentFavoritesPage()
                 else viewModel.preloadCurrentPageForTab(activeTab)
             },
             onRetryError = {
-                if (activeTab == 3) watchlistViewModel.retryFavoritesFailure()
+                if (activeTab == MainViewModel.TAB_PROFILE) watchlistViewModel.retryFavoritesFailure()
                 else viewModel.retryTabFailure(activeTab)
             },
             onDismissError = {
-                if (activeTab == 3) watchlistViewModel.clearFavoritesPreloadError()
+                if (activeTab == MainViewModel.TAB_PROFILE) watchlistViewModel.clearFavoritesPreloadError()
                 else viewModel.clearPreloadErrorForTab(activeTab)
             },
             backdrop = if (glassEnabled) pageBackdrop else null,
@@ -2178,6 +2697,7 @@ private fun BrowseImpressionEffect(
     submissions: List<Submission>,
     handle: com.furflix.app.ui.components.GalleryScrollHandle,
     indexOffset: Int,
+    indexMap: GalleryLayoutIndexMap? = null,
     sessionKey: Int,
     active: Boolean,
     onImpressions: (List<Submission>) -> Unit
@@ -2185,6 +2705,7 @@ private fun BrowseImpressionEffect(
     val reported = remember(sessionKey) { mutableSetOf<String>() }
     val latestSubmissions by rememberUpdatedState(submissions)
     val latestOffset by rememberUpdatedState(indexOffset)
+    val latestIndexMap by rememberUpdatedState(indexMap)
     val latestCallback by rememberUpdatedState(onImpressions)
     LaunchedEffect(active, handle, sessionKey) {
         if (!active) return@LaunchedEffect
@@ -2197,9 +2718,10 @@ private fun BrowseImpressionEffect(
             val list = latestSubmissions
             if (list.isEmpty()) return@collectLatest
             val offset = latestOffset
+            val map = latestIndexMap
             val fresh = buildList {
                 for (idx in indices) {
-                    val subIdx = idx - offset
+                    val subIdx = map?.lazyIndexToSubmissionIndex(idx) ?: (idx - offset)
                     val sub = list.getOrNull(subIdx) ?: continue
                     if (sub.id.isNotBlank() && reported.add(sub.id)) add(sub)
                 }
@@ -2221,7 +2743,8 @@ private fun MasonryPrefetchEffect(
     gridState: LazyStaggeredGridState,
     active: Boolean,
     laneCount: Int,
-    indexOffset: Int = 0
+    indexOffset: Int = 0,
+    indexMap: GalleryLayoutIndexMap? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -2229,6 +2752,7 @@ private fun MasonryPrefetchEffect(
     val thumbFidelity = com.furflix.app.ui.components.thumbnailFidelity()
     val latestSubmissions by rememberUpdatedState(submissions)
     val latestIndexOffset by rememberUpdatedState(indexOffset)
+    val latestIndexMap by rememberUpdatedState(indexMap)
     LaunchedEffect(active, gridState, laneCount, quality, thumbFidelity) {
         if (!active) return@LaunchedEffect
         val lanes = laneCount.coerceAtLeast(1)
@@ -2239,15 +2763,21 @@ private fun MasonryPrefetchEffect(
             ).coerceAtLeast(320f) / lanes
         val loader = ImageLoaderFactory.getInstance(context)
         snapshotFlow {
-            val lastIdx = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            gridState.isScrollInProgress to lastIdx
-        }.collectLatest { (scrolling, lastIdx) ->
-            if (scrolling || lastIdx < 0) return@collectLatest
+            val visible = gridState.layoutInfo.visibleItemsInfo.map { it.index }
+            gridState.isScrollInProgress to visible
+        }.collectLatest { (scrolling, visibleIndices) ->
+            if (scrolling || visibleIndices.isEmpty()) return@collectLatest
             if (!com.furflix.app.data.lifecycle.AppLifecycleTracker.isForeground.value) return@collectLatest
             delay(550L)
             val list = latestSubmissions
             if (list.isEmpty()) return@collectLatest
-            val from = (lastIdx - latestIndexOffset + 1).coerceIn(0, list.size)
+            val map = latestIndexMap
+            val lastSubIdx = if (map != null) {
+                visibleIndices.mapNotNull { map.lazyIndexToSubmissionIndex(it) }.maxOrNull() ?: -1
+            } else {
+                (visibleIndices.lastOrNull() ?: -1) - latestIndexOffset
+            }
+            val from = (lastSubIdx + 1).coerceIn(0, list.size)
             val to = (from + 4).coerceAtMost(list.size)
             for (i in from until to) {
                 val sub = list[i]

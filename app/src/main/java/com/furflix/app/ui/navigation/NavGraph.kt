@@ -64,9 +64,11 @@ object Routes {
         "user/{username}?folderId={folderId}&folderName={folderName}&folderGroup={folderGroup}&folderHref={folderHref}&folderCount={folderCount}&tab={tab}"
     const val TAG_SEARCH = "tag_search/{tag}"
     const val JOURNAL = "journal/{journalId}"
+    const val COMIC_READER = "comic_reader/{postId}"
     const val ABOUT_DEVELOPER = "about_developer"
 
     fun postDetail(postId: String, source: String = "main") = "post/$postId/$source"
+    fun comicReader(postId: String) = "comic_reader/$postId"
     fun userProfile(
         username: String,
         folder: com.furflix.app.data.model.GalleryFolder? = null,
@@ -367,9 +369,14 @@ fun FurFlixNavGraph(
                 onLoadMore = {}
             } else {
                 val selTab = mainViewModel.selectedTab.collectAsState().value
+                val feedMode = mainViewModel.browseFeedMode.collectAsState().value
                 submissions = when (selTab) {
-                    2 -> mainViewModel.searchSubmissions.collectAsState().value
-                    1 -> mainViewModel.latestSubmissions.collectAsState().value
+                    MainViewModel.TAB_SEARCH -> mainViewModel.searchSubmissions.collectAsState().value
+                    MainViewModel.TAB_BROWSE -> if (feedMode == com.furflix.app.data.model.BrowseFeedMode.FOLLOWING) {
+                        mainViewModel.latestSubmissions.collectAsState().value
+                    } else {
+                        mainViewModel.browseSubmissions.collectAsState().value
+                    }
                     else -> mainViewModel.browseSubmissions.collectAsState().value
                 }
                 onLoadMore = {}
@@ -426,7 +433,25 @@ fun FurFlixNavGraph(
                     if (tokens.none { it.removePrefix("!") == tag }) tokens.add(tag)
                     navController.navigate(Routes.tagSearch("@keywords ${tokens.joinToString(" ")}"))
                 },
+                onOpenComicReader = { id ->
+                    navController.navigate(Routes.comicReader(id))
+                },
                 viewModel = mainViewModel
+            )
+        }
+
+        composable(
+            route = Routes.COMIC_READER,
+            arguments = listOf(navArgument("postId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
+            val postId = backStackEntry.arguments?.getString("postId") ?: return@composable
+            ComicWaterfallReaderScreen(
+                startPostId = postId,
+                viewModel = mainViewModel,
+                onBack = { navController.popBackStack() },
+                onOpenPostDetail = { id -> navController.navigate(Routes.postDetail(id, "main")) },
+                onNavigateToUser = { username -> navController.navigate(Routes.userProfile(username)) }
             )
         }
 

@@ -45,6 +45,8 @@ object LocalRecommendationEngine {
     private const val MS_PER_DAY = 86_400_000.0
     private const val GENERIC_TAG_PENALTY = 0.25
     private const val MAX_COOCCUR_TAGS_PER_SEED = 15
+    private const val MAX_COOCCUR_SEEDS = 2_000
+    private const val MIN_COOCCUR_DECAY = 0.08
     private const val COOCCUR_SCALE = 0.18
     private const val ARTIST_AFFINITY_SCALE = 1.1
     private const val TYPE_AFFINITY_SCALE = 0.25
@@ -229,6 +231,7 @@ object LocalRecommendationEngine {
         val strongArtistTimes = HashMap<String, MutableList<Long>>()
         val bounceSeeds = ArrayList<RecommendationSeed>()
         var signalCount = 0
+        var cooccurBudgetRemaining = MAX_COOCCUR_SEEDS
 
         for (seed in seeds) {
             val cleanId = seed.submissionId?.trim()?.takeIf { it.isNotEmpty() }
@@ -319,18 +322,21 @@ object LocalRecommendationEngine {
                     if (isStrong) strongTagTimes.getOrPut(tag) { ArrayList(2) }.add(effectiveTs)
                     blendedLocal.add(tag to (LONG_TERM_BLEND * lw + SHORT_TERM_BLEND * sw))
                 }
-                val topLocal = blendedLocal
-                    .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
-                    .take(MAX_COOCCUR_TAGS_PER_SEED)
-                for (i in topLocal.indices) {
-                    val (tagA, wA) = topLocal[i]
-                    for (j in i + 1 until topLocal.size) {
-                        val (tagB, wB) = topLocal[j]
-                        val pairW = sqrt(wA * wB)
-                        val mapA = cooccur.getOrPut(tagA) { HashMap() }
-                        val mapB = cooccur.getOrPut(tagB) { HashMap() }
-                        mapA[tagB] = (mapA[tagB] ?: 0.0) + pairW
-                        mapB[tagA] = (mapB[tagA] ?: 0.0) + pairW
+                if (cooccurBudgetRemaining > 0 && blendDecay >= MIN_COOCCUR_DECAY && blendedLocal.size >= 2) {
+                    cooccurBudgetRemaining--
+                    val topLocal = blendedLocal
+                        .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
+                        .take(MAX_COOCCUR_TAGS_PER_SEED)
+                    for (i in topLocal.indices) {
+                        val (tagA, wA) = topLocal[i]
+                        for (j in i + 1 until topLocal.size) {
+                            val (tagB, wB) = topLocal[j]
+                            val pairW = sqrt(wA * wB)
+                            val mapA = cooccur.getOrPut(tagA) { HashMap() }
+                            val mapB = cooccur.getOrPut(tagB) { HashMap() }
+                            mapA[tagB] = (mapA[tagB] ?: 0.0) + pairW
+                            mapB[tagA] = (mapB[tagA] ?: 0.0) + pairW
+                        }
                     }
                 }
             }

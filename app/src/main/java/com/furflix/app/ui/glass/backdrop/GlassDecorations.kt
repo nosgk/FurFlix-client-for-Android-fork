@@ -102,28 +102,44 @@ internal class ShapeProvider(val shapeBlock: () -> Shape) {
     val innerShape: Shape
         get() = shapeBlock()
 
-    val shape: Shape = object : Shape {
+    val shape: Shape = CachedShape(this)
+
+    private fun resolveOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val currentShape = shapeBlock()
+        if (cachedShape != currentShape) {
+            cachedShape = currentShape
+            cachedOutline = null
+        }
+        val outline = cachedOutline
+        if (outline == null || cachedSize != size || cachedLayoutDirection != layoutDirection || cachedDensity != density.density) {
+            cachedSize = size
+            cachedLayoutDirection = layoutDirection
+            cachedDensity = density.density
+            return currentShape.createOutline(size, layoutDirection, density).also {
+                cachedOutline = it
+            }
+        }
+        return outline
+    }
+
+    private class CachedShape(private val provider: ShapeProvider) : Shape {
         override fun createOutline(
             size: Size,
             layoutDirection: LayoutDirection,
             density: Density
-        ): Outline {
-            val currentShape = shapeBlock()
-            if (cachedShape != currentShape) {
-                cachedShape = currentShape
-                cachedOutline = null
-            }
-            val outline = cachedOutline
-            if (outline == null || cachedSize != size || cachedLayoutDirection != layoutDirection || cachedDensity != density.density) {
-                cachedSize = size
-                cachedLayoutDirection = layoutDirection
-                cachedDensity = density.density
-                return currentShape.createOutline(size, layoutDirection, density).also {
-                    cachedOutline = it
-                }
-            }
-            return outline
+        ): Outline = provider.resolveOutline(size, layoutDirection, density)
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is CachedShape) return false
+            return provider == other.provider
         }
+
+        override fun hashCode(): Int = provider.hashCode()
     }
 
     override fun equals(other: Any?): Boolean {
@@ -457,7 +473,7 @@ internal class HighlightNode(
         paint.setBlurRadius(highlight.blurRadius.toPx())
         if (isRuntimeShaderSupported()) {
             val shader = with(highlight.style) {
-                createShader(shape = shapeProvider.shape, runtimeShaderCache = runtimeShaderCache)
+                createShader(shape = shapeProvider.innerShape, runtimeShaderCache = runtimeShaderCache)
             }
             paint.setGlassRuntimeShader(shader)
         }
@@ -641,6 +657,10 @@ internal class InnerShadowNode(
     private val paint = Paint()
     private var clipPath: Path? = null
     private var prevRadius: Float = Float.NaN
+    private var recordedOutline: Outline? = null
+    private var recordedSize: Size = Size.Unspecified
+    private var recordedShadow: InnerShadow? = null
+    private var recordedDensity: Float = 0f
 
     override fun ContentDrawScope.draw() {
         drawContent()
@@ -661,7 +681,6 @@ internal class InnerShadowNode(
             null
         }
 
-        paint.color = currentShadow.color
         layer.alpha = currentShadow.alpha.coerceIn(0f, 1f)
         layer.blendMode = currentShadow.blendMode
         if (prevRadius != radius) {
@@ -672,15 +691,22 @@ internal class InnerShadowNode(
             }
             prevRadius = radius
         }
-        layer.record {
-            val canvas = drawContext.canvas
-            canvas.save()
-            canvas.clipOutline(outline, path)
-            canvas.drawOutline(outline, paint)
-            canvas.translate(offsetX, offsetY)
-            canvas.drawOutline(outline, ShadowMaskPaint)
-            canvas.translate(-offsetX, -offsetY)
-            canvas.restore()
+        if (outline != recordedOutline || size != recordedSize || currentShadow != recordedShadow || density != recordedDensity) {
+            recordedOutline = outline
+            recordedSize = size
+            recordedShadow = currentShadow
+            recordedDensity = density
+            paint.color = currentShadow.color
+            layer.record {
+                val canvas = drawContext.canvas
+                canvas.save()
+                canvas.clipOutline(outline, path)
+                canvas.drawOutline(outline, paint)
+                canvas.translate(offsetX, offsetY)
+                canvas.drawOutline(outline, ShadowMaskPaint)
+                canvas.translate(-offsetX, -offsetY)
+                canvas.restore()
+            }
         }
 
         val canvas = drawContext.canvas
@@ -703,5 +729,9 @@ internal class InnerShadowNode(
         }
         clipPath = null
         prevRadius = Float.NaN
+        recordedOutline = null
+        recordedSize = Size.Unspecified
+        recordedShadow = null
+        recordedDensity = 0f
     }
 }

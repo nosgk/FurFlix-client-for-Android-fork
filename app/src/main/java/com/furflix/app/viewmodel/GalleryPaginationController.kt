@@ -12,6 +12,7 @@ import com.furflix.app.data.local.ThumbnailWarmingSpec
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.CachedGalleryPage
 import com.furflix.app.data.model.GalleryPagePayload
+import com.furflix.app.data.model.GalleryPageRange
 import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
@@ -79,7 +80,10 @@ class GalleryPaginationController(
     }
 
     private var activePage = 1
+    private var visiblePage = 1
     private var loadedStartPage = 1
+    private val stitchedRanges = ArrayList<GalleryPageRange>()
+    private val seenSubmissionIds = LinkedHashSet<String>()
     private var isPageLoading = false
     private var isAppendingNextPage = false
     private var replaceEpoch = 0
@@ -135,7 +139,10 @@ class GalleryPaginationController(
         currentContextKey = contextKey
         currentMode = mode
         activePage = 1
+        visiblePage = 1
         loadedStartPage = 1
+        stitchedRanges.clear()
+        seenSubmissionIds.clear()
         isPageLoading = false
         isAppendingNextPage = false
         replaceEpoch++
@@ -149,6 +156,76 @@ class GalleryPaginationController(
         preloadError = null
         lastFailedAction = null
         emitState()
+    }
+
+    /**
+     * Updates the real-time visible page reported by the viewport tracker when continuous
+     * paging ("连页") spans multiple pages, without altering [activePage] (the loaded tail page).
+     */
+    fun reportVisiblePage(page: Int) {
+        val clamped = page.coerceIn(loadedStartPage.coerceAtMost(activePage), activePage.coerceAtLeast(1))
+        if (clamped == visiblePage) return
+        visiblePage = clamped
+        val current = _state.value
+        if (current.contextKey == currentContextKey) {
+            _state.value = current.copy(visiblePage = clamped)
+        }
+    }
+
+    private fun resetStitchedRanges(payload: GalleryPagePayload) {
+        seenSubmissionIds.clear()
+        stitchedRanges.clear()
+        val dedupedCount = payload.submissions.count { seenSubmissionIds.add(it.id) }
+        if (dedupedCount > 0) {
+            stitchedRanges.add(GalleryPageRange(payload.page, 0, dedupedCount))
+        }
+        visiblePage = payload.page
+    }
+
+    private fun appendStitchedRange(payload: GalleryPagePayload) {
+        val startIndex = seenSubmissionIds.size
+        val addedCount = payload.submissions.count { seenSubmissionIds.add(it.id) }
+        if (addedCount > 0) {
+            stitchedRanges.add(GalleryPageRange(payload.page, startIndex, addedCount))
+        }
+    }
+
+    fun hasCachedPage(contextKey: String, page: Int): Boolean =
+        contextKey.isNotEmpty() && cache.getPage(contextKey, page) != null
+
+    fun getAllCachedSubmissionIds(): Set<String> =
+        if (currentContextKey.isEmpty()) emptySet() else cache.getAllSubmissionIds(currentContextKey)
+
+    /**
+     * Prepends a freshly refreshed full Page 1 into the current context, shifting all
+     * previously cached pages `n -> n + 1` (used by "For You" refresh so old Page 1 moves
+     * immediately to Page 2 without refetching).
+     */
+    fun prependRefreshedFirstPage(freshPayload: GalleryPagePayload) {
+        val ctxKey = currentContextKey
+        if (ctxKey.isEmpty()) return
+        cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
+        pageJob?.cancel()
+        isAppendingNextPage = false
+        isPageLoading = false
+        preloadError = null
+        reachedEndByPreload = false
+        val inserted = cache.prependFreshPageAndShift(ctxKey, freshPayload.copy(page = 1))
+        if (reachedEndAtPage != null) {
+            reachedEndAtPage = reachedEndAtPage!! + 1
+        }
+        activePage = 1
+        loadedStartPage = 1
+        replaceEpoch++
+        GalleryPageCache.persistAsync(context)
+        val appliedPayload = inserted.toPayload()
+        resetStitchedRanges(appliedPayload)
+        onFirstPageFetchedFromNetwork?.invoke(appliedPayload)
+        onPageApplied(appliedPayload)
+        onLoadingChanged(false)
+        emitState()
+        syncExistingCachedThumbsAsync(ctxKey, 1, appliedPayload.submissions)
     }
 
     fun seedFromCacheStore(contextKey: String, snapshot: ListCacheStore.CachedListSnapshot) {
@@ -172,6 +249,7 @@ class GalleryPaginationController(
             activePage = 1
             loadedStartPage = 1
             isAppendingNextPage = false
+            resetStitchedRanges(payload)
             onPageApplied(payload)
             emitState()
             syncExistingCachedThumbsAsync(contextKey, payload.page, payload.submissions)
@@ -207,6 +285,7 @@ class GalleryPaginationController(
                 isPageLoading = false
                 onLoadingChanged(false)
                 val cachedPayload = cached.toPayload()
+                resetStitchedRanges(cachedPayload)
                 onPageApplied(cachedPayload)
                 emitState()
                 syncExistingCachedThumbsAsync(ctxKey, targetPage, cachedPayload.submissions)
@@ -263,6 +342,7 @@ class GalleryPaginationController(
                 if (payload.page == 1) {
                     onFirstPageFetchedFromNetwork?.invoke(payload)
                 }
+                resetStitchedRanges(payload)
                 onPageApplied(payload)
                 syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
                 if (!payload.hasNext && cache.getCachedPageNumbersSet(ctxKey).containsAll((1..payload.page).toList())) {
@@ -306,8 +386,10 @@ class GalleryPaginationController(
     fun nextPage() {
         val st = _state.value
         if (st.isPageLoading || st.isAppendingNextPage) return
-        if (!st.hasNext && cache.getPage(currentContextKey, st.currentPage + 1) == null) return
-        loadPage(st.currentPage + 1, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+        val basePage = st.displayPage
+        val targetPage = basePage + 1
+        if (targetPage > st.currentPage && !st.hasNext && cache.getPage(currentContextKey, targetPage) == null) return
+        loadPage(targetPage, forceNetwork = false, preserveCurrentOnEmptyJump = true)
     }
 
     /**
@@ -336,6 +418,7 @@ class GalleryPaginationController(
             lastFailedAction = null
             if (!cached.hasNext) reachedEndAtPage = targetPage
             val cachedPayload = cached.toPayload()
+            appendStitchedRange(cachedPayload)
             appendHandler(cachedPayload)
             emitState()
             syncExistingCachedThumbsAsync(ctxKey, targetPage, cachedPayload.submissions)
@@ -378,6 +461,7 @@ class GalleryPaginationController(
                     reachedEndAtPage = payload.page
                     reachedEndByPreload = true
                 }
+                appendStitchedRange(payload)
                 appendHandler(payload)
                 syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
             } catch (e: TimeoutCancellationException) {
@@ -408,8 +492,9 @@ class GalleryPaginationController(
 
     fun prevPage() {
         val st = _state.value
-        if (st.isPageLoading || st.currentPage <= 1) return
-        loadPage(st.currentPage - 1, forceNetwork = false)
+        val basePage = st.displayPage
+        if (st.isPageLoading || basePage <= 1) return
+        loadPage(basePage - 1, forceNetwork = false)
     }
 
     fun jumpToPage(requestedPage: Int) {
@@ -949,7 +1034,9 @@ class GalleryPaginationController(
             contextKey = ctxKey,
             paginationMode = currentMode,
             currentPage = activePage,
+            visiblePage = visiblePage.coerceIn(loadedStartPage.coerceAtMost(activePage), activePage.coerceAtLeast(1)),
             loadedStartPage = loadedStartPage.coerceAtMost(activePage),
+            pageRanges = stitchedRanges.toList(),
             hasNext = hasNext,
             hasPrev = hasPrev,
             isPageLoading = isPageLoading,

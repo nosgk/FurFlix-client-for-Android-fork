@@ -328,7 +328,7 @@ fun LiquidGlassToggle(
     ) {
         Box(
             modifier = Modifier
-                .then(if (isLensActive) Modifier.layerBackdrop(trackBackdrop) else Modifier)
+                .layerBackdrop(trackBackdrop)
                 .clip(CircleShape)
                 .drawBehind {
                     drawRect(lerp(trackColor, accentColor, dampedDrag.value.coerceIn(0f, 1f)))
@@ -345,10 +345,24 @@ fun LiquidGlassToggle(
                 }
                 .size(34.dp, 24.dp)
         ) {
+            // Keep resting thumb mounted underneath to eliminate Frame-1 blank flash when lens activates
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (1f - dampedDrag.pressProgress * 3f).coerceIn(0f, 1f)
+                    }
+                    .shadow(2.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
             if (isLensActive) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (dampedDrag.pressProgress * 3.5f).coerceIn(0f, 1f)
+                        }
                         .drawBackdrop(
                             backdrop = combinedThumbBackdrop,
                             shape = { CircleShape },
@@ -387,14 +401,6 @@ fun LiquidGlassToggle(
                                 drawRect(Color.White.copy(alpha = (1f - progress * 0.92f).coerceIn(0.08f, 1f)))
                             }
                         )
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .shadow(2.dp, CircleShape, clip = false)
-                        .clip(CircleShape)
-                        .background(Color.White)
                 )
             }
         }
@@ -529,7 +535,7 @@ fun LiquidGlassSlider(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isLensActive) Modifier.layerBackdrop(trackBackdrop) else Modifier)
+                    .layerBackdrop(trackBackdrop)
             ) {
                 Box(
                     modifier = Modifier
@@ -563,10 +569,23 @@ fun LiquidGlassSlider(
                 .then(if (enabled) dampedDrag.modifier else Modifier)
                 .size(36.dp, 22.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (1f - dampedDrag.pressProgress * 3f).coerceIn(0f, 1f)
+                    }
+                    .shadow(3.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
             if (isLensActive) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (dampedDrag.pressProgress * 3.5f).coerceIn(0f, 1f)
+                        }
                         .drawBackdrop(
                             backdrop = combinedThumbBackdrop,
                             shape = { CircleShape },
@@ -605,14 +624,6 @@ fun LiquidGlassSlider(
                                 drawRect(Color.White.copy(alpha = (1f - progress * 0.90f).coerceIn(0.10f, 1f)))
                             }
                         )
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .shadow(3.dp, CircleShape, clip = false)
-                        .clip(CircleShape)
-                        .background(Color.White)
                 )
             }
         }

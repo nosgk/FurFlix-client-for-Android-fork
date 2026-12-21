@@ -82,8 +82,8 @@ fun SettingsScreen(
     val repository = remember { FurRepository.getInstance(context) }
     val scope = rememberCoroutineScope()
 
-    val personalizedRecEnabled by repository.personalizedRecommendationsState.collectAsState()
     val clipboardLinkEnabled by repository.clipboardLinkEnabledFlow.collectAsState(initial = true)
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
     val predictiveBackEnabled by repository.predictiveBackEnabledState.collectAsState()
     val edgeSwipeBackEnabled by repository.edgeSwipeBackEnabledState.collectAsState()
     val favoriteDownloadAll by repository.favoriteDownloadAllFlow.collectAsState(initial = false)
@@ -101,6 +101,7 @@ fun SettingsScreen(
     val displayPath = FurRepository.normalizeDownloadFolder(downloadPath).ifEmpty { "Pictures/FurFlix" }
 
     var showLogLevelDialog by remember { mutableStateOf(false) }
+    var showGalleryStyleDialog by remember { mutableStateOf(false) }
     var showDownloadFolderDialog by remember { mutableStateOf(false) }
     var showDownloadTemplateDialog by remember { mutableStateOf(false) }
     var showDownloadMethodDialog by remember { mutableStateOf(false) }
@@ -246,27 +247,22 @@ fun SettingsScreen(
                     )
                     SettingsDivider()
                     SettingsRow(
+                        icon = Icons.Default.DynamicFeed,
+                        iconColor = Color(0xFF1D9BF0),
+                        title = stringResource(R.string.settings_gallery_style_title),
+                        subtitle = stringResource(
+                            R.string.settings_gallery_style_row_subtitle,
+                            com.furflix.app.ui.components.galleryStyleSummary(galleryStyleConfig)
+                        ),
+                        onClick = { showGalleryStyleDialog = true }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
                         icon = Icons.Default.FilterAlt,
                         iconColor = Color(0xFFFF9800),
                         title = stringResource(R.string.settings_filters_content),
                         subtitle = stringResource(R.string.settings_filters_desc),
                         onClick = onNavigateToFilters
-                    )
-                    SettingsDivider()
-                    SettingsRow(
-                        icon = Icons.Default.AutoAwesome,
-                        iconColor = Color(0xFFFFC107),
-                        title = stringResource(R.string.settings_personalized_recommendations),
-                        subtitle = stringResource(R.string.settings_personalized_recommendations_desc),
-                        onClick = { scope.launch { repository.savePersonalizedRecommendations(!personalizedRecEnabled) } },
-                        trailing = {
-                            SettingsSwitch(
-                                checked = personalizedRecEnabled,
-                                onCheckedChange = { checked ->
-                                    scope.launch { repository.savePersonalizedRecommendations(checked) }
-                                }
-                            )
-                        }
                     )
                     SettingsDivider()
                     SettingsRow(
@@ -525,6 +521,16 @@ fun SettingsScreen(
             }
         }
     }
+    }
+
+    if (showGalleryStyleDialog) {
+        com.furflix.app.ui.components.GalleryStyleSettingsDialog(
+            config = galleryStyleConfig,
+            onConfigChange = { next ->
+                scope.launch { repository.saveGalleryStyleConfig(next) }
+            },
+            onDismiss = { showGalleryStyleDialog = false }
+        )
     }
 
     if (showDownloadTemplateDialog) {

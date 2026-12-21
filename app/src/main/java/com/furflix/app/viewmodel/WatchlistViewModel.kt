@@ -5,10 +5,12 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.furflix.app.R
+import com.furflix.app.data.local.ListCacheStore
 import com.furflix.app.data.local.ThumbnailWarmingSpec
 import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.Submission
+import com.furflix.app.data.model.WatchlistSortMode
 import com.furflix.app.data.model.WatchlistUser
 import com.furflix.app.data.remote.FavoritesSearchEngine
 import com.furflix.app.data.remote.FavoritesSearchState
@@ -23,6 +25,14 @@ import kotlinx.coroutines.launch
 class WatchlistViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = FurRepository.getInstance(application)
+    private val listCache = com.furflix.app.data.local.ListCacheStore.getInstance(application)
+
+    private val _profileTopTab = MutableStateFlow(0)
+    val profileTopTab: StateFlow<Int> = _profileTopTab.asStateFlow()
+
+    fun setProfileTopTab(index: Int) {
+        _profileTopTab.value = index.coerceIn(0, 2)
+    }
 
     private val _followingList = MutableStateFlow<List<WatchlistUser>>(emptyList())
     val followingList: StateFlow<List<WatchlistUser>> = _followingList.asStateFlow()
@@ -38,6 +48,25 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _followersHasMoreState = MutableStateFlow(false)
     val followersHasMore: StateFlow<Boolean> = _followersHasMoreState.asStateFlow()
+
+    private val _watchingTotalCount = MutableStateFlow<Int?>(null)
+    /** 从个人主页解析出的精确「正在关注」总数（避免超过 1000 后仅显示 1000+）。 */
+    val watchingTotalCount: StateFlow<Int?> = _watchingTotalCount.asStateFlow()
+
+    private val _watchersTotalCount = MutableStateFlow<Int?>(null)
+    /** 从个人主页解析出的精确「关注者」总数。 */
+    val watchersTotalCount: StateFlow<Int?> = _watchersTotalCount.asStateFlow()
+
+    private val _sortMode = MutableStateFlow(WatchlistSortMode.DEFAULT)
+    val sortMode: StateFlow<WatchlistSortMode> = _sortMode.asStateFlow()
+
+    private var watchCountsLoadedForUser: String? = null
+
+    fun setSortMode(mode: WatchlistSortMode) {
+        if (_sortMode.value == mode) return
+        _sortMode.value = mode
+        viewModelScope.launch { repository.saveWatchlistSortMode(mode.id) }
+    }
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -114,6 +143,21 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                 if (_favoritesList.value.isEmpty()) {
                     _errorMessage.value = getApplication<Application>().getString(R.string.error_generic, e.message ?: "")
                 }
+            },
+            onFirstPageFetchedFromNetwork = { payload ->
+                val user = repository.getUsername()
+                if (user.isNotEmpty() && payload.submissions.isNotEmpty()) {
+                    viewModelScope.launch {
+                        val nsfw = repository.nsfwEnabledFlow.first()
+                        listCache.save(
+                            ListCacheStore.myFavorites(user),
+                            payload.submissions,
+                            nsfw,
+                            nextUrl = payload.nextUrl,
+                            hasNext = payload.hasNext
+                        )
+                    }
+                }
             }
         )
     }
@@ -123,6 +167,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = favoritesPager.updateWarmingSpec(spec)
     fun nextFavoritesPage() = favoritesPager.nextPage()
     fun appendNextFavoritesPage() = favoritesPager.appendNextPage()
+    fun reportVisibleFavoritesPage(page: Int) = favoritesPager.reportVisiblePage(page)
     fun prevFavoritesPage() = favoritesPager.prevPage()
     fun jumpToFavoritesPage(page: Int) = favoritesPager.jumpToPage(page)
     fun preloadNextFavoritesPages(count: Int) = favoritesPager.preloadNextPages(count)
@@ -156,6 +201,11 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         _loggedInUsername.value = repository.getUsername()
         loadData()
+        viewModelScope.launch {
+            repository.watchlistSortModeFlow.collect { raw ->
+                _sortMode.value = WatchlistSortMode.fromId(raw)
+            }
+        }
         viewModelScope.launch {
             repository.nsfwEnabledFlow.collect { nsfw ->
                 if (_lastNsfwEnabled != null && _lastNsfwEnabled != nsfw) {
@@ -191,12 +241,17 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
             _favoritesList.value = emptyList()
             _followingList.value = emptyList()
             _followersList.value = emptyList()
-            if (currentUsername.isNotEmpty()) {
-                loadData(force = true)
-            }
-        } else if (currentUsername.isNotEmpty() && _errorMessage.value?.contains("log in", ignoreCase = true) == true) {
+            _watchingTotalCount.value = null
+            _watchersTotalCount.value = null
+            watchCountsLoadedForUser = null
             _errorMessage.value = null
-            loadData(force = true)
+            if (currentUsername.isNotEmpty()) {
+                // 缓存优先：切到「我的收藏夹」时不主动联网刷新，已有本地缓存即刻恢复
+                loadData(force = false)
+            }
+        } else if (currentUsername.isNotEmpty() && _favoritesList.value.isEmpty() && _errorMessage.value != null) {
+            _errorMessage.value = null
+            loadData(force = false)
         }
     }
 
@@ -217,10 +272,39 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                     updateFavoritesFilter(activeFilter, immediate = true)
                 }
             }
-            TAB_FOLLOWING -> { followingPage = 1; followingMore = true }
-            TAB_FOLLOWERS -> { followersPage = 1; followersMore = true }
+            TAB_FOLLOWING -> {
+                followingPage = 1
+                followingMore = true
+                fetchExactWatchCounts(repository.getUsername(), force = true)
+            }
+            TAB_FOLLOWERS -> {
+                followersPage = 1
+                followersMore = true
+                fetchExactWatchCounts(repository.getUsername(), force = true)
+            }
         }
         loadData(force = true)
+    }
+
+    private fun fetchExactWatchCounts(username: String, force: Boolean = false) {
+        if (username.isBlank()) return
+        if (!force && watchCountsLoadedForUser.equals(username, ignoreCase = true) &&
+            (_watchingTotalCount.value != null || _watchersTotalCount.value != null)
+        ) {
+            return
+        }
+        watchCountsLoadedForUser = username
+        viewModelScope.launch {
+            runCatching {
+                val profile = repository.getUserProfile(username)
+                if (profile.watchingCount > 0 || _followingList.value.isEmpty()) {
+                    _watchingTotalCount.value = profile.watchingCount
+                }
+                if (profile.watchersCount > 0 || _followersList.value.isEmpty()) {
+                    _watchersTotalCount.value = profile.watchersCount
+                }
+            }
+        }
     }
 
     private fun loadData(force: Boolean = false) {
@@ -255,7 +339,21 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                     ) { page, cursorUrl ->
                         repository.getUserFavoritesWithPagination(username, page, cursorUrl)
                     }
-                    favoritesPager.invalidateCurrentContext()
+                    if (!force) {
+                        if (favoritesPager.hasCachedPage(ctxKey, 1)) {
+                            favoritesPager.loadPage(1, forceNetwork = false)
+                            _isLoading.value = false
+                            return@launch
+                        }
+                        val snapshot = listCache.loadSnapshot(ListCacheStore.myFavorites(username), nsfw)
+                        if (snapshot != null) {
+                            favoritesPager.seedFromCacheStore(ctxKey, snapshot)
+                            _isLoading.value = false
+                            return@launch
+                        }
+                    } else {
+                        favoritesPager.invalidateCurrentContext()
+                    }
                     favoritesPager.loadPage(1, forceNetwork = true)
                 }
                 return
@@ -277,17 +375,21 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 } else when (tab) {
                     TAB_FOLLOWING -> {
+                        fetchExactWatchCounts(username, force = force)
                         val (users, hasNext) = repository.getWatchlistBy(username, followingPage)
                         _followingList.value = users
                         followingMore = hasNext
                         _followingHasMoreState.value = hasNext
+                        if (!hasNext) _watchingTotalCount.value = users.size
                         if (users.isEmpty()) _errorMessage.value = getApplication<Application>().getString(R.string.empty_watching)
                     }
                     TAB_FOLLOWERS -> {
+                        fetchExactWatchCounts(username, force = force)
                         val (users, hasNext) = repository.getWatchlistTo(username, followersPage)
                         _followersList.value = users
                         followersMore = hasNext
                         _followersHasMoreState.value = hasNext
+                        if (!hasNext) _watchersTotalCount.value = users.size
                         if (users.isEmpty()) _errorMessage.value = getApplication<Application>().getString(R.string.empty_watchers)
                     }
                 }
@@ -350,6 +452,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                             _followingList.value = (_followingList.value + more)
                                 .distinctBy { it.username.lowercase() }
                         }
+                        if (!hasNext) _watchingTotalCount.value = _followingList.value.size
                     }
                     TAB_FOLLOWERS -> {
                         val (more, hasNext) = repository.getWatchlistTo(username, followersPage)
@@ -359,6 +462,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                             _followersList.value = (_followersList.value + more)
                                 .distinctBy { it.username.lowercase() }
                         }
+                        if (!hasNext) _watchersTotalCount.value = _followersList.value.size
                     }
                 }
             } catch (e: Exception) {

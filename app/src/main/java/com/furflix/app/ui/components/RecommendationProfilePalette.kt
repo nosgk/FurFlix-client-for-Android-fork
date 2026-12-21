@@ -527,6 +527,13 @@ fun PreferencePreviewRow(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                 )
             }
+            if (prefix == "#") {
+                ProfileTagTranslationText(
+                    rawTag = term.key,
+                    color = palette.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
             DottedProgressTrack(
                 fraction = term.normalized,
                 fillColor = palette.accentStrong,

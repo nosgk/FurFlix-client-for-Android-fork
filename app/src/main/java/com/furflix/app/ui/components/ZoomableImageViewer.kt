@@ -80,7 +80,9 @@ fun ZoomableImageViewer(
     imageUrl: String,
     onClose: () -> Unit,
     /** 已下载作品的本地副本：非空时直接读它，不再联网（见 DownloadedMediaRegistry） */
-    localSource: android.net.Uri? = null
+    localSource: android.net.Uri? = null,
+    /** 作品 ID（可选）：加载成功后同步登记至 HeroUpgradeRegistry 以便画廊零网络复用高清图 */
+    heroKey: String? = null
 ) {
     BackHandler { onClose() }
     val context = LocalContext.current
@@ -162,12 +164,16 @@ fun ZoomableImageViewer(
                 }
             }
     ) {
+        val canonicalUrl = imageUrl.substringBefore('#')
         val viewerModelData = localSource ?: retryState.effectiveUrl
         val bypassCache = localSource == null && (retryState.attempt > 0 || retryState.manualRound > 0)
-        val viewerRequest = remember(context, viewerModelData, detailQuality, fidelity, bypassCache) {
+        val viewerRequest = remember(context, viewerModelData, canonicalUrl, detailQuality, fidelity, bypassCache) {
             ImageRequest.Builder(context)
                 .data(viewerModelData)
                 .apply {
+                    if (localSource == null && canonicalUrl.isNotEmpty()) {
+                        diskCacheKey(canonicalUrl)
+                    }
                     if (bypassCache) {
                         memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                         diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
@@ -193,7 +199,12 @@ fun ZoomableImageViewer(
             contentScale = ContentScale.Fit,
             filterQuality = gpuFilter,
             modifier = Modifier.fillMaxSize(),
-            onSuccess = { retryState.onSuccess() },
+            onSuccess = {
+                retryState.onSuccess()
+                if (!heroKey.isNullOrBlank() && canonicalUrl.isNotEmpty()) {
+                    com.furflix.app.data.local.HeroUpgradeRegistry.record(heroKey, canonicalUrl, context)
+                }
+            },
             onError = { errorState -> retryState.onError(errorState.result.throwable) },
             loading = {
                 Box(

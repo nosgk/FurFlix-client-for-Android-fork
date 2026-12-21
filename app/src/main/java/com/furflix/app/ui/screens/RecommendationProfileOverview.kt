@@ -121,16 +121,8 @@ internal fun ProfileOverviewBento(
     val mode = reserve.mode
     val modeTheme = rememberReserveModeTheme(mode, palette)
     val explorationShort = explorationLabel(insight.explorationLevel)
-    val stateBg = if (!personalizedEnabled && mode == ReserveStatsMode.RESERVE && !reserve.isDraining) {
-        palette.pillMutedBg
-    } else {
-        reserveStatusContainerColor(reserve, modeTheme, palette)
-    }
-    val stateFg = if (!personalizedEnabled && mode == ReserveStatsMode.RESERVE && !reserve.isDraining) {
-        palette.pillMutedFg
-    } else {
-        reserveStatusContentColor(reserve, modeTheme, palette)
-    }
+    val stateBg = reserveStatusContainerColor(reserve, modeTheme, palette)
+    val stateFg = reserveStatusContentColor(reserve, modeTheme, palette)
     val displayPercent = if (mode == ReserveStatsMode.BURST) reserve.overflowPercent else reserve.percent
     val overflowProgress = if (mode == ReserveStatsMode.BURST && reserve.overflowPercent > 100) {
         ((reserve.overflowPercent - 100) / 150f).coerceIn(0f, 1f)
@@ -353,7 +345,11 @@ internal fun ProfileOverviewBento(
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "${insight.storedSeedCount}/${insight.maxStoreCapacity}",
+                                text = if (insight.maxStoreCapacity > 0) {
+                                    "${insight.storedSeedCount}/${insight.maxStoreCapacity}"
+                                } else {
+                                    "${insight.storedSeedCount} · ∞"
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.textPrimary

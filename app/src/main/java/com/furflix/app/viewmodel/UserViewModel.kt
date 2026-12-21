@@ -195,6 +195,7 @@ class UserViewModel(
 
     fun nextGalleryPage() = galleryPager.nextPage()
     fun appendNextGalleryPage() = galleryPager.appendNextPage()
+    fun reportVisibleGalleryPage(page: Int) = galleryPager.reportVisiblePage(page)
     fun prevGalleryPage() = galleryPager.prevPage()
     fun jumpToGalleryPage(page: Int) = galleryPager.jumpToPage(page)
     fun preloadNextGalleryPages(count: Int) = galleryPager.preloadNextPages(count)

@@ -154,9 +154,9 @@ fun ProgressiveImageContent(
             contentDescription = contentDescription,
             contentScale = contentScale,
             onSuccess = {
-                // 跨视图复用：详情原图加载完成即登记，返回列表时卡片可顶替缩略图
+                // 跨视图复用：详情原图加载完成即登记并落库，返回列表时卡片零网络升级高清图
                 heroKey?.let { key ->
-                    com.furflix.app.data.local.HeroUpgradeRegistry.record(key, fullUrl)
+                    com.furflix.app.data.local.HeroUpgradeRegistry.record(key, fullUrl, heroContext)
                 }
                 onImageSuccess?.invoke()
             },

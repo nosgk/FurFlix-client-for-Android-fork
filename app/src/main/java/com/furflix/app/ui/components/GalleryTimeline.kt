@@ -37,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furflix.app.data.model.GalleryLayoutIndexMap
 import com.furflix.app.data.model.GalleryPaginationState
 import com.furflix.app.data.model.GalleryScrollAnchor
 import com.furflix.app.data.model.Submission
@@ -185,9 +186,11 @@ fun parseFaDate(raw: String): Long? {
 fun buildTimelineNodes(
     items: List<Submission>,
     maxNodes: Int = 12,
-    indexOffset: Int = 0
+    indexOffset: Int = 0,
+    indexMap: GalleryLayoutIndexMap? = null
 ): List<TimelineNode> {
     if (items.size < 2) return emptyList()
+    fun toLazy(subIdx: Int): Int = indexMap?.submissionIndexToLazyIndex(subIdx) ?: (indexOffset + subIdx)
     val dates = items.map { parseFaDate(it.date) }
     val datedCount = dates.count { it != null }
     return if (datedCount * 2 >= items.size) {
@@ -198,13 +201,40 @@ fun buildTimelineNodes(
             val time = dates[index] ?: return@forEachIndexed
             val key = monthKey.format(Date(time))
             if (!seen.containsKey(key)) {
-                seen[key] = TimelineNode(indexOffset + index, monthLabel.format(Date(time)))
+                seen[key] = TimelineNode(toLazy(index), monthLabel.format(Date(time)))
             }
         }
         seen.values.take(maxNodes).toList()
     } else {
         val step = (items.size / maxNodes).coerceAtLeast(1)
-        (0 until items.size step step).take(maxNodes).map { TimelineNode(indexOffset + it, "") }
+        (0 until items.size step step).take(maxNodes).map { TimelineNode(toLazy(it), "") }
+    }
+}
+
+/**
+ * 视口实时页码追踪副作用：连页模式下随用户上下滚动实时回写当前视口所在页码，
+ * 供悬浮页码窗（GalleryPaginationOverlay）即时刷新。
+ */
+@Composable
+fun VisiblePageTrackerEffect(
+    handle: GalleryScrollHandle,
+    indexMap: GalleryLayoutIndexMap,
+    active: Boolean = true,
+    onVisiblePageChanged: (Int) -> Unit
+) {
+    val latestMap by rememberUpdatedState(indexMap)
+    val latestCallback by rememberUpdatedState(onVisiblePageChanged)
+
+    LaunchedEffect(active, handle, indexMap.hasDividers, indexMap.totalFeedEntries) {
+        if (!active || !latestMap.hasDividers || latestMap.totalFeedEntries == 0) return@LaunchedEffect
+        snapshotFlow { handle.visibleItemIndices() }
+            .distinctUntilChanged()
+            .collect { visibleIndices ->
+                val page = latestMap.resolveVisiblePage(visibleIndices)
+                if (page != null) {
+                    latestCallback(page)
+                }
+            }
     }
 }
 
@@ -219,12 +249,14 @@ fun ViewportStatsWarmEffect(
     submissions: List<Submission>,
     handle: GalleryScrollHandle,
     indexOffset: Int = 0,
+    indexMap: GalleryLayoutIndexMap? = null,
     active: Boolean = true,
     onWarmVisibleIds: suspend (List<String>) -> Unit
 ) {
     val latestSubmissions by rememberUpdatedState(submissions)
     val latestCallback by rememberUpdatedState(onWarmVisibleIds)
     val latestIndexOffset by rememberUpdatedState(indexOffset)
+    val latestIndexMap by rememberUpdatedState(indexMap)
     val listHeadId = submissions.firstOrNull()?.id.orEmpty()
     val listSize = submissions.size
 
@@ -242,13 +274,16 @@ fun ViewportStatsWarmEffect(
             warmJob = launch {
                 delay(150L)
                 val offset = latestIndexOffset
+                val map = latestIndexMap
                 val sortedVisible = visibleIndices.sorted()
-                val firstSubIdx = sortedVisible.minOfOrNull { it - offset }?.coerceAtLeast(0) ?: 0
-                val lastSubIdx = sortedVisible.maxOfOrNull { it - offset } ?: firstSubIdx
+                val visibleSubIndices = sortedVisible.mapNotNull { lazyIdx ->
+                    val subIdx = map?.lazyIndexToSubmissionIndex(lazyIdx) ?: (lazyIdx - offset)
+                    subIdx.takeIf { it in list.indices }
+                }
+                val lastSubIdx = visibleSubIndices.maxOrNull() ?: 0
                 val targetIds = buildList {
-                    for (idx in sortedVisible) {
-                        val subIdx = idx - offset
-                        if (subIdx in list.indices) add(list[subIdx].id)
+                    for (subIdx in visibleSubIndices) {
+                        add(list[subIdx].id)
                     }
                     // 紧邻可视末尾 4 条预读，顺滑滚动时更快点亮
                     for (extra in 1..4) {
@@ -277,12 +312,14 @@ fun AutoAppendNextPageEffect(
     handle: GalleryScrollHandle,
     itemCount: Int,
     indexOffset: Int = 0,
+    indexMap: GalleryLayoutIndexMap? = null,
     threshold: Int = 6,
     onAppendNextPage: () -> Unit
 ) {
     val latestOnAppend by rememberUpdatedState(onAppendNextPage)
     val latestItemCount by rememberUpdatedState(itemCount)
     val latestOffset by rememberUpdatedState(indexOffset)
+    val latestIndexMap by rememberUpdatedState(indexMap)
     var lastTriggeredPage by remember(state.contextKey, state.replaceEpoch, enabled) {
         mutableIntStateOf(0)
     }
@@ -306,12 +343,17 @@ fun AutoAppendNextPageEffect(
         }
         if (lastTriggeredPage == state.currentPage) return@LaunchedEffect
         snapshotFlow {
-            val lastVisible = handle.visibleItemIndices().maxOrNull() ?: -1
-            lastVisible to handle.totalCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            val visible = handle.visibleItemIndices()
+            visible to handle.totalCount
+        }.distinctUntilChanged().collect { (visible, total) ->
             val count = latestItemCount
-            if (count <= 0 || total <= 0 || lastVisible < 0) return@collect
-            val lastSubIdx = lastVisible - latestOffset
+            if (count <= 0 || total <= 0 || visible.isEmpty()) return@collect
+            val map = latestIndexMap
+            val lastSubIdx = if (map != null) {
+                visible.mapNotNull { map.lazyIndexToSubmissionIndex(it) }.maxOrNull() ?: -1
+            } else {
+                (visible.maxOrNull() ?: -1) - latestOffset
+            }
             val triggerAt = (count - threshold.coerceAtLeast(1)).coerceAtLeast(0)
             if (lastSubIdx >= triggerAt && lastTriggeredPage != state.currentPage) {
                 lastTriggeredPage = state.currentPage
@@ -446,6 +488,7 @@ fun GalleryScrollMemory(
     page: Int = 1,
     submissions: List<Submission> = emptyList(),
     indexOffset: Int = 0,
+    indexMap: GalleryLayoutIndexMap? = null,
     resetEpoch: Int = 0,
     detailSourceKey: String? = null,
     content: @Composable () -> Unit
@@ -471,10 +514,12 @@ fun GalleryScrollMemory(
     }
 
     val latestSubmissions by rememberUpdatedState(submissions)
+    val latestIndexMap by rememberUpdatedState(indexMap)
     fun currentAnchor(): GalleryScrollAnchor {
         val idx = handle.firstVisibleIndex.coerceAtLeast(0)
         val offset = handle.firstVisibleOffset.coerceAtLeast(0)
-        val subId = latestSubmissions.getOrNull(idx - indexOffset)?.id
+        val subIdx = latestIndexMap?.lazyIndexToSubmissionIndex(idx) ?: (idx - indexOffset)
+        val subId = latestSubmissions.getOrNull(subIdx)?.id
         return GalleryScrollAnchor(index = idx, offsetPx = offset, anchorId = subId)
     }
 
@@ -506,7 +551,9 @@ fun GalleryScrollMemory(
         if (pendingReturn != null && pendingReturn.lastPostId != pendingReturn.initialPostId) {
             val targetSubPos = latestSubmissions.indexOfFirst { it.id == pendingReturn.lastPostId }
             if (targetSubPos >= 0) {
-                val targetLazyIdx = (targetSubPos + indexOffset).coerceIn(0, (handle.totalCount - 1).coerceAtLeast(0))
+                val mappedLazy = latestIndexMap?.submissionIndexToLazyIndex(targetSubPos)
+                    ?: (targetSubPos + indexOffset)
+                val targetLazyIdx = mappedLazy.coerceIn(0, (handle.totalCount - 1).coerceAtLeast(0))
                 if (targetLazyIdx !in handle.visibleItemIndices()) {
                     handle.scrollTo(targetLazyIdx, 0)
                 }

@@ -41,5 +41,10 @@ object CacheJanitor {
                 .forEach { runCatching { it.delete() } }
         }
         runCatching { DocFileCache.trim(context) }
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                com.furflix.app.data.local.db.StorageBudgetManager.enforceBudgetIfNeeded(context)
+            }
+        }
     }
 }

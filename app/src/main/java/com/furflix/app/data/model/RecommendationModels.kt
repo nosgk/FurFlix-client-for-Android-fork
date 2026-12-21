@@ -3,10 +3,14 @@ package com.furflix.app.data.model
 import kotlinx.serialization.Serializable
 
 /**
- * Browse tab feed presentation mode when personalized recommendations are enabled.
+ * Browse tab feed presentation mode:
+ * - [FOR_YOU]: on-device personalized recommendations ("猜你喜欢")
+ * - [FOLLOWING]: followed artists' submissions feed (`/msg/submissions/`, "关注")
+ * - [ALL]: site-wide latest submissions (`/browse/`, "最新发布")
  */
 enum class BrowseFeedMode {
     FOR_YOU,
+    FOLLOWING,
     ALL
 }
 
@@ -392,7 +396,9 @@ data class RecommendationProfileInsight(
     val signalCount: Int = 0,
     val positiveSignalCount: Int = 0,
     val storedSeedCount: Int = 0,
-    val maxStoreCapacity: Int = 300,
+    /** `0` denotes unlimited storage managed by the Local Cache Limit database budget. */
+    val maxStoreCapacity: Int = 0,
+    val dbSizeBytes: Long = 0L,
     val coldStartThreshold: Int = LocalTagProfile.DEFAULT_COLD_START_THRESHOLD,
     val diversityScore: Float = 0f,
     val avgDwellMs: Long = 0L,

@@ -24,7 +24,8 @@ object RecommendationInsights {
         recallPlan: RecallQueryPlan,
         mutedWordCount: Int,
         blockedArtistCount: Int,
-        maxStoreCapacity: Int = 300,
+        maxStoreCapacity: Int = 0,
+        dbSizeBytes: Long = 0L,
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): RecommendationProfileInsight {
@@ -235,6 +236,7 @@ object RecommendationInsights {
             positiveSignalCount = positiveCount,
             storedSeedCount = storeState.seeds.size,
             maxStoreCapacity = maxStoreCapacity,
+            dbSizeBytes = dbSizeBytes,
             coldStartThreshold = LocalTagProfile.DEFAULT_COLD_START_THRESHOLD,
             diversityScore = diversityScore,
             avgDwellMs = avgDwellMs,

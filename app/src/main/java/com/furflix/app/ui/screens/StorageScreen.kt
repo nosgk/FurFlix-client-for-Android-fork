@@ -70,10 +70,17 @@ fun StorageScreen(
     }
 
     var tagDbBytes by remember { mutableLongStateOf(-1L) }
+    var historyDbEpoch by remember { mutableIntStateOf(0) }
+    var historyDbBytes by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             val dbFile = context.getDatabasePath("tags_fur_v5.db")
             tagDbBytes = if (dbFile.exists()) dbFile.length() else 0L
+        }
+    }
+    LaunchedEffect(historyDbEpoch, cardStats.size) {
+        withContext(Dispatchers.IO) {
+            historyDbBytes = com.furflix.app.data.local.db.StorageBudgetManager.historyDbBytes(context)
         }
     }
 
@@ -209,9 +216,14 @@ fun StorageScreen(
                     icon = Icons.Default.BarChart,
                     iconColor = Color(0xFFFF9800),
                     title = stringResource(R.string.storage_browse_data),
-                    subtitle = stringResource(R.string.storage_entries_count, cardStats.size),
+                    subtitle = stringResource(
+                        R.string.translation_cache_stats,
+                        cardStats.size,
+                        formatBytes(historyDbBytes.coerceAtLeast(0L))
+                    ),
                     onClick = {
                         viewModel.clearCardStats()
+                        historyDbEpoch++
                         Toast.makeText(context, browseDataClearedText, Toast.LENGTH_SHORT).show()
                     }
                 )
@@ -268,6 +280,12 @@ fun StorageScreen(
                                                 repository.saveImageCacheLimit(bytes)
                                                 com.furflix.app.ui.components.ImageLoaderFactory.diskCacheLimitBytes = bytes
                                                 viewModel.clearImageCache()
+                                                com.furflix.app.data.local.db.StorageBudgetManager.enforceBudgetIfNeeded(
+                                                    context,
+                                                    force = true,
+                                                    configuredLimitOverride = bytes
+                                                )
+                                                historyDbEpoch++
                                             }
                                         }
                                     }
@@ -319,6 +337,12 @@ fun StorageScreen(
                                                 repository.saveImageCacheLimit(bytes)
                                                 com.furflix.app.ui.components.ImageLoaderFactory.diskCacheLimitBytes = bytes
                                                 viewModel.clearImageCache()
+                                                com.furflix.app.data.local.db.StorageBudgetManager.enforceBudgetIfNeeded(
+                                                    context,
+                                                    force = true,
+                                                    configuredLimitOverride = bytes
+                                                )
+                                                historyDbEpoch++
                                             }
                                         }
                                     }

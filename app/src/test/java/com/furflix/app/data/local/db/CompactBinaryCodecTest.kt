@@ -1,0 +1,184 @@
+package com.furflix.app.data.local.db
+
+import com.furflix.app.data.model.ActivitySessionEvent
+import com.furflix.app.data.model.CardStats
+import com.furflix.app.data.model.ImpressionRecord
+import com.furflix.app.data.model.RecommendationSeed
+import com.furflix.app.data.model.RecommendationSignalSource
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CompactBinaryCodecTest {
+
+    @Test
+    fun `card stats round-trip preserves fields and shrinks size sharply vs JSON`() {
+        val interner = CompactBinaryCodec.MemoryStringInterner()
+        val sample = CardStats(
+            views = 18420,
+            favorites = 2310,
+            comments = 148,
+            favorited = true,
+            title = "What A Birthday Boy Wants- | Part 24",
+            author = "LizardLars",
+            authorUsername = "lizardlars",
+            thumbnailUrl = "https://t.furaffinity.net/67370075@600-1774837487.jpg",
+            rating = "Adult",
+            ratio = 0.725f,
+            fileType = "Artwork",
+            fileExt = "png",
+            visited = true,
+            fetchedAt = 1_774_837_487_000L
+        )
+
+        val encoded = CompactBinaryCodec.encodeCardStats(sample, interner)
+        val decoded = CompactBinaryCodec.decodeCardStats(
+            bytes = encoded,
+            visited = sample.visited,
+            favorited = sample.favorited,
+            fetchedAt = sample.fetchedAt,
+            interner = interner
+        )
+
+        assertEquals(sample.views, decoded.views)
+        assertEquals(sample.favorites, decoded.favorites)
+        assertEquals(sample.comments, decoded.comments)
+        assertEquals(sample.favorited, decoded.favorited)
+        assertEquals(sample.title, decoded.title)
+        assertEquals(sample.author, decoded.author)
+        assertEquals(sample.authorUsername, decoded.authorUsername)
+        assertEquals(sample.thumbnailUrl, decoded.thumbnailUrl)
+        assertEquals(sample.rating, decoded.rating)
+        assertEquals(sample.ratio, decoded.ratio, 0.002f)
+        assertEquals(sample.fileType, decoded.fileType)
+        assertEquals(sample.fileExt, decoded.fileExt)
+        assertEquals(sample.visited, decoded.visited)
+        assertEquals(sample.fetchedAt, decoded.fetchedAt)
+
+        // Compare bulk size across 100 repetitive artist/tag entries against JSON
+        val json = Json { encodeDefaults = true }
+        var totalJsonBytes = 0
+        var totalBinBytes = 0
+        repeat(100) { idx ->
+            val item = sample.copy(
+                title = "Foundations of Creation - Chapter ${idx + 1}",
+                thumbnailUrl = "https://t.furaffinity.net/${67000000 + idx}@600-1774837487.jpg"
+            )
+            totalJsonBytes += json.encodeToString(item).toByteArray().size
+            totalBinBytes += CompactBinaryCodec.encodeCardStats(item, interner).size
+        }
+        assertTrue(
+            "Expected compact binary ($totalBinBytes B) to be less than 35% of JSON ($totalJsonBytes B)",
+            totalBinBytes < totalJsonBytes * 0.35
+        )
+    }
+
+    @Test
+    fun `recommendation seed round-trip preserves tags, dwell, revisit, bounce, and engaged`() {
+        val interner = CompactBinaryCodec.MemoryStringInterner()
+        val seed = RecommendationSeed(
+            source = RecommendationSignalSource.FAVORITED,
+            tags = listOf("dragon", "wolf", "comic", "macro", "transformation", "fantasy", "armor"),
+            artist = "fidchellvore",
+            artistDisplay = "Fid",
+            species = "Dragon",
+            theme = "Fantasy",
+            category = "Comic",
+            title = "The Knot Tightens - Pg 7",
+            submissionId = "67130181",
+            interactedAtMs = 1_774_900_000_000L,
+            dwellMs = 42_500L,
+            revisitCount = 3,
+            bounceCount = 1,
+            engaged = true,
+            fileType = "Artwork",
+            rating = "Mature"
+        )
+
+        val encoded = CompactBinaryCodec.encodeSeed(seed, interner)
+        val decoded = CompactBinaryCodec.decodeSeed(
+            bytes = encoded,
+            sourceOrd = seed.source.ordinal,
+            submissionId = seed.submissionId,
+            interactedAtMs = seed.interactedAtMs ?: 0L,
+            interner = interner
+        )
+
+        assertEquals(seed.source, decoded.source)
+        assertEquals(seed.tags.toSet(), decoded.tags.toSet())
+        assertEquals(seed.artist, decoded.artist)
+        assertEquals(seed.artistDisplay, decoded.artistDisplay)
+        assertEquals(seed.species, decoded.species)
+        assertEquals(seed.theme, decoded.theme)
+        assertEquals(seed.category, decoded.category)
+        assertEquals(seed.title, decoded.title)
+        assertEquals(seed.submissionId, decoded.submissionId)
+        assertEquals(seed.interactedAtMs, decoded.interactedAtMs)
+        assertEquals(seed.dwellMs, decoded.dwellMs)
+        assertEquals(seed.revisitCount, decoded.revisitCount)
+        assertEquals(seed.bounceCount, decoded.bounceCount)
+        assertEquals(seed.engaged, decoded.engaged)
+        assertEquals(seed.fileType, decoded.fileType)
+        assertEquals(seed.rating, decoded.rating)
+    }
+
+    @Test
+    fun `impression, activity event, and CDN compact URL round-trip cleanly`() {
+        val interner = CompactBinaryCodec.MemoryStringInterner()
+        val imp = ImpressionRecord(
+            submissionId = "57724812",
+            tags = listOf("story", "dragon", "sci-fi"),
+            artist = "neopuc",
+            count = 4,
+            lastSeenAtMs = 1_774_500_000_000L,
+            clicked = true
+        )
+        val decodedImp = CompactBinaryCodec.decodeImpression(
+            bytes = CompactBinaryCodec.encodeImpression(imp, interner),
+            submissionId = imp.submissionId,
+            count = imp.count,
+            lastSeenAtMs = imp.lastSeenAtMs,
+            clicked = imp.clicked,
+            interner = interner
+        )
+        assertEquals(imp.submissionId, decodedImp.submissionId)
+        assertEquals(imp.artist, decodedImp.artist)
+        assertEquals(imp.tags.toSet(), decodedImp.tags.toSet())
+        assertEquals(imp.count, decodedImp.count)
+        assertEquals(imp.clicked, decodedImp.clicked)
+
+        val event = ActivitySessionEvent(
+            tsMs = 1_774_600_000_000L,
+            dwellMs = 18_300L,
+            source = RecommendationSignalSource.HISTORY,
+            artist = "lizardlars",
+            artistDisplay = "LizardLars",
+            tags = listOf("comic", "birthday", "lizard"),
+            species = "Lizard",
+            rating = "Adult",
+            submissionId = "67370075",
+            title = "What A Birthday Boy Wants- | Part 24"
+        )
+        val decodedEvent = CompactBinaryCodec.decodeActivityEvent(
+            bytes = CompactBinaryCodec.encodeActivityEvent(event, interner),
+            tsMs = event.tsMs,
+            dwellMs = event.dwellMs,
+            sourceOrd = event.source.ordinal,
+            submissionId = event.submissionId,
+            interner = interner
+        )
+        assertEquals(event.artist, decodedEvent.artist)
+        assertEquals(event.artistDisplay, decodedEvent.artistDisplay)
+        assertEquals(event.species, decodedEvent.species)
+        assertEquals(event.rating, decodedEvent.rating)
+        assertEquals(event.title, decodedEvent.title)
+        assertEquals(event.tags.toSet(), decodedEvent.tags.toSet())
+
+        val heroUrl = "https://d.furaffinity.net/art/lizardlars/1774837487/1774837487.lizardlars_part24.png"
+        val encodedUrl = CompactBinaryCodec.encodeCompactUrl(heroUrl)
+        assertEquals(heroUrl, CompactBinaryCodec.decodeCompactUrl(encodedUrl))
+        assertTrue(encodedUrl.size < heroUrl.length)
+    }
+}

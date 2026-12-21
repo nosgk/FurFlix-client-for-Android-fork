@@ -104,6 +104,7 @@ class TagSearchViewModel(
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = galleryPager.updateWarmingSpec(spec)
     fun nextPage() = galleryPager.nextPage()
     fun appendNextPage() = galleryPager.appendNextPage()
+    fun reportVisiblePage(page: Int) = galleryPager.reportVisiblePage(page)
     fun prevPage() = galleryPager.prevPage()
     fun jumpToPage(page: Int) = galleryPager.jumpToPage(page)
     fun preloadNextPages(count: Int) = galleryPager.preloadNextPages(count)

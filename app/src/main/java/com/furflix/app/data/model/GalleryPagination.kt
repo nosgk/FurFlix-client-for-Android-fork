@@ -45,14 +45,29 @@ data class CachedGalleryPage(
 )
 
 /**
+ * Single page segment inside a continuously stitched gallery list.
+ */
+data class GalleryPageRange(
+    val page: Int,
+    val startIndex: Int,
+    val count: Int
+) {
+    val endExclusive: Int get() = startIndex + count
+}
+
+/**
  * 暴露给各画廊 UI 的不可变分页与预加载状态快照。
  */
 data class GalleryPaginationState(
     val contextKey: String = "",
     val paginationMode: GalleryPaginationMode = GalleryPaginationMode.PAGE_NUMBERED,
     val currentPage: Int = 1,
+    /** 当前视口实际浏览到的页码（连页模式下随上下滚动实时更新）。 */
+    val visiblePage: Int = currentPage,
     /** 当前列表中已衔接的首个页码（未开启连续衔接时等于 [currentPage]）。 */
     val loadedStartPage: Int = 1,
+    /** 连页拼接后的各页索引区间；未拼接或单页时至多 1 段。 */
+    val pageRanges: List<GalleryPageRange> = emptyList(),
     val hasNext: Boolean = false,
     val hasPrev: Boolean = false,
     val isPageLoading: Boolean = false,
@@ -77,7 +92,10 @@ data class GalleryPaginationState(
     val preloadFailedThumbs: Int = 0,
     val reachedEndByPreload: Boolean = false,
     val preloadError: String? = null
-)
+) {
+    /** 供悬浮页码窗显示的实时页码：连页跨页时取视口页码，否则取当前页。 */
+    val displayPage: Int get() = if (pageRanges.size > 1) visiblePage.coerceAtLeast(1) else currentPage
+}
 
 /**
  * 画廊分页、跳页校验、预加载页码规划与范围压缩的纯函数集合（无 Android 依赖，供 JVM 单测直接覆盖）。

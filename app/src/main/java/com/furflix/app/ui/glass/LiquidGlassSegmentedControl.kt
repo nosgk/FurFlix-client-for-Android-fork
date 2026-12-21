@@ -162,18 +162,19 @@ fun LiquidGlassSegmentedControl(
                 .then(dragAnim.modifier),
             contentAlignment = Alignment.CenterStart
         ) {
-            // Track layer (only recorded while pressed/gliding for zero idle GPU overhead)
+            // Track layer kept stably attached to prevent Frame-1 blank flash when lens activates
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (isLensActive) Modifier.layerBackdrop(trackBackdrop) else Modifier)
+                    .layerBackdrop(trackBackdrop)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.08f))
                     .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape)
             )
 
-            // Floating glass thumb: hardware-accelerated frosted capsule at rest,
-            // full AGSL refractive optical lens during active touch/glide.
+            // Floating glass thumb: keep frosted base mounted underneath and smoothly cross-fade
+            // the AGSL refractive lens during active press/glide (zero mount pop / release snap).
+            val hi = style.highlight.coerceIn(0f, 2f)
             Box(
                 modifier = Modifier
                     .padding(3.dp)
@@ -184,10 +185,50 @@ fun LiquidGlassSegmentedControl(
                     .fillMaxHeight()
                     .width(with(density) { segW.toDp() })
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (1f - dragAnim.pressProgress * 0.85f).coerceIn(0.15f, 1f)
+                            scaleX = dragAnim.scaleX
+                            scaleY = dragAnim.scaleY
+                        }
+                        .clip(CircleShape)
+                        .drawBehind {
+                            drawRect(accent.copy(alpha = 0.28f))
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = (0.20f * (0.5f + 0.5f * hi)).coerceIn(0f, 0.34f)),
+                                    0.55f to Color.White.copy(alpha = 0.08f),
+                                    1f to Color.Black.copy(alpha = 0.06f)
+                                )
+                            )
+                        }
+                        .then(
+                            if (hi > 0.01f) {
+                                Modifier.border(
+                                    width = 0.75.dp,
+                                    brush = Brush.linearGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = (0.30f * hi).coerceIn(0f, 0.60f)),
+                                            Color.White.copy(alpha = (0.08f * hi).coerceIn(0f, 0.22f)),
+                                            accent.copy(alpha = (0.28f * hi).coerceIn(0f, 0.55f))
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
                 if (isLensActive) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (dragAnim.pressProgress * 3.5f).coerceIn(0f, 1f)
+                            }
                             .drawBackdrop(
                                 backdrop = thumbBackdrop,
                                 shape = { CircleShape },
@@ -195,8 +236,8 @@ fun LiquidGlassSegmentedControl(
                                     val progress = dragAnim.pressProgress
                                     blur(6.dp.toPx() * (1f - progress * 0.7f) * style.blur)
                                     lens(
-                                        refractionHeight = (6.dp.toPx() + 5.dp.toPx() * progress) * style.refraction,
-                                        refractionAmount = (10.dp.toPx() + 8.dp.toPx() * progress) * style.refraction,
+                                        refractionHeight = 11.dp.toPx() * progress * style.refraction,
+                                        refractionAmount = 16.dp.toPx() * progress * style.refraction,
                                         chromaticAberration = style.chromaticAberration
                                     )
                                 },
@@ -224,40 +265,6 @@ fun LiquidGlassSegmentedControl(
                                     val progress = dragAnim.pressProgress
                                     drawRect(accent.copy(alpha = (0.28f * (1f - progress * 0.65f)).coerceIn(0.08f, 0.45f)))
                                     drawRect(Color.White.copy(alpha = (0.14f * (1f - progress * 0.5f)).coerceIn(0.05f, 0.28f)))
-                                }
-                            )
-                    )
-                } else {
-                    val hi = style.highlight.coerceIn(0f, 2f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .drawBehind {
-                                drawRect(accent.copy(alpha = 0.28f))
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.White.copy(alpha = (0.20f * (0.5f + 0.5f * hi)).coerceIn(0f, 0.34f)),
-                                        0.55f to Color.White.copy(alpha = 0.08f),
-                                        1f to Color.Black.copy(alpha = 0.06f)
-                                    )
-                                )
-                            }
-                            .then(
-                                if (hi > 0.01f) {
-                                    Modifier.border(
-                                        width = 0.75.dp,
-                                        brush = Brush.linearGradient(
-                                            listOf(
-                                                Color.White.copy(alpha = (0.30f * hi).coerceIn(0f, 0.60f)),
-                                                Color.White.copy(alpha = (0.08f * hi).coerceIn(0f, 0.22f)),
-                                                accent.copy(alpha = (0.28f * hi).coerceIn(0f, 0.55f))
-                                            )
-                                        ),
-                                        shape = CircleShape
-                                    )
-                                } else {
-                                    Modifier
                                 }
                             )
                     )

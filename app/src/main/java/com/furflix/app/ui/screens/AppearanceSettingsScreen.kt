@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HighQuality
@@ -102,6 +103,7 @@ fun AppearanceSettingsScreen(
     val glassEnabled = liquidGlassConfig.enabled
     val appIcon by repository.appIconFlow.collectAsState(initial = AppIcon.DARK)
     val persistedViewMode by repository.viewModeState.collectAsState()
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
     val gridColumnsPref by repository.gridColumnsState.collectAsState()
     val thumbnailQuality by repository.thumbnailQualityFlow.collectAsState(initial = 0)
     val detailImageQuality by repository.detailImageQualityFlow.collectAsState(initial = FurRepository.DETAIL_QUALITY_AUTO)
@@ -421,6 +423,24 @@ fun AppearanceSettingsScreen(
             // ── 2. 画廊与浏览 ──────────────────────────────────────────────────────
             SettingsSectionHeader(stringResource(R.string.settings_appearance_section_browsing))
             SettingsGroupCard {
+                // 画廊浏览风格：经典 vs Twitter（支持全局或局部多选）
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AppearanceOptionHeader(
+                        icon = Icons.Default.DynamicFeed,
+                        iconColor = Color(0xFF1D9BF0),
+                        title = stringResource(R.string.settings_gallery_style_title),
+                        subtitle = com.furflix.app.ui.components.galleryStyleSummary(galleryStyleConfig)
+                    )
+                    com.furflix.app.ui.components.GalleryStyleSelectorPanel(
+                        config = galleryStyleConfig,
+                        onConfigChange = { next ->
+                            scope.launch { repository.saveGalleryStyleConfig(next) }
+                        }
+                    )
+                }
+
+                CardInnerDivider()
+
                 // 视图模式 + 实时布局预览
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppearanceOptionHeader(
@@ -484,11 +504,10 @@ fun AppearanceSettingsScreen(
                     SegmentedOptionBar(
                         options = listOf(
                             stringResource(R.string.nav_tab_browse) to 0,
-                            stringResource(R.string.nav_tab_latest) to 1,
-                            stringResource(R.string.nav_tab_search) to 2,
-                            stringResource(R.string.nav_tab_profile) to 3
+                            stringResource(R.string.nav_tab_search) to 1,
+                            stringResource(R.string.nav_tab_profile) to 2
                         ),
-                        selected = defaultTab,
+                        selected = defaultTab.coerceIn(0, 2),
                         compactText = true,
                         onSelect = { index -> scope.launch { repository.saveDefaultTab(index) } }
                     )

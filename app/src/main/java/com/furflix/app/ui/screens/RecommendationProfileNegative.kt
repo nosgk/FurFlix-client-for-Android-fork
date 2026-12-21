@@ -131,7 +131,7 @@ internal fun NegativeDetailPage(
                     Text(stringResource(R.string.user_profile_neg_empty), fontSize = 13.sp, color = palette.textSecondary)
                 } else {
                     insight.negativeTags.forEach { term ->
-                        RestorableNegativeRow("#${term.key}", term.normalized, palette) { onRestoreBouncedTag(term.key) }
+                        RestorableNegativeRow("#${term.key}", term.normalized, palette, rawTag = term.key) { onRestoreBouncedTag(term.key) }
                     }
                     insight.negativeArtists.forEach { term ->
                         RestorableNegativeRow("@${term.key}", term.normalized, palette) { onRestoreBouncedArtist(term.key) }
@@ -148,7 +148,7 @@ internal fun NegativeDetailPage(
                 Text(stringResource(R.string.user_profile_neg_manual_title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     insight.suppressedTags.forEach { tag ->
-                        RestorableChip("#$tag", palette) { onUnsuppressTag(tag) }
+                        RestorableChip("#$tag", palette, rawTag = tag) { onUnsuppressTag(tag) }
                     }
                     insight.suppressedArtists.forEach { artist ->
                         RestorableChip("@$artist", palette) { onUnsuppressArtist(artist) }
@@ -191,11 +191,19 @@ private fun RestorableNegativeRow(
     label: String,
     fraction: Float,
     palette: ExpressiveProfilePalette,
+    rawTag: String? = null,
     onRestore: () -> Unit
 ) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!rawTag.isNullOrBlank()) {
+                com.furflix.app.ui.components.ProfileTagTranslationText(
+                    rawTag = rawTag,
+                    color = palette.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
             SplitCapsuleBar(fraction = fraction, fillColor = palette.error, trackColor = palette.barTrack, height = 8.dp)
         }
         TextButton(onClick = onRestore) {
@@ -207,7 +215,12 @@ private fun RestorableNegativeRow(
 }
 
 @Composable
-private fun RestorableChip(label: String, palette: ExpressiveProfilePalette, onRestore: () -> Unit) {
+private fun RestorableChip(
+    label: String,
+    palette: ExpressiveProfilePalette,
+    rawTag: String? = null,
+    onRestore: () -> Unit
+) {
     Row(
         modifier = Modifier
             .clip(CircleShape)
@@ -217,7 +230,16 @@ private fun RestorableChip(label: String, palette: ExpressiveProfilePalette, onR
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(label, fontSize = 12.sp, color = palette.pillMutedFg)
+        Column {
+            Text(label, fontSize = 12.sp, color = palette.pillMutedFg)
+            if (!rawTag.isNullOrBlank()) {
+                com.furflix.app.ui.components.ProfileTagTranslationText(
+                    rawTag = rawTag,
+                    color = palette.pillMutedFg.copy(alpha = 0.78f),
+                    fontSize = 10.sp
+                )
+            }
+        }
         Icon(Icons.Default.Restore, contentDescription = stringResource(R.string.user_profile_restore), tint = palette.accent, modifier = Modifier.size(14.dp))
     }
 }

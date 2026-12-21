@@ -57,7 +57,8 @@ fun BrowseRecommendationHeader(
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val forYouLabel = stringResource(R.string.browse_mode_for_you)
-    val allLabel = stringResource(R.string.browse_mode_all)
+    val followingLabel = stringResource(R.string.browse_mode_following)
+    val latestAllLabel = stringResource(R.string.browse_mode_all)
 
     Column(
         modifier = modifier
@@ -66,10 +67,20 @@ fun BrowseRecommendationHeader(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         CustomTabRow(
-            tabs = listOf(forYouLabel, allLabel),
-            selectedTab = if (mode == BrowseFeedMode.FOR_YOU) 0 else 1,
+            tabs = listOf(forYouLabel, followingLabel, latestAllLabel),
+            selectedTab = when (mode) {
+                BrowseFeedMode.FOR_YOU -> 0
+                BrowseFeedMode.FOLLOWING -> 1
+                BrowseFeedMode.ALL -> 2
+            },
             onTabSelected = { index ->
-                onModeChange(if (index == 0) BrowseFeedMode.FOR_YOU else BrowseFeedMode.ALL)
+                onModeChange(
+                    when (index) {
+                        0 -> BrowseFeedMode.FOR_YOU
+                        1 -> BrowseFeedMode.FOLLOWING
+                        else -> BrowseFeedMode.ALL
+                    }
+                )
             }
         )
 

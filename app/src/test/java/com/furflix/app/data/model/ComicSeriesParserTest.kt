@@ -1,0 +1,134 @@
+package com.furflix.app.data.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ComicSeriesParserTest {
+
+    @Test
+    fun `sample 57724812 parses chapter title and description prev first next links`() {
+        val html = """
+            <div align="center">
+              <a href="/view/57636544/">&lt;&lt;&lt; PREV</a> |
+              <a href="/view/52490331/">FIRST</a> |
+              <a href="/view/57810167/">NEXT &gt;&gt;&gt;</a>
+            </div>
+        """.trimIndent()
+        val sub = Submission(
+            id = "57724812",
+            title = "Foundations of Creation - Chapter 18",
+            author = "neopuc",
+            authorUsername = "neopuc",
+            description = html,
+            fileType = "Story",
+            folders = listOf(GalleryFolder(id = "123", name = "Foundations of Creation", href = "/gallery/neopuc/folder/123/Foundations-of-Creation/", count = 25))
+        )
+
+        val hint = ComicSeriesParser.detectSeriesHint(sub)
+        assertNotNull(hint)
+        assertEquals("Foundations of Creation", hint!!.displayTitle)
+        assertEquals("57636544", hint.navLinks.prevId)
+        assertEquals("52490331", hint.navLinks.firstId)
+        assertEquals("57810167", hint.navLinks.nextId)
+        assertEquals(18, hint.titleSeries?.chapter)
+        assertTrue(hint.hasDescriptionLinks)
+        assertFalse(hint.needsTitleSearch)
+        assertEquals("Foundations of Creation", hint.matchingFolder?.name)
+    }
+
+    @Test
+    fun `sample 67370075 with zero description links detects Part 24 and builds author title search query`() {
+        val sub = Submission(
+            id = "67370075",
+            title = "What A Birthday Boy Wants- | Part 24",
+            author = "lizardlars",
+            authorUsername = "lizardlars",
+            description = "Hope you enjoy this update! Commission info in bio.",
+            folders = listOf(GalleryFolder(id = "456", name = "What A Birthday Boy Wants-", href = "/gallery/lizardlars/folder/456/What-A-Birthday-Boy-Wants/", count = 24))
+        )
+
+        val hint = ComicSeriesParser.detectSeriesHint(sub)
+        assertNotNull(hint)
+        assertEquals("What A Birthday Boy Wants", hint!!.displayTitle)
+        assertEquals(24, hint.titleSeries?.part)
+        assertFalse(hint.hasDescriptionLinks)
+        assertTrue(hint.needsTitleSearch)
+        assertEquals("What A Birthday Boy Wants-", hint.matchingFolder?.name)
+
+        val query = ComicSeriesParser.buildAuthorTitleSearchQuery(sub.authorUsername, hint.displayTitle)
+        assertEquals("@lower lizardlars What Birthday Boy Wants", query)
+    }
+
+    @Test
+    fun `sample 67130181 parses Pg 7 and description nav links despite differing display name`() {
+        val html = """
+            <a href="/view/67097717/">&lt;&lt;&lt; PREV</a> |
+            <a href="/view/66875608/">FIRST</a> |
+            <a href="/view/67190902/">NEXT &gt;&gt;&gt;</a>
+        """.trimIndent()
+        val sub = Submission(
+            id = "67130181",
+            title = "The Knot Tightens - Pg 7",
+            author = "Fid",
+            authorUsername = "fidchellvore",
+            description = html,
+            folders = listOf(GalleryFolder(id = "789", name = "Worlds - The Tribalverse", href = "/gallery/fidchellvore/folder/789/Worlds-The-Tribalverse/", count = 40))
+        )
+
+        val hint = ComicSeriesParser.detectSeriesHint(sub)
+        assertNotNull(hint)
+        assertEquals("The Knot Tightens", hint!!.displayTitle)
+        assertEquals(7, hint.titleSeries?.page)
+        assertEquals("67097717", hint.navLinks.prevId)
+        assertEquals("66875608", hint.navLinks.firstId)
+        assertEquals("67190902", hint.navLinks.nextId)
+    }
+
+    @Test
+    fun `parses fraction xx slash xx, partx, CJK numbering, cover and epilogue and sorts in reading order`() {
+        val frac = ComicSeriesParser.parseTitleSeries("Midnight Delivery (3/12)")
+        assertNotNull(frac)
+        assertEquals("Midnight Delivery", frac!!.seriesTitle)
+        assertEquals(3, frac.page)
+        assertEquals(12, frac.totalExpected)
+
+        val compactPart = ComicSeriesParser.parseTitleSeries("Starlight Cafe part4")
+        assertNotNull(compactPart)
+        assertEquals("Starlight Cafe", compactPart!!.seriesTitle)
+        assertEquals(4, compactPart.part)
+
+        val cjk = ComicSeriesParser.parseTitleSeries("龙族物语 第05话")
+        assertNotNull(cjk)
+        assertEquals("龙族物语", cjk!!.seriesTitle)
+        assertEquals(5, cjk.chapter)
+
+        // Standalone artwork with no numbering should NOT falsely trigger series detection
+        assertNull(ComicSeriesParser.parseTitleSeries("Portrait Commission for Alex"))
+
+        val unsorted = listOf(
+            Submission(id = "500", title = "Moonlight Walk - Epilogue", authorUsername = "artist"),
+            Submission(id = "300", title = "Moonlight Walk (3/5)", authorUsername = "artist"),
+            Submission(id = "100", title = "Moonlight Walk - Cover", authorUsername = "artist"),
+            Submission(id = "200", title = "Moonlight Walk (1/5)", authorUsername = "artist"),
+            Submission(id = "250", title = "Moonlight Walk (2/5)", authorUsername = "artist")
+        )
+        val sorted = ComicSeriesParser.sortSeriesSubmissions(unsorted)
+        assertEquals(listOf("100", "200", "250", "300", "500"), sorted.map { it.id })
+
+        // Candidate matching filters out unrelated authors or unrelated series
+        val key = ComicSeriesParser.normalizeSeriesKey("Moonlight Walk")
+        assertTrue(ComicSeriesParser.matchesSeriesCandidate(unsorted[1], key, "artist"))
+        assertFalse(ComicSeriesParser.matchesSeriesCandidate(unsorted[1], key, "other_artist"))
+        assertFalse(
+            ComicSeriesParser.matchesSeriesCandidate(
+                Submission(id = "999", title = "Unrelated Art (3/5)", authorUsername = "artist"),
+                key,
+                "artist"
+            )
+        )
+    }
+}
