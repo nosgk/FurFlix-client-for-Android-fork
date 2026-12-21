@@ -70,15 +70,18 @@ class CardStatsCache private constructor(private val context: Context) {
         val existingRows = dao.getAllOrderedSync()
         val loaded = LinkedHashMap<String, CardStats>(existingRows.size + 64)
         var maxUpdated = 0L
-        for (row in existingRows) {
-            if (row.updatedAt > maxUpdated) maxUpdated = row.updatedAt
-            loaded[row.submissionId] = CompactBinaryCodec.decodeCardStats(
-                bytes = row.payload,
-                visited = row.visited != 0,
-                favorited = row.favorited != 0,
-                fetchedAt = row.fetchedAt,
-                interner = interner
-            )
+        CompactBinaryCodec.withBatchDecoder { decoder ->
+            for (row in existingRows) {
+                if (row.updatedAt > maxUpdated) maxUpdated = row.updatedAt
+                loaded[row.submissionId] = CompactBinaryCodec.decodeCardStats(
+                    bytes = row.payload,
+                    visited = row.visited != 0,
+                    favorited = row.favorited != 0,
+                    fetchedAt = row.fetchedAt,
+                    interner = interner,
+                    decoder = decoder
+                )
+            }
         }
 
         // One-time lossless migration from legacy furflix_prefs DataStore JSON
@@ -139,13 +142,13 @@ class CardStatsCache private constructor(private val context: Context) {
 
     /** 一次性快照（统计预热入口用于 TTL/visited 判定，首次加载后直接命中内存）。 */
     suspend fun snapshot(): Map<String, CardStats> {
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
         return _state.value
     }
 
     suspend fun put(id: String, stats: CardStats) {
         if (id.isBlank()) return
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
         synchronized(cacheLock) {
             _state.value = upsert(_state.value, id, stats, limit = UNLIMITED)
             pendingWriteIds.remove(id)
@@ -161,7 +164,7 @@ class CardStatsCache private constructor(private val context: Context) {
      */
     suspend fun putAll(entries: Map<String, CardStats>, preserveVisited: Boolean = false) {
         if (entries.isEmpty()) return
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
         synchronized(cacheLock) {
             _state.value = upsertAll(
                 _state.value,
@@ -191,40 +194,51 @@ class CardStatsCache private constructor(private val context: Context) {
         }
     }
 
-    private suspend fun flushPendingWrites() = withContext(Dispatchers.IO) {
-        persistMutex.withLock {
-            val batch: List<Pair<String, CardStats>> = synchronized(cacheLock) {
-                if (pendingWriteIds.isEmpty()) return@withContext
-                val cur = _state.value
-                val list = pendingWriteIds.mapNotNull { id -> cur[id]?.let { id to it } }
-                pendingWriteIds.clear()
-                list
+    private suspend fun flushPendingWrites() {
+        var persistedAny = false
+        withContext(Dispatchers.IO) {
+            persistMutex.withLock {
+                val batch: List<Pair<String, CardStats>> = synchronized(cacheLock) {
+                    if (pendingWriteIds.isEmpty()) return@withLock
+                    val cur = _state.value
+                    val list = pendingWriteIds.mapNotNull { id -> cur[id]?.let { id to it } }
+                    pendingWriteIds.clear()
+                    list
+                }
+                if (batch.isEmpty()) return@withLock
+                runCatching {
+                    val entities = batch.map { (id, stats) -> toEntity(id, stats, nextSeqMs()) }
+                    db.runInTransaction { dao.upsertAllSync(entities) }
+                    persistedAny = true
+                }.onFailure { e ->
+                    AppLog.warning("CardStatsCache", "Failed to persist stats batch: ${e.javaClass.simpleName}: ${e.message}")
+                }
             }
-            if (batch.isEmpty()) return@withContext
-            runCatching {
-                val entities = batch.map { (id, stats) -> toEntity(id, stats, nextSeqMs()) }
-                db.runInTransaction { dao.upsertAllSync(entities) }
-            }.onFailure { e ->
-                AppLog.warning("CardStatsCache", "Failed to persist stats batch: ${e.javaClass.simpleName}: ${e.message}")
-            }
-            StorageBudgetManager.enforceBudgetIfNeeded(appContext)
+        }
+        // Must run AFTER releasing persistMutex: StorageBudgetManager may trigger reloadFromDatabase()
+        // which acquires persistMutex; nesting them caused a permanent reentrant Mutex deadlock.
+        if (persistedAny) {
+            StorageBudgetManager.scheduleBudgetCheck(appContext)
         }
     }
 
     suspend fun reloadFromDatabase() = withContext(Dispatchers.IO) {
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
         persistMutex.withLock {
             interner.ensureLoaded()
             val rows = dao.getAllOrderedSync()
             val reloaded = LinkedHashMap<String, CardStats>(rows.size + 16)
-            for (row in rows) {
-                reloaded[row.submissionId] = CompactBinaryCodec.decodeCardStats(
-                    bytes = row.payload,
-                    visited = row.visited != 0,
-                    favorited = row.favorited != 0,
-                    fetchedAt = row.fetchedAt,
-                    interner = interner
-                )
+            CompactBinaryCodec.withBatchDecoder { decoder ->
+                for (row in rows) {
+                    reloaded[row.submissionId] = CompactBinaryCodec.decodeCardStats(
+                        bytes = row.payload,
+                        visited = row.visited != 0,
+                        favorited = row.favorited != 0,
+                        fetchedAt = row.fetchedAt,
+                        interner = interner,
+                        decoder = decoder
+                    )
+                }
             }
             synchronized(cacheLock) {
                 _state.value = reloaded
@@ -263,6 +277,7 @@ class CardStatsCache private constructor(private val context: Context) {
     companion object {
         private val STORAGE_KEY = stringPreferencesKey("card_stats")
         private const val PERSIST_DEBOUNCE_MS = 350L
+        private const val HYDRATE_TIMEOUT_MS = 8_000L
 
         /** 保留给既有单测默认参数；运行时使用 [UNLIMITED] 并由本地缓存上限统一管理。 */
         const val MAX_ENTRIES = 800

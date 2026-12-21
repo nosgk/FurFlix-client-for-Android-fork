@@ -31,6 +31,7 @@ object FaMediaClient {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
+                val call = chain.call()
                 val original = chain.request()
                 if (!isFaHost(original.url.host)) return@addInterceptor chain.proceed(original)
                 val startedAt = System.currentTimeMillis()
@@ -44,13 +45,17 @@ object FaMediaClient {
                         "CF challenge ${response.code} (${elapsedMs}ms) ${original.url} headers=[$hdrs]"
                     )
                     response.close()
+                    if (call.isCanceled()) throw java.io.IOException("Canceled")
                     val passed = runBlocking {
                         CloudflareGate.acquireAndAwait(
                             url = "https://www.furaffinity.net/",
                             requestStartedAtMs = startedAt,
-                            allowInteractive = false
+                            allowInteractive = false,
+                            maxWaitMs = 25_000L,
+                            isCanceled = { call.isCanceled() }
                         )
                     }
+                    if (call.isCanceled()) throw java.io.IOException("Canceled")
                     if (passed) {
                         evictConnectionPool()
                         val retryStart = System.currentTimeMillis()

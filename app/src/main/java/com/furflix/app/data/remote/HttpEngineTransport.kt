@@ -228,10 +228,79 @@ object HttpEngineTransport {
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private class Api34EngineHolder(private val appContext: Context) {
 
-        private val engineRef = AtomicReference<HttpEngine?>(null)
+        private inner class ManagedEngine(val engine: HttpEngine) {
+            private val activeRequests = AtomicInteger(0)
+            private val retired = AtomicBoolean(false)
+            private val shutdownScheduled = AtomicBoolean(false)
+
+            fun tryAcquire(): Boolean {
+                while (true) {
+                    if (retired.get()) return false
+                    val current = activeRequests.get()
+                    if (current < 0) return false
+                    if (activeRequests.compareAndSet(current, current + 1)) {
+                        if (retired.get()) {
+                            release()
+                            return false
+                        }
+                        return true
+                    }
+                }
+            }
+
+            fun release() {
+                val remaining = activeRequests.decrementAndGet()
+                if (remaining <= 0 && retired.get()) {
+                    scheduleShutdownIfReady()
+                }
+            }
+
+            fun retire() {
+                retired.set(true)
+                if (activeRequests.get() <= 0) {
+                    scheduleShutdownIfReady()
+                } else {
+                    // Fallback sweep in case an in-flight native callback lags
+                    scheduleShutdownRetry(attempt = 0, delayMs = 3_000L)
+                }
+            }
+
+            private fun scheduleShutdownIfReady() {
+                if (!shutdownScheduled.compareAndSet(false, true)) return
+                scheduleShutdownRetry(attempt = 0, delayMs = 250L)
+            }
+
+            private fun scheduleShutdownRetry(attempt: Int, delayMs: Long) {
+                shutdownExecutor.schedule({
+                    if (activeRequests.get() > 0 && attempt < 6) {
+                        scheduleShutdownRetry(attempt + 1, 2_000L)
+                        return@schedule
+                    }
+                    val closed = runCatching { engine.shutdown() }.isSuccess
+                    if (!closed && attempt < 6) {
+                        scheduleShutdownRetry(attempt + 1, 3_000L)
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        private val engineRef = AtomicReference<ManagedEngine?>(null)
         private val storageSlot = AtomicInteger(0)
-        private val callbackExecutor = Executors.newCachedThreadPool { r ->
-            Thread(r, "FurHttpEngine-IO").apply { isDaemon = true }
+        private val callbackThreadSeq = AtomicInteger(1)
+        // Bounded pool prevents unbounded native/Java thread creation while supporting up to 32 concurrent streams.
+        private val callbackExecutor = java.util.concurrent.ThreadPoolExecutor(
+            32,
+            32,
+            30L,
+            TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue(),
+            { r ->
+                Thread(r, "FurHttpEngine-IO-${callbackThreadSeq.getAndIncrement()}").apply {
+                    isDaemon = true
+                }
+            }
+        ).apply {
+            allowCoreThreadTimeOut(true)
         }
         private val shutdownExecutor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "FurHttpEngine-Shutdown").apply { isDaemon = true }
@@ -241,31 +310,25 @@ object HttpEngineTransport {
 
         fun ensureReady(): Boolean {
             if (engineRef.get() != null) return true
-            val created = buildEngine()
+            val created = ManagedEngine(buildEngine())
             if (!engineRef.compareAndSet(null, created)) {
-                scheduleShutdown(created)
+                created.retire()
             }
             return engineRef.get() != null
         }
 
         fun rotateEngine() {
-            val fresh = buildEngine()
+            val fresh = ManagedEngine(buildEngine())
             val old = engineRef.getAndSet(fresh)
-            if (old != null) {
-                scheduleShutdown(old)
-            }
+            old?.retire()
         }
 
-        private fun scheduleShutdown(engine: HttpEngine) {
-            // 留 2.5s 宽限期让旧引擎上的在途流收尾，再安全 shutdown 释放存储槽锁
-            shutdownExecutor.schedule({
-                val closed = runCatching { engine.shutdown() }.isSuccess
-                if (!closed) {
-                    shutdownExecutor.schedule({
-                        runCatching { engine.shutdown() }
-                    }, 5L, TimeUnit.SECONDS)
-                }
-            }, 2_500L, TimeUnit.MILLISECONDS)
+        private fun acquireEngine(): ManagedEngine? {
+            repeat(3) {
+                val holder = engineRef.get() ?: return null
+                if (holder.tryAcquire()) return holder
+            }
+            return null
         }
 
         private fun buildEngine(): HttpEngine {
@@ -338,9 +401,10 @@ object HttpEngineTransport {
 
         @Throws(IOException::class)
         fun execute(chain: Interceptor.Chain, request: Request): Response? {
-            val engine = engineRef.get() ?: return null
+            val managed = acquireEngine() ?: return null
             val call = chain.call()
             if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                managed.release()
                 throw IOException("Canceled")
             }
 
@@ -349,6 +413,7 @@ object HttpEngineTransport {
             val pipe = Pipe(PIPE_BUFFER_BYTES)
             val streamFailure = AtomicReference<IOException?>(null)
             val finished = AtomicBoolean(false)
+            val leaseReleased = AtomicBoolean(false)
             val redirectCount = AtomicInteger(0)
             val requestRef = AtomicReference<UrlRequest?>(null)
             val readBuffer = ByteBuffer.allocateDirect(READ_BUFFER_BYTES)
@@ -356,6 +421,26 @@ object HttpEngineTransport {
             val scratchBuffer = Buffer()
             val bodyReadTimeoutMs = chain.readTimeoutMillis().toLong().coerceAtLeast(5_000L)
             pipe.source.timeout().timeout(bodyReadTimeoutMs, TimeUnit.MILLISECONDS)
+            // Bound sink writes as well so an abandoned response body can never block a callback thread forever.
+            pipe.sink.timeout().timeout(bodyReadTimeoutMs, TimeUnit.MILLISECONDS)
+
+            fun releaseLeaseOnce() {
+                if (leaseReleased.compareAndSet(false, true)) {
+                    managed.release()
+                }
+            }
+
+            fun failRequest(urlRequest: UrlRequest?, error: Throwable) {
+                finished.set(true)
+                val ioError = (error as? IOException) ?: IOException("HttpEngine callback error: ${error.message}", error)
+                streamFailure.compareAndSet(null, ioError)
+                if (!headersFuture.isDone) {
+                    headersFuture.completeExceptionally(ioError)
+                }
+                pipe.cancel()
+                runCatching { urlRequest?.cancel() }
+                releaseLeaseOnce()
+            }
 
             val callback = object : UrlRequest.Callback {
                 override fun onRedirectReceived(
@@ -363,102 +448,118 @@ object HttpEngineTransport {
                     info: UrlResponseInfo,
                     newLocationUrl: String
                 ) {
-                    if (call.isCanceled()) {
-                        urlRequest.cancel()
-                        return
-                    }
-                    if (redirectCount.incrementAndGet() > MAX_REDIRECTS) {
-                        urlRequest.cancel()
-                        headersFuture.completeExceptionally(IOException("Too many follow-up requests: $MAX_REDIRECTS"))
-                        return
-                    }
-                    // 携带 FA Cookie 的请求若被重定向到第三方域，交给 OkHttp 走安全跨站剥离路径
-                    if (hasCookieHeader) {
-                        val targetHost = runCatching { URI(newLocationUrl).host.orEmpty() }.getOrDefault("")
-                        if (targetHost.isNotEmpty() && !FaMediaClient.isFaHost(targetHost)) {
+                    try {
+                        if (call.isCanceled()) {
                             urlRequest.cancel()
-                            headersFuture.completeExceptionally(CrossSiteCookieRedirectException())
                             return
                         }
+                        if (redirectCount.incrementAndGet() > MAX_REDIRECTS) {
+                            urlRequest.cancel()
+                            headersFuture.completeExceptionally(IOException("Too many follow-up requests: $MAX_REDIRECTS"))
+                            return
+                        }
+                        // 携带 FA Cookie 的请求若被重定向到第三方域，交给 OkHttp 走安全跨站剥离路径
+                        if (hasCookieHeader) {
+                            val targetHost = runCatching { URI(newLocationUrl).host.orEmpty() }.getOrDefault("")
+                            if (targetHost.isNotEmpty() && !FaMediaClient.isFaHost(targetHost)) {
+                                urlRequest.cancel()
+                                headersFuture.completeExceptionally(CrossSiteCookieRedirectException())
+                                return
+                            }
+                        }
+                        urlRequest.followRedirect()
+                    } catch (t: Throwable) {
+                        failRequest(urlRequest, t)
                     }
-                    urlRequest.followRedirect()
                 }
 
                 override fun onResponseStarted(urlRequest: UrlRequest, info: UrlResponseInfo) {
-                    if (call.isCanceled()) {
-                        urlRequest.cancel()
-                        return
-                    }
-                    val protocol = mapProtocol(info.negotiatedProtocol)
-                    when (protocol) {
-                        Protocol.QUIC -> h3Responses.incrementAndGet()
-                        Protocol.HTTP_2 -> h2Responses.incrementAndGet()
-                        else -> otherResponses.incrementAndGet()
-                    }
-
-                    val rawHeaders = info.headers.asList
-                    val hasCompressedBody = rawHeaders.any { (name, value) ->
-                        name.equals("Content-Encoding", ignoreCase = true) && isCompressedEncoding(value)
-                    }
-                    val headersBuilder = Headers.Builder()
-                    var contentTypeHeader: String? = null
-                    var contentLength = -1L
-                    for ((name, value) in rawHeaders) {
-                        if (hasCompressedBody &&
-                            (name.equals("Content-Encoding", ignoreCase = true) ||
-                                name.equals("Content-Length", ignoreCase = true))
-                        ) {
-                            continue
+                    try {
+                        if (call.isCanceled()) {
+                            urlRequest.cancel()
+                            return
                         }
-                        if (name.equals("Content-Type", ignoreCase = true)) {
-                            contentTypeHeader = value
-                        } else if (name.equals("Content-Length", ignoreCase = true)) {
-                            contentLength = value.trim().toLongOrNull() ?: -1L
+                        val protocol = mapProtocol(info.negotiatedProtocol)
+                        when (protocol) {
+                            Protocol.QUIC -> h3Responses.incrementAndGet()
+                            Protocol.HTTP_2 -> h2Responses.incrementAndGet()
+                            else -> otherResponses.incrementAndGet()
                         }
-                        headersBuilder.addUnsafeNonAscii(name, value)
-                    }
 
-                    val finalUrl = info.url
-                    val finalRequest = if (finalUrl.isNotEmpty() && finalUrl != request.url.toString()) {
-                        runCatching { request.newBuilder().url(finalUrl).build() }.getOrDefault(request)
-                    } else {
-                        request
-                    }
-
-                    val wrappedSource: BufferedSource = object : ForwardingSource(pipe.source) {
-                        override fun read(sink: Buffer, byteCount: Long): Long {
-                            return try {
-                                super.read(sink, byteCount)
-                            } catch (e: IOException) {
-                                throw streamFailure.get() ?: e
+                        val rawHeaders = info.headers.asList
+                        val hasCompressedBody = rawHeaders.any { (name, value) ->
+                            name.equals("Content-Encoding", ignoreCase = true) && isCompressedEncoding(value)
+                        }
+                        val headersBuilder = Headers.Builder()
+                        var contentTypeHeader: String? = null
+                        var contentLength = -1L
+                        for ((name, value) in rawHeaders) {
+                            if (hasCompressedBody &&
+                                (name.equals("Content-Encoding", ignoreCase = true) ||
+                                    name.equals("Content-Length", ignoreCase = true))
+                            ) {
+                                continue
                             }
-                        }
-
-                        override fun close() {
-                            if (!finished.get()) {
-                                urlRequest.cancel()
+                            if (name.equals("Content-Type", ignoreCase = true)) {
+                                contentTypeHeader = value
+                            } else if (name.equals("Content-Length", ignoreCase = true)) {
+                                contentLength = value.trim().toLongOrNull() ?: -1L
                             }
-                            super.close()
+                            headersBuilder.addUnsafeNonAscii(name, value)
                         }
-                    }.buffer()
 
-                    val responseBody: ResponseBody = wrappedSource.asResponseBody(
-                        contentType = contentTypeHeader?.toMediaTypeOrNull(),
-                        contentLength = if (hasCompressedBody) -1L else contentLength
-                    )
-                    val statusMessage = info.httpStatusText.ifEmpty { "HTTP ${info.httpStatusCode}" }
-                    val okResponse = Response.Builder()
-                        .request(finalRequest)
-                        .protocol(protocol)
-                        .code(info.httpStatusCode)
-                        .message(statusMessage)
-                        .headers(headersBuilder.build())
-                        .body(responseBody)
-                        .build()
+                        val finalUrl = info.url
+                        val finalRequest = if (finalUrl.isNotEmpty() && finalUrl != request.url.toString()) {
+                            runCatching { request.newBuilder().url(finalUrl).build() }.getOrDefault(request)
+                        } else {
+                            request
+                        }
 
-                    headersFuture.complete(okResponse)
-                    readBuffer.clear()
-                    urlRequest.read(readBuffer)
+                        val wrappedSource: BufferedSource = object : ForwardingSource(pipe.source) {
+                            override fun read(sink: Buffer, byteCount: Long): Long {
+                                if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                                    if (!finished.get()) {
+                                        runCatching { urlRequest.cancel() }
+                                    }
+                                    pipe.cancel()
+                                    throw IOException("Canceled")
+                                }
+                                return try {
+                                    super.read(sink, byteCount)
+                                } catch (e: IOException) {
+                                    throw streamFailure.get() ?: e
+                                }
+                            }
+
+                            override fun close() {
+                                if (!finished.get()) {
+                                    runCatching { urlRequest.cancel() }
+                                }
+                                pipe.cancel()
+                                runCatching { super.close() }
+                            }
+                        }.buffer()
+
+                        val responseBody: ResponseBody = wrappedSource.asResponseBody(
+                            contentType = contentTypeHeader?.toMediaTypeOrNull(),
+                            contentLength = if (hasCompressedBody) -1L else contentLength
+                        )
+                        val statusMessage = info.httpStatusText.ifEmpty { "HTTP ${info.httpStatusCode}" }
+                        val okResponse = Response.Builder()
+                            .request(finalRequest)
+                            .protocol(protocol)
+                            .code(info.httpStatusCode)
+                            .message(statusMessage)
+                            .headers(headersBuilder.build())
+                            .body(responseBody)
+                            .build()
+
+                        headersFuture.complete(okResponse)
+                        readBuffer.clear()
+                        urlRequest.read(readBuffer)
+                    } catch (t: Throwable) {
+                        failRequest(urlRequest, t)
+                    }
                 }
 
                 override fun onReadCompleted(
@@ -482,16 +583,19 @@ object HttpEngineTransport {
                         byteBuffer.clear()
                         urlRequest.read(byteBuffer)
                     } catch (e: IOException) {
-                        // 调用方提前关闭了响应体（如只 peekBody 后关闭）
+                        // 调用方提前关闭了响应体（如只 peekBody 后关闭）或读端超时
                         finished.set(true)
-                        urlRequest.cancel()
+                        runCatching { urlRequest.cancel() }
                         runCatching { pipe.sink.close() }
+                    } catch (t: Throwable) {
+                        failRequest(urlRequest, t)
                     }
                 }
 
                 override fun onSucceeded(urlRequest: UrlRequest, info: UrlResponseInfo) {
                     finished.set(true)
                     runCatching { pipe.sink.close() }
+                    releaseLeaseOnce()
                 }
 
                 override fun onFailed(
@@ -506,6 +610,7 @@ object HttpEngineTransport {
                         headersFuture.completeExceptionally(ioError)
                     }
                     pipe.cancel()
+                    releaseLeaseOnce()
                 }
 
                 override fun onCanceled(urlRequest: UrlRequest, info: UrlResponseInfo?) {
@@ -516,56 +621,64 @@ object HttpEngineTransport {
                         headersFuture.completeExceptionally(canceledErr)
                     }
                     pipe.cancel()
+                    releaseLeaseOnce()
                 }
             }
 
-            val reqBuilder = engine.newUrlRequestBuilder(
-                request.url.toString(),
-                callbackExecutor,
-                callback
-            )
-                .setHttpMethod(request.method)
-                .setCacheDisabled(true)
+            val urlRequest = try {
+                val reqBuilder = managed.engine.newUrlRequestBuilder(
+                    request.url.toString(),
+                    callbackExecutor,
+                    callback
+                )
+                    .setHttpMethod(request.method)
+                    .setCacheDisabled(true)
 
-            val priority = request.tag(ScrapeThrottle.Priority::class.java)
-                ?: ScrapeThrottle.Priority.FOREGROUND
-            reqBuilder.setPriority(
-                when (priority) {
-                    ScrapeThrottle.Priority.FOREGROUND -> UrlRequest.REQUEST_PRIORITY_HIGHEST
-                    ScrapeThrottle.Priority.BACKGROUND -> UrlRequest.REQUEST_PRIORITY_LOW
-                }
-            )
+                val priority = request.tag(ScrapeThrottle.Priority::class.java)
+                    ?: ScrapeThrottle.Priority.FOREGROUND
+                reqBuilder.setPriority(
+                    when (priority) {
+                        ScrapeThrottle.Priority.FOREGROUND -> UrlRequest.REQUEST_PRIORITY_HIGHEST
+                        ScrapeThrottle.Priority.BACKGROUND -> UrlRequest.REQUEST_PRIORITY_LOW
+                    }
+                )
 
-            val headers = request.headers
-            var hasContentType = false
-            for (i in 0 until headers.size) {
-                val name = headers.name(i)
-                val value = headers.value(i)
-                if (name.equals("Accept-Encoding", ignoreCase = true) ||
-                    name.equals("Host", ignoreCase = true) ||
-                    name.equals("Connection", ignoreCase = true) ||
-                    name.equals("Content-Length", ignoreCase = true)
-                ) {
-                    continue
+                val headers = request.headers
+                var hasContentType = false
+                for (i in 0 until headers.size) {
+                    val name = headers.name(i)
+                    val value = headers.value(i)
+                    if (name.equals("Accept-Encoding", ignoreCase = true) ||
+                        name.equals("Host", ignoreCase = true) ||
+                        name.equals("Connection", ignoreCase = true) ||
+                        name.equals("Content-Length", ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    if (name.equals("Content-Type", ignoreCase = true)) {
+                        hasContentType = true
+                    }
+                    reqBuilder.addHeader(name, value)
                 }
-                if (name.equals("Content-Type", ignoreCase = true)) {
-                    hasContentType = true
+
+                val body = request.body
+                if (body != null) {
+                    if (!hasContentType) {
+                        body.contentType()?.toString()?.let { reqBuilder.addHeader("Content-Type", it) }
+                    }
+                    val bytes = Buffer().apply { body.writeTo(this) }.readByteArray()
+                    reqBuilder.setUploadDataProvider(ByteArrayUploadProvider(bytes), callbackExecutor)
                 }
-                reqBuilder.addHeader(name, value)
+
+                reqBuilder.build().also { built ->
+                    requestRef.set(built)
+                    built.start()
+                }
+            } catch (t: Throwable) {
+                pipe.cancel()
+                releaseLeaseOnce()
+                throw t
             }
-
-            val body = request.body
-            if (body != null) {
-                if (!hasContentType) {
-                    body.contentType()?.toString()?.let { reqBuilder.addHeader("Content-Type", it) }
-                }
-                val bytes = Buffer().apply { body.writeTo(this) }.readByteArray()
-                reqBuilder.setUploadDataProvider(ByteArrayUploadProvider(bytes), callbackExecutor)
-            }
-
-            val urlRequest = reqBuilder.build()
-            requestRef.set(urlRequest)
-            urlRequest.start()
 
             val headerTimeoutMs = (chain.connectTimeoutMillis().toLong() + chain.readTimeoutMillis().toLong())
                 .coerceAtLeast(15_000L)
@@ -574,11 +687,13 @@ object HttpEngineTransport {
             while (true) {
                 if (call.isCanceled() || Thread.currentThread().isInterrupted) {
                     urlRequest.cancel()
+                    pipe.cancel()
                     throw IOException("Canceled")
                 }
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
                 if (remainingMs <= 0L) {
                     urlRequest.cancel()
+                    pipe.cancel()
                     throw SocketTimeoutException("HttpEngine header timeout after ${headerTimeoutMs}ms: ${request.url}")
                 }
                 val sliceMs = minOf(remainingMs, 100L)
@@ -595,6 +710,7 @@ object HttpEngineTransport {
                     throw IOException("HttpEngine execution failed: ${cause?.message}", cause)
                 } catch (_: InterruptedException) {
                     urlRequest.cancel()
+                    pipe.cancel()
                     Thread.currentThread().interrupt()
                     throw IOException("Canceled")
                 }

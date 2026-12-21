@@ -155,7 +155,7 @@ fun FurFlixNavGraph(
     }
     val knownFavoriteIds by knownFavoritesFlow.collectAsState()
     val predictiveBackEnabled by repository.predictiveBackEnabledState.collectAsState()
-    val edgeSwipeBackEnabled by repository.edgeSwipeBackEnabledState.collectAsState()
+    val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
 
     CompositionLocalProvider(
         LocalThumbnailQuality provides thumbnailQuality,
@@ -165,7 +165,8 @@ fun FurFlixNavGraph(
         LocalImageFidelityThumbnails provides imageFidelityThumbnails,
         LocalHideBottomBarLabels provides hideBottomBarLabels,
         LocalKnownFavoriteIds provides knownFavoriteIds,
-        LocalPredictiveBackEnabled provides predictiveBackEnabled
+        LocalPredictiveBackEnabled provides predictiveBackEnabled,
+        com.furflix.app.ui.components.LocalGalleryStyleConfig provides galleryStyleConfig
     ) {
         // CF 验证处理：抓取链路命中拦截时全局处理。相位机分两段——挑战先走
         // 无 UI 的静默验证（CloudflareSilentVerifier，用户只看到顶部小横幅），
@@ -196,26 +197,12 @@ fun FurFlixNavGraph(
         val showMiniPlayer = activeTrackPostId != null && !onOwnDetailPage
         val rootBackdrop = rememberLayerBackdrop()
 
-        val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-        val canPopBack = currentEntry?.destination?.route != null &&
-            currentEntry?.destination?.route != Routes.HOME
-
         val navigateToMyPage: () -> Unit = {
             com.furflix.app.data.selection.SelectionStore.exit()
             mainViewModel.setSelectedTab(com.furflix.app.viewmodel.MainViewModel.TAB_PROFILE)
             navController.popBackStack(Routes.HOME, inclusive = false)
         }
         val emphasizedEasing = remember { androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f) }
-        EdgeSwipeBackContainer(
-            enabled = edgeSwipeBackEnabled && canPopBack,
-            onBack = {
-                if (backDispatcher != null) {
-                    backDispatcher.onBackPressed()
-                } else {
-                    navController.popBackStack()
-                }
-            }
-        ) {
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
@@ -671,7 +658,6 @@ fun FurFlixNavGraph(
                 },
                 cardStats = mainViewModel.cardStats.collectAsState().value
             )
-        }
         }
         }
 

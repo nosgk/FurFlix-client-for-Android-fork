@@ -33,9 +33,11 @@ object FurSession {
     /** 页面 + 验证 WebView 共用的两个主域。 */
     private val FA_PAGE_ORIGINS = listOf("https://furaffinity.net", "https://www.furaffinity.net")
 
-    /** 会话 cookie(按名索引)。FA 真实登录 cookie 名为 "a" 与 "b"。 */
-    private var sessionCookies: MutableMap<String, String> = mutableMapOf()
+    /** 会话 cookie(按名索引)。FA 真实登录 cookie 名为 "a" 与 "b"。使用线程安全容器避免多路并发图片线程迭代崩溃。 */
+    private val sessionCookies = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
     private var loggedIn = false
+    @Volatile
     private var username = ""
 
     private val cookieManager: CookieManager get() = CookieManager.getInstance()

@@ -52,6 +52,10 @@ object SettingsBackupManager {
         val base = repository.exportSettingsBackupParts()
         val translation = translationSettings.exportBackup(includeSecrets = includeTranslationSecrets)
         val recState = runCatching { recommendationStore.snapshotState() }.getOrNull()
+        val collectedFavs = runCatching { CollectedFavoritesStore.getInstance(appContext).snapshot() }.getOrNull()
+        val playlists = runCatching {
+            com.furflix.app.player.CustomPlaylistStore.getInstance(appContext).current()
+        }.getOrNull()
         val localeTag = currentLocaleTag()
         val exportedAt = runCatching {
             OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
@@ -64,8 +68,14 @@ object SettingsBackupManager {
             recommendation = RecommendationSettingsBackup(
                 explorationLevel = recState?.explorationLevel ?: ExplorationLevel.BALANCED.key,
                 reserveStatsMode = recState?.reserveStatsMode ?: ReserveStatsMode.RESERVE.key,
-                customTags = recState?.customTags.orEmpty()
-            )
+                customTags = recState?.customTags.orEmpty(),
+                suppressedTags = recState?.suppressedTags.orEmpty(),
+                suppressedArtists = recState?.suppressedArtists.orEmpty(),
+                ignoredBounceTags = recState?.ignoredBounceTags.orEmpty(),
+                ignoredBounceArtists = recState?.ignoredBounceArtists.orEmpty()
+            ),
+            collectedFavorites = collectedFavs,
+            playlists = playlists
         ).normalized()
     }
 
@@ -149,11 +159,23 @@ object SettingsBackupManager {
 
             clean.recommendation?.let { rec ->
                 val recStore = RecommendationSignalStore.getInstance(appContext)
-                recStore.setExplorationLevel(ExplorationLevel.fromKey(rec.explorationLevel))
-                recStore.setReserveStatsMode(ReserveStatsMode.fromKey(rec.reserveStatsMode))
-                if (rec.customTags.isNotEmpty()) {
-                    recStore.replaceCustomTags(rec.customTags)
-                }
+                recStore.applyBackupRules(
+                    explorationLevel = ExplorationLevel.fromKey(rec.explorationLevel),
+                    reserveStatsMode = ReserveStatsMode.fromKey(rec.reserveStatsMode),
+                    customTags = rec.customTags,
+                    suppressedTags = rec.suppressedTags,
+                    suppressedArtists = rec.suppressedArtists,
+                    ignoredBounceTags = rec.ignoredBounceTags,
+                    ignoredBounceArtists = rec.ignoredBounceArtists
+                )
+            }
+
+            clean.collectedFavorites?.let { favs ->
+                CollectedFavoritesStore.getInstance(appContext).replaceAll(favs)
+            }
+
+            clean.playlists?.let { lists ->
+                com.furflix.app.player.CustomPlaylistStore.getInstance(appContext).replaceAll(lists)
             }
 
             AppLog.info("SettingsBackup", "Imported settings JSON (${clean.populatedSectionCount()} sections)")

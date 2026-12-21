@@ -135,7 +135,7 @@ class UserVisitCache private constructor(context: Context) {
         val clean = username.trim()
         val key = canonicalKey(clean)
         if (key.isEmpty()) return
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(8_000L) { hydrated.await() }
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val record = UserVisitRecord(
@@ -155,7 +155,7 @@ class UserVisitCache private constructor(context: Context) {
     suspend fun remove(username: String) {
         val key = canonicalKey(username)
         if (key.isEmpty()) return
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(8_000L) { hydrated.await() }
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 runCatching { dao.deleteByKeySync(key) }
@@ -165,7 +165,7 @@ class UserVisitCache private constructor(context: Context) {
     }
 
     suspend fun clear() {
-        if (!hydrated.isCompleted) hydrated.await()
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(8_000L) { hydrated.await() }
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 runCatching {

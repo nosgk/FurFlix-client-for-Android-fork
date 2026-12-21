@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +74,7 @@ import com.furflix.app.data.local.DownloadedMediaRegistry
 import com.furflix.app.data.local.GalleryPageCache
 import com.furflix.app.data.local.GalleryThumbnailPreheater
 import com.furflix.app.data.model.CardStats
+import com.furflix.app.data.model.GalleryStyleConfig
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.remote.FurAffinityScraper
@@ -90,6 +93,8 @@ import com.furflix.app.ui.theme.Rating_Adult
 import com.furflix.app.ui.theme.Rating_General
 import com.furflix.app.ui.theme.Rating_Mature
 import java.util.Locale
+
+val LocalGalleryStyleConfig = compositionLocalOf { GalleryStyleConfig() }
 
 private val TwitterPlaceholderPainter = ColorPainter(DarkSurfaceVariant)
 private val TwitterHeartColor = Color(0xFFF91880)
@@ -180,25 +185,36 @@ fun TwitterSubmissionCard(
         if (slug.isNotEmpty()) "https://a.furaffinity.net/$slug.gif" else ""
     }
 
-    // Media width estimate: screen width minus left gutter (16 + 40 + 10) and right margin (16)
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val configuration = LocalConfiguration.current
+    val screenWidthDp = configuration.screenWidthDp.toFloat()
+    val screenHeightDp = configuration.screenHeightDp.toFloat()
+    val styleConfig = LocalGalleryStyleConfig.current
     val density = LocalDensity.current
-    val mediaWidthPx = remember(screenWidthDp, density.density) {
-        val contentDp = (screenWidthDp - 82).coerceAtLeast(180)
-        with(density) { contentDp.dp.toPx() }
-    }
     val displayRatio = remember(submission.thumbnailWidthOnHeightRatio) {
         val r = submission.thumbnailWidthOnHeightRatio
-        if (r > 0f) r.coerceIn(0.62f, 1.85f) else 4f / 3f
+        if (r > 0f) r.coerceIn(0.55f, 1.90f) else 4f / 3f
     }
-    val mediaHeightPx = (mediaWidthPx / displayRatio).coerceAtLeast(140f)
+    val mediaLayout = remember(screenWidthDp, screenHeightDp, displayRatio, styleConfig) {
+        com.furflix.app.data.model.GalleryStyleConfig.computeTwitterMediaLayout(
+            screenWidthDp = screenWidthDp,
+            screenHeightDp = screenHeightDp,
+            aspectRatio = displayRatio,
+            config = styleConfig
+        )
+    }
+    val mediaWidthPx = remember(mediaLayout.mediaWidthDp, density.density) {
+        with(density) { mediaLayout.mediaWidthDp.dp.toPx() }
+    }
+    val mediaHeightPx = remember(mediaLayout.mediaHeightDp, density.density) {
+        with(density) { mediaLayout.mediaHeightDp.dp.toPx() }
+    }
     val quality = LocalThumbnailQuality.current
     val displayUrl = remember(submission.thumbnailUrl, mediaWidthPx, mediaHeightPx, quality) {
         DynamicThumbnail(submission.thumbnailUrl).bestThumbnailUrl(mediaWidthPx, mediaHeightPx, quality)
     }
     val thumbFidelity = thumbnailFidelity()
     val galleryThumbCtx = LocalGalleryThumbContext.current
-    val requestWidth = mediaWidthPx.toInt().coerceAtLeast(180)
+    val requestWidth = mediaWidthPx.toInt().coerceAtLeast(160)
     val requestHeight = mediaHeightPx.toInt().coerceAtLeast(140)
 
     val cardImage = rememberResolvedCardImage(
@@ -235,12 +251,19 @@ fun TwitterSubmissionCard(
                 indication = androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick,
                 onLongClick = hapticLongClick
-            )
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                .widthIn(max = mediaLayout.cardMaxWidthDp.dp)
+                .padding(
+                    start = mediaLayout.horizontalPaddingDp.dp,
+                    end = mediaLayout.horizontalPaddingDp.dp,
+                    top = 12.dp,
+                    bottom = 10.dp
+                ),
             verticalAlignment = Alignment.Top
         ) {
             // Left gutter: 40dp circular author avatar (X.com spec)
@@ -357,13 +380,13 @@ fun TwitterSubmissionCard(
                     )
                 }
 
-                // Media frame: 16dp corners, 1dp hairline border (X.com spec)
+                // Media frame: adaptive high-DPI bounded width & height with 16dp corners (X.com spec)
                 Spacer(modifier = Modifier.height(10.dp))
                 val mediaShape = RoundedCornerShape(16.dp)
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(displayRatio)
+                        .width(mediaLayout.mediaWidthDp.dp)
+                        .height(mediaLayout.mediaHeightDp.dp)
                         .clip(mediaShape)
                         .border(1.dp, dividerColor, mediaShape)
                         .background(DarkSurfaceVariant)

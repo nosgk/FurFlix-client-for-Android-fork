@@ -270,8 +270,145 @@ fun GalleryStyleSelectorPanel(
                         }
                     }
                 }
+
+                // ── Adaptive High-DPI & Customizable Layout Parameters for Twitter View ──
+                androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_twitter_layout_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    TextButton(onClick = { onConfigChange(config.resetTwitterLayout()) }) {
+                        Text(
+                            text = stringResource(R.string.settings_twitter_layout_reset),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                // Toggle: Adaptive high-DPI sizing
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onConfigChange(config.copy(twitterAdaptiveSize = !config.twitterAdaptiveSize)) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_twitter_adaptive_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_twitter_adaptive_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = config.twitterAdaptiveSize,
+                            onCheckedChange = { checked ->
+                                onConfigChange(config.copy(twitterAdaptiveSize = checked))
+                            }
+                        )
+                    }
+                }
+
+                // Slider 1: Overall side margins (dp)
+                TwitterLayoutSliderRow(
+                    label = stringResource(R.string.settings_twitter_side_padding),
+                    valueText = "${config.twitterHorizontalPaddingDp} dp",
+                    value = config.twitterHorizontalPaddingDp.toFloat(),
+                    valueRange = GalleryStyleConfig.MIN_TWITTER_HORIZONTAL_PADDING_DP.toFloat()..
+                        GalleryStyleConfig.MAX_TWITTER_HORIZONTAL_PADDING_DP.toFloat(),
+                    onValueChange = { v ->
+                        val snapped = (kotlin.math.round(v / 2f) * 2).toInt()
+                        onConfigChange(config.copy(twitterHorizontalPaddingDp = snapped).normalized())
+                    }
+                )
+
+                // Slider 2: Media scale (%)
+                val scalePct = kotlin.math.round(config.twitterMediaScale * 100f).toInt()
+                TwitterLayoutSliderRow(
+                    label = stringResource(R.string.settings_twitter_media_scale),
+                    valueText = "$scalePct%",
+                    value = config.twitterMediaScale,
+                    valueRange = GalleryStyleConfig.MIN_TWITTER_MEDIA_SCALE..GalleryStyleConfig.MAX_TWITTER_MEDIA_SCALE,
+                    onValueChange = { v ->
+                        val snapped = kotlin.math.round(v * 20f) / 20f
+                        onConfigChange(config.copy(twitterMediaScale = snapped).normalized())
+                    }
+                )
+
+                // Slider 3: Max image height (% of viewport height)
+                TwitterLayoutSliderRow(
+                    label = stringResource(R.string.settings_twitter_max_height),
+                    valueText = "${config.twitterMaxMediaHeightPercent}%",
+                    value = config.twitterMaxMediaHeightPercent.toFloat(),
+                    valueRange = GalleryStyleConfig.MIN_TWITTER_MAX_HEIGHT_PERCENT.toFloat()..
+                        GalleryStyleConfig.MAX_TWITTER_MAX_HEIGHT_PERCENT.toFloat(),
+                    onValueChange = { v ->
+                        val snapped = (kotlin.math.round(v / 5f) * 5).toInt()
+                        onConfigChange(config.copy(twitterMaxMediaHeightPercent = snapped).normalized())
+                    }
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun TwitterLayoutSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        androidx.compose.material3.Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange
+        )
     }
 }
 

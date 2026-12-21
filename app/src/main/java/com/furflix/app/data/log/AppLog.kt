@@ -47,17 +47,17 @@ object AppLog {
         val repeatCount: Int = 1
     )
 
-    private sealed interface WriteOp {
-        data class Append(val line: String) : WriteOp
-        data class Flush(val ack: CompletableDeferred<Unit>) : WriteOp
-        data class DeleteFile(val file: File, val ack: CompletableDeferred<Boolean>) : WriteOp
-        data class ClearOld(val ack: CompletableDeferred<Int>) : WriteOp
-        data class ClearActive(val ack: CompletableDeferred<Unit>) : WriteOp
+    private sealed interface ControlOp {
+        data class Flush(val ack: CompletableDeferred<Unit>) : ControlOp
+        data class DeleteFile(val file: File, val ack: CompletableDeferred<Boolean>) : ControlOp
+        data class ClearOld(val ack: CompletableDeferred<Int>) : ControlOp
+        data class ClearActive(val ack: CompletableDeferred<Unit>) : ControlOp
     }
 
     private const val MAX_ENTRIES = 500
     private const val DEDUPE_WINDOW_MS = 10_000L
     private const val WRITE_CHANNEL_CAPACITY = 4096
+    private const val FLUSH_TIMEOUT_MS = 2_000L
 
     private val buffer = ArrayDeque<Entry>(MAX_ENTRIES)
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
@@ -87,10 +87,13 @@ object AppLog {
     val fileRevision: StateFlow<Long> = _fileRevision.asStateFlow()
 
     private val droppedCount = AtomicLong(0L)
-    private val writerChannel = Channel<WriteOp>(
+    private val appendChannel = Channel<String>(
         capacity = WRITE_CHANNEL_CAPACITY,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+    // Control operations (Flush/Delete/Clear) live in an unbounded channel so DROP_OLDEST
+    // log pressure can never evict an ack and deadlock LogViewerScreen.
+    private val controlChannel = Channel<ControlOp>(capacity = Channel.UNLIMITED)
 
     private val writerDispatcher by lazy {
         Executors.newSingleThreadExecutor { r ->
@@ -172,27 +175,42 @@ object AppLog {
             }.getOrNull()
         }
 
-        fun handleOp(op: WriteOp): Boolean {
-            return when (op) {
-                is WriteOp.Append -> {
-                    val w = ensureOpenWriter()
-                    if (w != null) {
-                        runCatching {
-                            w.write(op.line)
-                            w.newLine()
-                        }
-                    }
-                    true
+        fun writeLine(line: String) {
+            val w = ensureOpenWriter()
+            if (w != null) {
+                runCatching {
+                    w.write(line)
+                    w.newLine()
                 }
-                is WriteOp.Flush -> {
+            }
+        }
+
+        fun drainPendingAppends(maxCount: Int = 256): Boolean {
+            var wrote = false
+            var count = 0
+            while (count < maxCount) {
+                val line = appendChannel.tryReceive().getOrNull() ?: break
+                writeLine(line)
+                wrote = true
+                count++
+            }
+            return wrote
+        }
+
+        fun handleControl(op: ControlOp) {
+            when (op) {
+                is ControlOp.Flush -> {
+                    drainPendingAppends(maxCount = WRITE_CHANNEL_CAPACITY)
                     runCatching { currentWriter?.flush() }
                     _fileRevision.value = _fileRevision.value + 1L
                     op.ack.complete(Unit)
-                    false
                 }
-                is WriteOp.DeleteFile -> {
+                is ControlOp.DeleteFile -> {
                     val isDeletingActive = activeLogFile?.absolutePath == op.file.absolutePath
-                    if (isDeletingActive) closeWriter()
+                    if (isDeletingActive) {
+                        while (appendChannel.tryReceive().isSuccess) { /* discard pre-delete buffered lines */ }
+                        closeWriter()
+                    }
                     val deleted = runCatching { !op.file.exists() || op.file.delete() }.getOrDefault(false)
                     if (isDeletingActive && deleted) {
                         synchronized(buffer) {
@@ -202,9 +220,8 @@ object AppLog {
                     }
                     _fileRevision.value = _fileRevision.value + 1L
                     op.ack.complete(deleted)
-                    false
                 }
-                is WriteOp.ClearOld -> {
+                is ControlOp.ClearOld -> {
                     val dir = logDir
                     val activeName = activeLogFile?.name
                     var removed = 0
@@ -219,9 +236,10 @@ object AppLog {
                     }
                     _fileRevision.value = _fileRevision.value + 1L
                     op.ack.complete(removed)
-                    false
                 }
-                is WriteOp.ClearActive -> {
+                is ControlOp.ClearActive -> {
+                    // Discard any log lines queued before clear() so they don't get flushed after truncation
+                    while (appendChannel.tryReceive().isSuccess) { /* discard */ }
                     closeWriter()
                     val target = activeLogFile
                     if (target != null && target.exists()) {
@@ -233,22 +251,36 @@ object AppLog {
                     }
                     _fileRevision.value = _fileRevision.value + 1L
                     op.ack.complete(Unit)
-                    false
                 }
             }
         }
 
-        for (firstOp in writerChannel) {
-            var wroteAny = handleOp(firstOp)
-            var batchCount = 1
-            while (batchCount < 64) {
-                val next = writerChannel.tryReceive().getOrNull() ?: break
-                if (handleOp(next)) wroteAny = true
-                batchCount++
+        while (true) {
+            // Drain any waiting control ops first
+            val immediateCtrl = controlChannel.tryReceive().getOrNull()
+            if (immediateCtrl != null) {
+                handleControl(immediateCtrl)
+                continue
             }
-            if (wroteAny) {
+            val pendingLine = appendChannel.tryReceive().getOrNull()
+            if (pendingLine != null) {
+                writeLine(pendingLine)
+                drainPendingAppends(maxCount = 63)
                 runCatching { currentWriter?.flush() }
                 _fileRevision.value = _fileRevision.value + 1L
+                continue
+            }
+            // Wait for either a control op or a new log line
+            kotlinx.coroutines.selects.select<Unit> {
+                controlChannel.onReceive { ctrl ->
+                    handleControl(ctrl)
+                }
+                appendChannel.onReceive { line ->
+                    writeLine(line)
+                    drainPendingAppends(maxCount = 63)
+                    runCatching { currentWriter?.flush() }
+                    _fileRevision.value = _fileRevision.value + 1L
+                }
             }
         }
     }
@@ -302,7 +334,7 @@ object AppLog {
 
         if (!isDuplicateInWindow && initialized) {
             val formatted = LogFileStore.formatLine(now, l, tag, clean)
-            val sent = writerChannel.trySend(WriteOp.Append(formatted))
+            val sent = appendChannel.trySend(formatted)
             if (!sent.isSuccess) {
                 droppedCount.incrementAndGet()
             }
@@ -321,12 +353,12 @@ object AppLog {
         }
     }
 
-    /** 刷新后台缓冲队列至磁盘（分享/读取当前日志文件前调用）。 */
+    /** 刷新后台缓冲队列至磁盘（分享/读取当前日志文件前调用，带超时防卡死）。 */
     suspend fun flush() {
         if (!initialized) return
         val ack = CompletableDeferred<Unit>()
-        writerChannel.send(WriteOp.Flush(ack))
-        ack.await()
+        controlChannel.trySend(ControlOp.Flush(ack))
+        kotlinx.coroutines.withTimeoutOrNull(FLUSH_TIMEOUT_MS) { ack.await() }
     }
 
     /** 列出日志目录下所有 `.log` 文件（按启动时间倒序）。 */
@@ -372,16 +404,16 @@ object AppLog {
     suspend fun deleteLogFile(file: File): Boolean {
         if (!initialized) return withContext(Dispatchers.IO) { !file.exists() || file.delete() }
         val ack = CompletableDeferred<Boolean>()
-        writerChannel.send(WriteOp.DeleteFile(file, ack))
-        return ack.await()
+        controlChannel.trySend(ControlOp.DeleteFile(file, ack))
+        return kotlinx.coroutines.withTimeoutOrNull(5_000L) { ack.await() } ?: false
     }
 
     /** 一键清空除当前启动会话外的全部历史旧日志文件。 */
     suspend fun clearOldLogFiles(): Int {
         if (!initialized) return 0
         val ack = CompletableDeferred<Int>()
-        writerChannel.send(WriteOp.ClearOld(ack))
-        return ack.await()
+        controlChannel.trySend(ControlOp.ClearOld(ack))
+        return kotlinx.coroutines.withTimeoutOrNull(5_000L) { ack.await() } ?: 0
     }
 
     /** 清空内存缓冲并同步清理当前会话文件。 */
@@ -391,7 +423,7 @@ object AppLog {
             publishLocked()
         }
         if (initialized) {
-            writerChannel.trySend(WriteOp.ClearActive(CompletableDeferred()))
+            controlChannel.trySend(ControlOp.ClearActive(CompletableDeferred()))
         }
     }
 

@@ -131,4 +131,92 @@ class ComicSeriesParserTest {
             )
         )
     }
+
+    @Test
+    fun `auto-corrects duplicate prev-next typo, self-link, swapped links, and supports full URLs and context labels`() {
+        // Case A: Author accidentally pasted the previous post ID into BOTH Prev and Next (duplicate typo!)
+        val dupHtml = """
+            Prev: <a href="https://www.furaffinity.net/full/60330600/">here</a> |
+            Next: <a href="/view/60330600/">here</a>
+        """.trimIndent()
+        val dupLinks = ComicSeriesParser.extractDescriptionNavLinks(dupHtml, currentPostId = "60330661")
+        assertTrue(dupLinks.hadDuplicatePrevNext)
+        assertTrue(dupLinks.needsLinkRecovery)
+        assertEquals("60330600", dupLinks.prevId)
+        assertNull(dupLinks.nextId)
+        assertEquals(1, dupLinks.autoCorrectedCount)
+
+        // Case B: Author pasted current post's own ID into Next (self-link)
+        val selfHtml = """
+            <a href="/view/60330600/">« Prev</a> | <a href="/view/60330661/">Next »</a>
+        """.trimIndent()
+        val selfLinks = ComicSeriesParser.extractDescriptionNavLinks(selfHtml, currentPostId = "60330661")
+        assertTrue(selfLinks.hadSelfLink)
+        assertTrue(selfLinks.needsLinkRecovery)
+        assertEquals("60330600", selfLinks.prevId)
+        assertNull(selfLinks.nextId)
+
+        // Case C: Author swapped Prev and Next links (prev > current && next < current)
+        val swappedHtml = """
+            <a href="/view/60330700/">← Prev</a> | <a href="/view/60330610/">Next →</a>
+        """.trimIndent()
+        val swappedLinks = ComicSeriesParser.extractDescriptionNavLinks(swappedHtml, currentPostId = "60330661")
+        assertTrue(swappedLinks.hadSwappedPrevNext)
+        assertEquals("60330610", swappedLinks.prevId)
+        assertEquals("60330700", swappedLinks.nextId)
+
+        // Case D: "Last | First | Next" where Last means previous page
+        val lastAsPrevHtml = """
+            <a href="/view/60330610/">Last</a> | <a href="/view/60330500/">First</a> | <a href="/view/60330700/">Next</a>
+        """.trimIndent()
+        val lastAsPrev = ComicSeriesParser.extractDescriptionNavLinks(lastAsPrevHtml, currentPostId = "60330661")
+        assertEquals("60330610", lastAsPrev.prevId)
+        assertEquals("60330500", lastAsPrev.firstId)
+        assertEquals("60330700", lastAsPrev.nextId)
+        assertNull(lastAsPrev.lastId)
+    }
+
+    @Test
+    fun `parses prefix numbering, Roman numerals, sub-pages, CJK upper-mid-lower, and Story series detection`() {
+        val prefixFrac = ComicSeriesParser.parseTitleSeries("[2/8] Starlight Journey")
+        assertNotNull(prefixFrac)
+        assertEquals("Starlight Journey", prefixFrac!!.seriesTitle)
+        assertEquals(2, prefixFrac.page)
+        assertEquals(8, prefixFrac.totalExpected)
+
+        val prefixCh = ComicSeriesParser.parseTitleSeries("Ch. 4 - Echoes of Winter")
+        assertNotNull(prefixCh)
+        assertEquals("Echoes of Winter", prefixCh!!.seriesTitle)
+        assertEquals(4, prefixCh.chapter)
+
+        val roman = ComicSeriesParser.parseTitleSeries("Northern Tales - Part IV")
+        assertNotNull(roman)
+        assertEquals("Northern Tales", roman!!.seriesTitle)
+        assertEquals(4, roman.part)
+
+        val subA = ComicSeriesParser.parseTitleSeries("Forest Walk - Pg 4")
+        val subB = ComicSeriesParser.parseTitleSeries("Forest Walk - Pg 4.5")
+        val subC = ComicSeriesParser.parseTitleSeries("Forest Walk - Pg 5")
+        assertNotNull(subA)
+        assertNotNull(subB)
+        assertNotNull(subC)
+        assertTrue(subA!! < subB!!)
+        assertTrue(subB < subC!!)
+
+        val cjkUpper = ComicSeriesParser.parseTitleSeries("冬夜奇谈（上）")
+        val cjkLower = ComicSeriesParser.parseTitleSeries("冬夜奇谈（下）")
+        assertEquals(1, cjkUpper?.part)
+        assertEquals(3, cjkLower?.part)
+
+        val storyPages = listOf(
+            Submission(id = "1", title = "Chronicles Ch. 1", fileType = "Story", fileExt = "docx"),
+            Submission(id = "2", title = "Chronicles Ch. 2", fileType = "Story", fileExt = "txt")
+        )
+        assertTrue(ComicSeriesParser.isStorySeries(storyPages))
+        val artPages = listOf(
+            Submission(id = "3", title = "Comic Pg 1", fileType = "Artwork", fileExt = "png", fullImageUrl = "https://d.furaffinity.net/art/a/1.png"),
+            Submission(id = "4", title = "Comic Pg 2", fileType = "Artwork", fileExt = "png", fullImageUrl = "https://d.furaffinity.net/art/a/2.png")
+        )
+        assertFalse(ComicSeriesParser.isStorySeries(artPages))
+    }
 }

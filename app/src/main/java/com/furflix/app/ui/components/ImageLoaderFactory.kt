@@ -253,7 +253,9 @@ object ImageLoaderFactory {
                         CloudflareGate.acquireAndAwait(
                             url = original.url.toString(),
                             requestStartedAtMs = startedAt,
-                            allowInteractive = false
+                            allowInteractive = false,
+                            maxWaitMs = 18_000L,
+                            isCanceled = { call.isCanceled() }
                         )
                     }
                     if (call.isCanceled()) throw java.io.IOException("Canceled")

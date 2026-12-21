@@ -122,6 +122,33 @@ class CustomPlaylistStore private constructor(private val context: Context) {
         )
     }
 
+    /** 从设置备份整体恢复播放列表，始终保证内置“收藏”列表存在。 */
+    suspend fun replaceAll(lists: List<StoredPlaylist>) {
+        val cleaned = lists.mapNotNull { list ->
+            val cleanId = list.id.trim()
+            if (cleanId.isEmpty()) return@mapNotNull null
+            val cleanName = if (cleanId == BUILT_IN_FAVORITES) "" else list.name.trim().take(80)
+            val seenPosts = HashSet<String>()
+            val cleanItems = list.items.mapNotNull { item ->
+                val pid = item.postId.trim()
+                if (pid.isEmpty() || !seenPosts.add(pid)) null
+                else StoredPlaylistItem(
+                    postId = pid.take(32),
+                    title = item.title.trim().take(200),
+                    artist = item.artist.trim().take(120),
+                    coverUrl = item.coverUrl?.trim()?.take(512)?.ifEmpty { null },
+                    url = item.url?.trim()?.take(512)?.ifEmpty { null },
+                    artistUsername = item.artistUsername.trim().take(80)
+                )
+            }
+            StoredPlaylist(id = cleanId.take(64), name = cleanName, items = cleanItems)
+        }.distinctBy { it.id }.toMutableList()
+        if (cleaned.none { it.id == BUILT_IN_FAVORITES }) {
+            cleaned.add(0, StoredPlaylist(id = BUILT_IN_FAVORITES, name = ""))
+        }
+        write(cleaned)
+    }
+
     private suspend fun write(lists: List<StoredPlaylist>) {
         val map = lists.associateBy { it.id }
         context.playlistDataStore.edit { prefs ->

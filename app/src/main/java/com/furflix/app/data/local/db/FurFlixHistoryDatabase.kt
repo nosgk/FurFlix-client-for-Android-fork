@@ -138,6 +138,34 @@ data class HeroUrlEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long
 )
 
+/**
+ * Compressed resolved comic/story series cache entry.
+ */
+@Entity(
+    tableName = "comic_series_cache",
+    indices = [Index(value = ["updated_at"])]
+)
+data class ComicSeriesCacheEntity(
+    @PrimaryKey @ColumnInfo(name = "series_key") val seriesKey: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "page_count") val pageCount: Int,
+    @ColumnInfo(name = "is_story") val isStory: Int,
+    @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val payload: ByteArray
+)
+
+/**
+ * Reverse lookup mapping any member submission ID -> its cached comic/story series key.
+ */
+@Entity(
+    tableName = "comic_series_members",
+    indices = [Index(value = ["series_key"])]
+)
+data class ComicSeriesMemberEntity(
+    @PrimaryKey @ColumnInfo(name = "post_id") val postId: String,
+    @ColumnInfo(name = "series_key") val seriesKey: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long
+)
+
 @Dao
 interface StringDictDao {
     @Query("SELECT * FROM string_dict")
@@ -321,6 +349,45 @@ interface HeroUrlDao {
     fun deleteAllSync()
 }
 
+@Dao
+interface ComicSeriesDao {
+    @Query("SELECT series_key FROM comic_series_members WHERE post_id = :postId LIMIT 1")
+    fun findSeriesKeyByPostIdSync(postId: String): String?
+
+    @Query("SELECT * FROM comic_series_cache WHERE series_key = :seriesKey LIMIT 1")
+    fun getSeriesSync(seriesKey: String): ComicSeriesCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertSeriesSync(entity: ComicSeriesCacheEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertMembersSync(members: List<ComicSeriesMemberEntity>)
+
+    @Query("DELETE FROM comic_series_members WHERE series_key = :seriesKey")
+    fun deleteMembersBySeriesSync(seriesKey: String)
+
+    @Query("DELETE FROM comic_series_cache WHERE series_key = :seriesKey")
+    fun deleteSeriesSync(seriesKey: String)
+
+    @Query("SELECT series_key FROM comic_series_cache ORDER BY updated_at ASC LIMIT :batch")
+    fun oldestSeriesKeysSync(batch: Int): List<String>
+
+    @Query("DELETE FROM comic_series_members WHERE series_key IN (:seriesKeys)")
+    fun deleteMembersBySeriesKeysSync(seriesKeys: List<String>)
+
+    @Query("DELETE FROM comic_series_cache WHERE series_key IN (:seriesKeys)")
+    fun deleteSeriesByKeysSync(seriesKeys: List<String>): Int
+
+    @Query("SELECT COUNT(*) FROM comic_series_cache")
+    fun countSync(): Int
+
+    @Query("DELETE FROM comic_series_members")
+    fun deleteAllMembersSync()
+
+    @Query("DELETE FROM comic_series_cache")
+    fun deleteAllSeriesSync()
+}
+
 @Database(
     entities = [
         StringDictEntity::class,
@@ -330,9 +397,11 @@ interface HeroUrlDao {
         RecImpressionEntity::class,
         RecActivityEntity::class,
         RecPreferenceEntity::class,
-        HeroUrlEntity::class
+        HeroUrlEntity::class,
+        ComicSeriesCacheEntity::class,
+        ComicSeriesMemberEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class FurFlixHistoryDatabase : RoomDatabase() {
@@ -344,17 +413,52 @@ abstract class FurFlixHistoryDatabase : RoomDatabase() {
     abstract fun recActivityDao(): RecActivityDao
     abstract fun recPreferenceDao(): RecPreferenceDao
     abstract fun heroUrlDao(): HeroUrlDao
+    abstract fun comicSeriesDao(): ComicSeriesDao
 
     fun reclaimSpace() {
         runCatching {
             val db = openHelper.writableDatabase
             db.query("PRAGMA incremental_vacuum(256)").use { it.moveToFirst() }
-            db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            // PASSIVE checkpoint never stalls concurrent readers or risks WAL lock contention
+            db.query("PRAGMA wal_checkpoint(PASSIVE)").use { it.moveToFirst() }
         }
     }
 
     companion object {
         const val DB_NAME = "furflix_history_v1.db"
+
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `comic_series_cache` (
+                        `series_key` TEXT NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        `page_count` INTEGER NOT NULL,
+                        `is_story` INTEGER NOT NULL,
+                        `payload` BLOB NOT NULL,
+                        PRIMARY KEY(`series_key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_comic_series_cache_updated_at` ON `comic_series_cache` (`updated_at`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `comic_series_members` (
+                        `post_id` TEXT NOT NULL,
+                        `series_key` TEXT NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`post_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_comic_series_members_series_key` ON `comic_series_members` (`series_key`)"
+                )
+            }
+        }
 
         @Volatile
         private var INSTANCE: FurFlixHistoryDatabase? = null
@@ -366,6 +470,7 @@ abstract class FurFlixHistoryDatabase : RoomDatabase() {
                     FurFlixHistoryDatabase::class.java,
                     DB_NAME
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
@@ -376,9 +481,12 @@ abstract class FurFlixHistoryDatabase : RoomDatabase() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             super.onOpen(db)
                             runCatching {
+                                db.execSQL("PRAGMA busy_timeout = 5000")
                                 db.execSQL("PRAGMA synchronous = NORMAL")
                                 db.execSQL("PRAGMA temp_store = MEMORY")
-                                db.execSQL("PRAGMA cache_size = -4000")
+                                db.execSQL("PRAGMA cache_size = -6000")
+                                db.execSQL("PRAGMA journal_size_limit = 2097152")
+                                db.execSQL("PRAGMA mmap_size = 16777216")
                             }
                         }
                     })

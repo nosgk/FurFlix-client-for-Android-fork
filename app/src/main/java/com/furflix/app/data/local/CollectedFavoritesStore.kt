@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.furflix.app.data.repository.dataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -32,6 +33,9 @@ class CollectedFavoritesStore private constructor(private val context: Context) 
         decode(prefs[STORAGE_KEY])
     }
 
+    /** 一次性读取当前已收藏的“别人的收藏夹”列表（供设置导出备份）。 */
+    suspend fun snapshot(): List<CollectedFavoritesRecord> = flow.first()
+
     /** 收藏一条并顶到最前；同名（忽略大小写）去重。 */
     suspend fun add(username: String, displayName: String, avatarUrl: String) {
         if (username.isBlank()) return
@@ -53,6 +57,26 @@ class CollectedFavoritesStore private constructor(private val context: Context) 
             val rest = decode(prefs[STORAGE_KEY]).filterNot { it.username.equals(username, ignoreCase = true) }
             if (rest.isEmpty()) prefs.remove(STORAGE_KEY)
             else prefs[STORAGE_KEY] = json.encodeToString(serializer, rest)
+        }
+    }
+
+    /** 从设置备份整体恢复已收藏的“别人的收藏夹”（同名忽略大小写去重并限制上限）。 */
+    suspend fun replaceAll(records: List<CollectedFavoritesRecord>) {
+        val seen = HashSet<String>()
+        val cleaned = records.mapNotNull { r ->
+            val u = r.username.trim()
+            val key = u.lowercase()
+            if (u.isEmpty() || !seen.add(key)) null
+            else CollectedFavoritesRecord(
+                username = u.take(80),
+                displayName = r.displayName.trim().take(120),
+                avatarUrl = r.avatarUrl.trim().take(512),
+                collectedAt = r.collectedAt.coerceAtLeast(0L)
+            )
+        }.take(MAX_ENTRIES)
+        context.dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) prefs.remove(STORAGE_KEY)
+            else prefs[STORAGE_KEY] = json.encodeToString(serializer, cleaned)
         }
     }
 

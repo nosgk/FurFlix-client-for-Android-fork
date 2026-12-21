@@ -551,7 +551,7 @@ private data class DocumentParagraphBlock(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentParagraph(
+internal fun DocumentParagraph(
     paragraph: String,
     highlightQuery: String,
     entries: List<TranslationEntry>,
@@ -624,7 +624,7 @@ private fun DocumentParagraph(
  * 正文导出为 .txt 到系统 Downloads/FurFlix（Q+ 走 MediaStore，老版本直写
  * 公共目录并触发扫描）。返回落盘文件名，失败返回 null。
  */
-private suspend fun exportTextToDownloads(
+internal suspend fun exportTextToDownloads(
     context: android.content.Context,
     title: String,
     paragraphs: List<String>

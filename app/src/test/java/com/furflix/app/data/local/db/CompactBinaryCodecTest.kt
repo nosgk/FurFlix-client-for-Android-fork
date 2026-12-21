@@ -179,6 +179,61 @@ class CompactBinaryCodecTest {
         val heroUrl = "https://d.furaffinity.net/art/lizardlars/1774837487/1774837487.lizardlars_part24.png"
         val encodedUrl = CompactBinaryCodec.encodeCompactUrl(heroUrl)
         assertEquals(heroUrl, CompactBinaryCodec.decodeCompactUrl(encodedUrl))
-        assertTrue(encodedUrl.size < heroUrl.length)
+        assertTrue("Expected dedup art URL (${encodedUrl.size}B) to be < 45% of raw (${heroUrl.length}B)", encodedUrl.size < heroUrl.length * 0.45)
+
+        val thumbUrl = "https://t.furaffinity.net/67370075@600-1774837487.jpg"
+        val encodedThumb = CompactBinaryCodec.encodeCompactUrl(thumbUrl)
+        assertEquals(thumbUrl, CompactBinaryCodec.decodeCompactUrl(encodedThumb))
+        assertTrue("Expected template thumb URL (${encodedThumb.size}B) to be <= 16B", encodedThumb.size <= 16)
+
+        val avatarUrl = "https://a.furaffinity.net/lizardlars.gif"
+        val encodedAvatar = CompactBinaryCodec.encodeCompactUrl(avatarUrl)
+        assertEquals(avatarUrl, CompactBinaryCodec.decodeCompactUrl(encodedAvatar))
+        assertTrue(encodedAvatar.size < avatarUrl.length / 2)
+    }
+
+    @Test
+    fun `batch decoder and comic series cache round-trip cleanly with high compression`() {
+        val interner = CompactBinaryCodec.MemoryStringInterner()
+        val series = CompactBinaryCodec.CachedSeriesRecord(
+            seriesTitle = "Foundations of Creation",
+            isStorySeries = true,
+            autoCorrectedCount = 2,
+            matchedFolderName = "Foundations Story",
+            pages = (1..20).map { idx ->
+                CompactBinaryCodec.CachedSeriesPageRecord(
+                    id = (60330600 + idx).toString(),
+                    title = "Foundations of Creation - Chapter $idx",
+                    author = "StoryAuthor",
+                    authorUsername = "storyauthor",
+                    thumbnailUrl = "https://t.furaffinity.net/${60330600 + idx}@400-1774837487.jpg",
+                    fullImageUrl = "",
+                    fileType = "Story",
+                    fileExt = "txt",
+                    rating = "General",
+                    downloadUrl = "https://d.furaffinity.net/art/storyauthor/stories/1774837487.storyauthor_ch$idx.txt",
+                    pageNumber = idx,
+                    totalExpected = 20
+                )
+            }
+        )
+        val encoded = CompactBinaryCodec.encodeSeriesCache(series, interner)
+        val decoded = CompactBinaryCodec.decodeSeriesCache(encoded, interner)
+        assertEquals(series, decoded)
+        assertTrue("Expected 20-chapter series cache (${encoded.size}B) to be < 1000B", encoded.size < 1000)
+
+        // Verify BatchDecoder decodes multiple mixed rows cleanly
+        val statsA = CardStats(views = 100, favorites = 10, title = "Wolf Commission Part 1", author = "artist1", authorUsername = "artist1", rating = "General", visited = true)
+        val statsB = CardStats(views = 5000, favorites = 800, title = "Dragon Sketch Bonus", author = "Artist2", authorUsername = "artist2", thumbnailUrl = "https://t.furaffinity.net/60330661@600-1774837487.jpg", rating = "Adult", visited = true)
+        val encA = CompactBinaryCodec.encodeCardStats(statsA, interner)
+        val encB = CompactBinaryCodec.encodeCardStats(statsB, interner)
+        CompactBinaryCodec.withBatchDecoder { decoder ->
+            val decA = CompactBinaryCodec.decodeCardStats(encA, visited = true, favorited = false, fetchedAt = 0L, interner = interner, decoder = decoder)
+            val decB = CompactBinaryCodec.decodeCardStats(encB, visited = true, favorited = false, fetchedAt = 0L, interner = interner, decoder = decoder)
+            assertEquals(statsA.title, decA.title)
+            assertEquals(statsA.authorUsername, decA.authorUsername)
+            assertEquals(statsB.thumbnailUrl, decB.thumbnailUrl)
+            assertEquals(statsB.rating, decB.rating)
+        }
     }
 }

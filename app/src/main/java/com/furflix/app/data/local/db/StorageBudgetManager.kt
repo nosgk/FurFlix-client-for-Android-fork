@@ -5,12 +5,16 @@ import com.furflix.app.data.local.CardStatsCache
 import com.furflix.app.data.local.RecommendationSignalStore
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.repository.FurRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pure JVM-testable budget & eviction planning policy tied to the user's
@@ -28,6 +32,8 @@ object StorageBudgetPolicy {
     const val DB_BUDGET_SHARE = 0.25
     /** Hard cap on persistent hero-URL lookup table before trimming oldest entries. */
     const val MAX_HERO_URL_ENTRIES = 25_000
+    /** Soft cap on cached comic/series link index entries (small compressed blobs). */
+    const val MAX_COMIC_SERIES_CACHE_ENTRIES = 2_000
 
     fun effectiveTotalBudgetBytes(configuredLimitBytes: Long, usableDiskBytes: Long): Long {
         if (configuredLimitBytes > 0L) return configuredLimitBytes
@@ -72,6 +78,12 @@ object StorageBudgetPolicy {
 object StorageBudgetManager {
 
     private val trimMutex = Mutex()
+    private val budgetCheckScheduled = AtomicBoolean(false)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val budgetScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO.limitedParallelism(1)
+    )
+
     @Volatile
     private var lastTrimAtMs = 0L
     private const val MIN_TRIM_INTERVAL_MS = 60_000L
@@ -97,6 +109,24 @@ object StorageBudgetManager {
     }
 
     /**
+     * Non-blocking, coalesced trigger for background budget enforcement.
+     * Safe to call after any DB write without risking Mutex re-entrancy or blocking write callers.
+     */
+    fun scheduleBudgetCheck(context: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastTrimAtMs < MIN_TRIM_INTERVAL_MS) return
+        if (!budgetCheckScheduled.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        budgetScope.launch {
+            try {
+                enforceBudgetIfNeeded(appCtx, force = force)
+            } finally {
+                budgetCheckScheduled.set(false)
+            }
+        }
+    }
+
+    /**
      * Checks whether the history/recommendation DB exceeds the configured "Local Cache Limit"
      * budget and incrementally evicts lowest-priority data if needed.
      */
@@ -108,6 +138,8 @@ object StorageBudgetManager {
         val now = System.currentTimeMillis()
         if (!force && now - lastTrimAtMs < MIN_TRIM_INTERVAL_MS) return
         val appCtx = context.applicationContext
+        var evictedAny = false
+        var finalDbBytes = 0L
         trimMutex.withLock {
             if (!force && System.currentTimeMillis() - lastTrimAtMs < MIN_TRIM_INTERVAL_MS) return
             lastTrimAtMs = System.currentTimeMillis()
@@ -118,10 +150,20 @@ object StorageBudgetManager {
                     val usable = appCtx.filesDir.usableSpace.coerceAtLeast(0L)
                     val db = FurFlixHistoryDatabase.getInstance(appCtx)
 
-                    // Keep hero URL table bounded gently (25k rows ≈ <1 MB compressed)
+                    // Keep hero URL & comic series link caches bounded gently (tiny compressed blobs)
                     val heroCount = db.heroUrlDao().countSync()
                     if (heroCount > StorageBudgetPolicy.MAX_HERO_URL_ENTRIES) {
                         db.heroUrlDao().deleteOldestSync(heroCount - StorageBudgetPolicy.MAX_HERO_URL_ENTRIES + 500)
+                    }
+                    val seriesCount = db.comicSeriesDao().countSync()
+                    if (seriesCount > StorageBudgetPolicy.MAX_COMIC_SERIES_CACHE_ENTRIES) {
+                        val oldKeys = db.comicSeriesDao().oldestSeriesKeysSync(
+                            seriesCount - StorageBudgetPolicy.MAX_COMIC_SERIES_CACHE_ENTRIES + 100
+                        )
+                        if (oldKeys.isNotEmpty()) {
+                            db.comicSeriesDao().deleteMembersBySeriesKeysSync(oldKeys)
+                            db.comicSeriesDao().deleteSeriesByKeysSync(oldKeys)
+                        }
                     }
 
                     val otherBytes = imageCacheBytes(appCtx) + docCacheBytes(appCtx) + galleryPageCacheBytes(appCtx)
@@ -130,13 +172,19 @@ object StorageBudgetManager {
                         return@runCatching
                     }
 
-                    var evictedAny = false
                     var rounds = 0
                     while (rounds < 20 &&
                         StorageBudgetPolicy.needsDbEviction(dbBytes, otherBytes, configuredLimit, usable)
                     ) {
                         rounds++
                         var removed = db.submissionStatsDao().deleteOldestUnvisitedSync(500)
+                        if (removed == 0) {
+                            val oldSeriesKeys = db.comicSeriesDao().oldestSeriesKeysSync(200)
+                            if (oldSeriesKeys.isNotEmpty()) {
+                                db.comicSeriesDao().deleteMembersBySeriesKeysSync(oldSeriesKeys)
+                                removed = db.comicSeriesDao().deleteSeriesByKeysSync(oldSeriesKeys)
+                            }
+                        }
                         if (removed == 0) removed = db.recImpressionDao().deleteOldestSync(500)
                         if (removed == 0) removed = db.recActivityDao().deleteOldestSync(500)
                         if (removed == 0) removed = db.submissionStatsDao().deleteOldestVisitedSync(250)
@@ -146,14 +194,15 @@ object StorageBudgetManager {
                         db.reclaimSpace()
                         dbBytes = FurFlixHistoryDatabase.diskSizeBytes(appCtx)
                     }
-
-                    if (evictedAny) {
-                        AppLog.info("StorageBudget", "Trimmed history DB under cache limit -> ${dbBytes}B")
-                        CardStatsCache.getInstance(appCtx).reloadFromDatabase()
-                        RecommendationSignalStore.getInstance(appCtx).reloadFromDatabase()
-                    }
+                    finalDbBytes = dbBytes
                 }
             }
+        }
+        // Reload in-memory stores strictly AFTER releasing trimMutex to prevent re-entrant deadlocks
+        if (evictedAny) {
+            AppLog.info("StorageBudget", "Trimmed history DB under cache limit -> ${finalDbBytes}B")
+            runCatching { CardStatsCache.getInstance(appCtx).reloadFromDatabase() }
+            runCatching { RecommendationSignalStore.getInstance(appCtx).reloadFromDatabase() }
         }
     }
 }

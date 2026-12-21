@@ -1,5 +1,6 @@
 package com.furflix.app.ui.screens
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +59,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,32 +81,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.R
+import com.furflix.app.data.local.ComicSeriesCache
+import com.furflix.app.data.local.DocFileCache
 import com.furflix.app.data.local.DownloadedMediaRegistry
+import com.furflix.app.data.model.ComicSeriesParser
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.ComicSeriesResolveState
 import com.furflix.app.data.remote.ComicSeriesResolver
 import com.furflix.app.data.repository.FurRepository
 import com.furflix.app.ui.components.HtmlTextView
 import com.furflix.app.ui.components.ProgressiveImageContent
+import com.furflix.app.ui.components.SplicedStoryChapter
+import com.furflix.app.ui.components.SplicedStoryReaderScreen
 import com.furflix.app.ui.components.ZoomableImageViewer
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.FA_Accent
+import com.furflix.app.utils.DocumentTextExtractor
+import com.furflix.app.utils.PdfTextExtractor
 import com.furflix.app.viewmodel.MainViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Immersive vertical waterfall comic/series reader generated from any submission.
+ * Immersive vertical waterfall comic & spliced Story ("store") series reader.
  *
- * - Opens instantaneously with the current page while [ComicSeriesResolver] streams in the
- *   complete ordered book via description links, matching FA folder, and title search;
- * - Lazily loads full-res details strictly around the viewport (+2 ahead) to stay gentle
- *   on FurAffinity servers;
- * - Supports both image comics (edge-to-edge full-res images + fullscreen pinch-to-zoom)
- *   and serialized story chapters (clean readable prose card).
+ * - Caches resolved series link tables in [ComicSeriesCache] for instant re-opening, with an
+ *   in-page Refresh button to invalidate and re-crawl live;
+ * - Automatically detects & repairs duplicate/self/swapped/broken description links;
+ * - Automatically switches to [SplicedStoryReaderScreen] for Story/Document ("store") series,
+ *   downloading & splicing all chapters with ornamental "下面是 xxx" dividers and TOC;
+ * - Provides responsive bottom scrubber navigation and fullscreen pinch-to-zoom for image comics.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,10 +133,13 @@ fun ComicWaterfallReaderScreen(
     val context = LocalContext.current
     val repository = remember { FurRepository.getInstance(context) }
     val resolver = remember(repository) { ComicSeriesResolver(repository) }
+    val seriesCache = remember(context) { ComicSeriesCache.getInstance(context) }
     val scope = rememberCoroutineScope()
 
     val submissionDetails by viewModel.submissionDetails.collectAsState()
     val authorFeeds by viewModel.authorGalleryFeeds.collectAsState()
+
+    var refreshEpoch by remember(startPostId) { mutableIntStateOf(0) }
 
     var resolveState by remember(startPostId) {
         val initial = viewModel.peekSubmission(startPostId)
@@ -127,12 +148,14 @@ fun ComicWaterfallReaderScreen(
                 seriesTitle = initial?.title.orEmpty(),
                 author = initial?.author.orEmpty(),
                 pages = listOfNotNull(initial),
-                isResolving = true
+                isResolving = true,
+                isStorySeries = initial?.let { ComicSeriesParser.isStorySubmission(it) } ?: false
             )
         )
     }
 
-    LaunchedEffect(startPostId) {
+    LaunchedEffect(startPostId, refreshEpoch) {
+        val forceRefresh = refreshEpoch > 0
         val seedSub = viewModel.peekSubmission(startPostId)
         val authorSlug = seedSub?.authorUsername.orEmpty()
         val matchingFeedItems = if (authorSlug.isNotBlank()) {
@@ -147,17 +170,115 @@ fun ComicWaterfallReaderScreen(
             startPostId = startPostId,
             cachedLookup = { id -> viewModel.peekSubmission(id) },
             onSubmissionFetched = { sub -> viewModel.cacheResolvedSubmission(sub) },
-            authorFeedSeed = matchingFeedItems
+            authorFeedSeed = matchingFeedItems,
+            seriesCache = seriesCache,
+            forceRefresh = forceRefresh
         ).collect { next ->
             resolveState = next
         }
     }
 
     val pages = resolveState.pages
-    val listState = rememberLazyListState()
-    var hasAlignedStart by remember(startPostId) { mutableStateOf(false) }
 
-    // Scroll to the page the user came from once the series list settles (or stops growing ahead of it)
+    // ── Story ("store") Series Mode: Download & Splice in Self-Developed Document Reader ──
+    val storyChaptersById = remember(startPostId, refreshEpoch) { mutableStateMapOf<String, SplicedStoryChapter>() }
+
+    LaunchedEffect(resolveState.isStorySeries, pages.map { it.id }, refreshEpoch) {
+        if (!resolveState.isStorySeries || pages.isEmpty()) return@LaunchedEffect
+        val forceRefresh = refreshEpoch > 0
+
+        // Download current starting chapter first so reading begins immediately, then the rest in order
+        val startIdx = pages.indexOfFirst { it.id == startPostId }.coerceAtLeast(0)
+        val downloadOrder = buildList {
+            add(startIdx)
+            for (i in pages.indices) if (i != startIdx) add(i)
+        }
+
+        for (idx in downloadOrder) {
+            val stub = pages.getOrNull(idx) ?: continue
+            val existing = storyChaptersById[stub.id]
+            if (existing != null && !existing.isLoading && !existing.failed) continue
+            storyChaptersById[stub.id] = SplicedStoryChapter(
+                postId = stub.id,
+                chapterIndex = idx,
+                title = stub.title,
+                isLoading = true
+            )
+            val loaded = loadSplicedStoryChapter(
+                context = context,
+                repository = repository,
+                viewModel = viewModel,
+                stub = stub,
+                chapterIndex = idx,
+                forceRefresh = forceRefresh
+            )
+            storyChaptersById[stub.id] = loaded
+            delay(90L)
+        }
+    }
+
+    if (resolveState.isStorySeries && pages.isNotEmpty()) {
+        val orderedChapters = pages.mapIndexed { idx, stub ->
+            val cached = storyChaptersById[stub.id]
+            cached?.copy(chapterIndex = idx) ?: SplicedStoryChapter(
+                postId = stub.id,
+                chapterIndex = idx,
+                title = stub.title,
+                isLoading = true
+            )
+        }
+        val downloadedCount = orderedChapters.count { !it.isLoading }
+        val initialChapterIdx = pages.indexOfFirst { it.id == startPostId }.coerceAtLeast(0)
+
+        SplicedStoryReaderScreen(
+            seriesTitle = resolveState.seriesTitle,
+            author = resolveState.author,
+            chapters = orderedChapters,
+            initialChapterIndex = initialChapterIdx,
+            isResolvingSeries = resolveState.isResolving,
+            downloadedCount = downloadedCount,
+            totalToDownload = orderedChapters.size,
+            resolvedFromCache = resolveState.resolvedFromCache,
+            autoCorrectedLinks = resolveState.autoCorrectedLinks,
+            onBack = onBack,
+            onRefresh = {
+                storyChaptersById.clear()
+                refreshEpoch++
+            },
+            onRetryChapter = { postId ->
+                val idx = pages.indexOfFirst { it.id == postId }
+                val stub = pages.getOrNull(idx) ?: return@SplicedStoryReaderScreen
+                scope.launch {
+                    storyChaptersById[postId] = SplicedStoryChapter(
+                        postId = postId,
+                        chapterIndex = idx,
+                        title = stub.title,
+                        isLoading = true
+                    )
+                    storyChaptersById[postId] = loadSplicedStoryChapter(
+                        context = context,
+                        repository = repository,
+                        viewModel = viewModel,
+                        stub = stub,
+                        chapterIndex = idx,
+                        forceRefresh = true
+                    )
+                }
+            },
+            onOpenPostDetail = onOpenPostDetail,
+            onNavigateToUser = {
+                val slug = pages.firstOrNull()?.authorUsername?.ifBlank { resolveState.author } ?: resolveState.author
+                if (slug.isNotBlank()) onNavigateToUser(slug)
+            }
+        )
+        return
+    }
+
+    // ── Image Comic Waterfall Reader Mode ────────────────────────────────────────────────
+    val listState = rememberLazyListState()
+    var hasAlignedStart by remember(startPostId, refreshEpoch) { mutableStateOf(false) }
+
+    // Scroll to the page the user came from once the series list settles
     LaunchedEffect(pages.size, resolveState.isResolving) {
         if (!hasAlignedStart && pages.size > 1) {
             val startIdx = pages.indexOfFirst { it.id == startPostId }
@@ -191,11 +312,36 @@ fun ComicWaterfallReaderScreen(
         }
     }
 
+    // Read reactive `resolveState.pages.size` inside derivedStateOf (fixing bug where stale size 1 pinned UI to Page 1!)
     val currentPageIndex by remember {
         derivedStateOf {
-            listState.firstVisibleItemIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+            val total = resolveState.pages.size
+            if (total <= 1) return@derivedStateOf 0
+            val layout = listState.layoutInfo
+            val visible = layout.visibleItemsInfo
+            if (visible.isEmpty()) {
+                return@derivedStateOf listState.firstVisibleItemIndex.coerceIn(0, total - 1)
+            }
+            if (!listState.canScrollForward && visible.last().index >= total - 1) {
+                return@derivedStateOf total - 1
+            }
+            val viewportMid = (layout.viewportStartOffset + layout.viewportEndOffset) / 2
+            val centered = visible.minByOrNull { abs((it.offset + it.size / 2) - viewportMid) }?.index
+                ?: listState.firstVisibleItemIndex
+            centered.coerceIn(0, total - 1)
         }
     }
+
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var sliderDragValue by remember { mutableFloatStateOf(0f) }
+    var sliderScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    val activeDisplayPageIndex = if (isDraggingSlider) {
+        sliderDragValue.roundToInt().coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    } else {
+        currentPageIndex
+    }
+
     var chromeVisible by remember { mutableStateOf(true) }
     var showTocSheet by remember { mutableStateOf(false) }
     var zoomedPage by remember { mutableStateOf<Submission?>(null) }
@@ -270,91 +416,135 @@ fun ComicWaterfallReaderScreen(
                     .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = Color.White
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = resolveState.seriesTitle.ifBlank { stringResource(R.string.comic_reader_title_fallback) },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (resolveState.author.isNotBlank()) {
-                                Text(
-                                    text = resolveState.author,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = FA_Accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable {
-                                        val slug = pages.firstOrNull()?.authorUsername?.ifBlank { resolveState.author }
-                                            ?: resolveState.author
-                                        if (slug.isNotBlank()) onNavigateToUser(slug)
-                                    }
-                                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = Color.White
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = resolveState.seriesTitle.ifBlank { stringResource(R.string.comic_reader_title_fallback) },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (resolveState.author.isNotBlank()) {
+                                    Text(
+                                        text = resolveState.author,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FA_Accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clickable {
+                                            val slug = pages.firstOrNull()?.authorUsername?.ifBlank { resolveState.author }
+                                                ?: resolveState.author
+                                            if (slug.isNotBlank()) onNavigateToUser(slug)
+                                        }
+                                    )
+                                }
+                                if (resolveState.isResolving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(11.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = FA_Accent
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.comic_reader_resolving_count, pages.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        maxLines = 1
+                                    )
+                                } else {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.comic_reader_page_counter,
+                                            (activeDisplayPageIndex + 1).coerceAtMost(pages.size.coerceAtLeast(1)),
+                                            pages.size.coerceAtLeast(1)
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1
+                                    )
+                                }
                             }
+                        }
+                        // In-page Refresh button (invalidates cached links and re-resolves live)
+                        IconButton(
+                            onClick = { refreshEpoch++ },
+                            enabled = !resolveState.isResolving
+                        ) {
                             if (resolveState.isResolving) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(11.dp),
-                                    strokeWidth = 1.6.dp,
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
                                     color = FA_Accent
                                 )
-                                Text(
-                                    text = stringResource(R.string.comic_reader_resolving_count, pages.size),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    maxLines = 1
-                                )
                             } else {
-                                Text(
-                                    text = stringResource(
-                                        R.string.comic_reader_page_counter,
-                                        (currentPageIndex + 1).coerceAtMost(pages.size.coerceAtLeast(1)),
-                                        pages.size.coerceAtLeast(1)
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = stringResource(R.string.comic_reader_refresh),
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showTocSheet = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = stringResource(R.string.comic_reader_toc),
+                                tint = Color.White
+                            )
+                        }
+                        pages.getOrNull(activeDisplayPageIndex)?.let { activePage ->
+                            IconButton(onClick = { onOpenPostDetail(activePage.id) }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = stringResource(R.string.comic_reader_open_detail),
+                                    tint = Color.White
                                 )
                             }
                         }
                     }
-                    IconButton(onClick = { showTocSheet = true }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
-                            contentDescription = stringResource(R.string.comic_reader_toc),
-                            tint = Color.White
-                        )
-                    }
-                    pages.getOrNull(currentPageIndex)?.let { activePage ->
-                        IconButton(onClick = { onOpenPostDetail(activePage.id) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = stringResource(R.string.comic_reader_open_detail),
-                                tint = Color.White
-                            )
+
+                    // Compact status pills for cache hit or auto-corrected broken/duplicate links
+                    if (resolveState.resolvedFromCache || resolveState.autoCorrectedLinks > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 52.dp, end = 12.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (resolveState.resolvedFromCache) {
+                                ComicStatusChip(
+                                    text = stringResource(R.string.comic_reader_cached_badge),
+                                    color = Color(0xFF4FC3F7)
+                                )
+                            }
+                            if (resolveState.autoCorrectedLinks > 0) {
+                                ComicStatusChip(
+                                    text = stringResource(R.string.comic_reader_autocorrected_badge, resolveState.autoCorrectedLinks),
+                                    color = Color(0xFF81C784)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Bottom collapsible scrubber bar
+        // Bottom collapsible scrubber bar (smooth interactive scrubbing with live page tracking)
         AnimatedVisibility(
             visible = chromeVisible && pages.size > 1,
             enter = fadeIn() + slideInVertically { it },
@@ -378,16 +568,26 @@ fun ComicWaterfallReaderScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "${currentPageIndex + 1}",
+                        text = "${activeDisplayPageIndex + 1}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = FA_Accent
                     )
                     Slider(
-                        value = currentPageIndex.toFloat(),
+                        value = activeDisplayPageIndex.toFloat(),
                         onValueChange = { value ->
+                            hasAlignedStart = true
+                            isDraggingSlider = true
+                            sliderDragValue = value
                             val target = value.roundToInt().coerceIn(0, pages.lastIndex)
-                            scope.launch { listState.scrollToItem(target) }
+                            sliderScrollJob?.cancel()
+                            sliderScrollJob = scope.launch { listState.scrollToItem(target) }
+                        },
+                        onValueChangeFinished = {
+                            val target = sliderDragValue.roundToInt().coerceIn(0, pages.lastIndex)
+                            sliderScrollJob?.cancel()
+                            sliderScrollJob = scope.launch { listState.scrollToItem(target) }
+                            isDraggingSlider = false
                         },
                         valueRange = 0f..(pages.lastIndex.coerceAtLeast(1)).toFloat(),
                         colors = SliderDefaults.colors(
@@ -452,7 +652,7 @@ fun ComicWaterfallReaderScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     itemsIndexed(pages, key = { _, item -> "toc_${item.id}" }) { idx, item ->
-                        val active = idx == currentPageIndex
+                        val active = idx == activeDisplayPageIndex
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -460,7 +660,9 @@ fun ComicWaterfallReaderScreen(
                                 .background(if (active) FA_Accent.copy(alpha = 0.16f) else Color.Transparent)
                                 .clickable {
                                     showTocSheet = false
-                                    scope.launch { listState.animateScrollToItem(idx) }
+                                    hasAlignedStart = true
+                                    sliderScrollJob?.cancel()
+                                    sliderScrollJob = scope.launch { listState.animateScrollToItem(idx) }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -486,6 +688,146 @@ fun ComicWaterfallReaderScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Downloads and parses a single Story ("store") submission into paragraphs & optional embedded media
+ * so [SplicedStoryReaderScreen] can stitch all works seamlessly inside the self-developed reader.
+ */
+private suspend fun loadSplicedStoryChapter(
+    context: Context,
+    repository: FurRepository,
+    viewModel: MainViewModel,
+    stub: Submission,
+    chapterIndex: Int,
+    forceRefresh: Boolean
+): SplicedStoryChapter = withContext(Dispatchers.IO) {
+    try {
+        val existing = if (forceRefresh) null else viewModel.peekSubmission(stub.id)
+        val needsFetch = existing == null ||
+            (existing.storyText.isBlank() && existing.fileUrl.isBlank() && existing.description.isBlank())
+        val sub = if (needsFetch) {
+            repository.getSubmission(stub.id, loadStoryText = true)?.also {
+                viewModel.cacheResolvedSubmission(it)
+            } ?: existing ?: stub
+        } else {
+            existing
+        }
+
+        val resolvedTitle = sub.title.ifBlank { stub.title }
+
+        // 1. Direct .txt story text already fetched with submission details
+        if (sub.storyText.isNotBlank()) {
+            val paras = DocumentTextExtractor.textToParagraphs(sub.storyText)
+            if (paras.isNotEmpty()) {
+                return@withContext SplicedStoryChapter(
+                    postId = sub.id,
+                    chapterIndex = chapterIndex,
+                    title = resolvedTitle,
+                    paragraphs = paras,
+                    isLoading = false,
+                    failed = false,
+                    sourceLabel = "TXT"
+                )
+            }
+        }
+
+        // 2. Downloadable document file (txt / docx / odt / rtf / pdf) via DocFileCache
+        val fileUrl = sub.fileUrl
+        val ext = sub.fileExt.trim().lowercase(Locale.ROOT).ifEmpty {
+            fileUrl.substringBefore('?').substringBefore('#')
+                .substringAfterLast('.', "").lowercase(Locale.ROOT)
+        }
+        if (fileUrl.isNotBlank() && (ext == "pdf" || DocumentTextExtractor.isSupported(ext))) {
+            val file = DocFileCache.obtain(context, fileUrl, ext.ifBlank { "bin" }) {
+                repository.fetchSubmissionFile(fileUrl)
+            }
+            if (file != null) {
+                if (ext == "pdf") {
+                    val extracted = PdfTextExtractor.extract(context, file)
+                    if (extracted != null && !extracted.isEmpty) {
+                        val paras = PdfTextExtractor.toParagraphs(extracted.pages)
+                        if (paras.isNotEmpty()) {
+                            return@withContext SplicedStoryChapter(
+                                postId = sub.id,
+                                chapterIndex = chapterIndex,
+                                title = resolvedTitle,
+                                paragraphs = paras,
+                                isLoading = false,
+                                failed = false,
+                                sourceLabel = "PDF"
+                            )
+                        }
+                    }
+                } else {
+                    val parsed = runCatching { DocumentTextExtractor.parse(ext, file.readBytes()) }.getOrNull()
+                    if (parsed != null && (parsed.paragraphs.isNotEmpty() || parsed.media.isNotEmpty())) {
+                        return@withContext SplicedStoryChapter(
+                            postId = sub.id,
+                            chapterIndex = chapterIndex,
+                            title = resolvedTitle,
+                            paragraphs = parsed.paragraphs,
+                            media = parsed.media,
+                            isLoading = false,
+                            failed = false,
+                            sourceLabel = ext.uppercase(Locale.ROOT)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: story prose written directly inside the submission description HTML
+        if (sub.description.isNotBlank()) {
+            val paras = DocumentTextExtractor.htmlToParagraphs(sub.description)
+            if (paras.isNotEmpty()) {
+                return@withContext SplicedStoryChapter(
+                    postId = sub.id,
+                    chapterIndex = chapterIndex,
+                    title = resolvedTitle,
+                    paragraphs = paras,
+                    isLoading = false,
+                    failed = false,
+                    sourceLabel = "DESC"
+                )
+            }
+        }
+
+        SplicedStoryChapter(
+            postId = sub.id,
+            chapterIndex = chapterIndex,
+            title = resolvedTitle,
+            isLoading = false,
+            failed = true
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        SplicedStoryChapter(
+            postId = stub.id,
+            chapterIndex = chapterIndex,
+            title = stub.title,
+            isLoading = false,
+            failed = true
+        )
+    }
+}
+
+@Composable
+private fun ComicStatusChip(text: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = color.copy(alpha = 0.16f),
+        border = BorderStroke(0.6.dp, color.copy(alpha = 0.45f))
+    ) {
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
     }
 }
 
@@ -556,7 +898,6 @@ private fun ComicWaterfallPageItem(
         }
 
         if (isTextStory) {
-            // Story / serialized text chapter (e.g. Foundations of Creation #57724812)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

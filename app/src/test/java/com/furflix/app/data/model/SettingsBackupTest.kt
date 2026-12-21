@@ -49,6 +49,7 @@ class SettingsBackupTest {
                 autoAppendNextPage = true,
                 detailLayout = "dual",
                 detailSplitPercent = 70,
+                watchlistSortMode = "recent_viewed",
                 galleryPreloadPageCount = 5
             ),
             image = ImageSettingsBackup(
@@ -73,7 +74,6 @@ class SettingsBackupTest {
                 personalizedRecommendations = false,
                 clipboardLinkEnabled = false,
                 predictiveBackEnabled = false,
-                edgeSwipeBackEnabled = true,
                 logLevelName = "DEBUG"
             ),
             translation = TranslationSettingsBackup(
@@ -86,10 +86,35 @@ class SettingsBackupTest {
             recommendation = RecommendationSettingsBackup(
                 explorationLevel = "explore",
                 reserveStatsMode = ReserveStatsMode.BURST.key,
-                customTags = listOf(CustomTagPreference(tag = "Dragon", weight = 3.5f))
+                customTags = listOf(CustomTagPreference(tag = "Dragon", weight = 3.5f)),
+                suppressedTags = listOf("Sketch"),
+                suppressedArtists = listOf("Artist_Two"),
+                ignoredBounceTags = listOf("Wolf"),
+                ignoredBounceArtists = listOf("FastArtist")
             ),
             searchPresets = listOf(SearchPreset(name = "Foxes", query = "fox")),
-            userNotes = mapOf("artist_one" to "great shading")
+            userNotes = mapOf("artist_one" to "great shading"),
+            collectedFavorites = listOf(
+                com.furflix.app.data.local.CollectedFavoritesRecord(
+                    username = "favfriend",
+                    displayName = "Fav Friend",
+                    avatarUrl = "https://a.furaffinity.net/favfriend.gif",
+                    collectedAt = 1_774_900_000_000L
+                )
+            ),
+            playlists = listOf(
+                com.furflix.app.player.StoredPlaylist(
+                    id = com.furflix.app.player.CustomPlaylistStore.BUILT_IN_FAVORITES,
+                    name = "",
+                    items = listOf(
+                        com.furflix.app.player.StoredPlaylistItem(
+                            postId = "60330661",
+                            title = "Night Theme",
+                            artist = "Composer"
+                        )
+                    )
+                )
+            )
         )
 
         val encoded = original.encodeJson(pretty = true)
@@ -97,7 +122,7 @@ class SettingsBackupTest {
         assertTrue(parsed is SettingsBackupParseResult.Success)
         val restored = (parsed as SettingsBackupParseResult.Success).backup
 
-        assertEquals(11, parsed.sectionCount)
+        assertEquals(13, parsed.sectionCount)
         assertFalse(restored.containsTranslationSecrets())
         assertEquals("zh-CN", restored.appLocale)
         assertEquals(5, restored.appearance?.themeId)
@@ -110,20 +135,28 @@ class SettingsBackupTest {
         assertEquals(3, restored.browsing?.gridColumns)
         assertEquals(true, restored.browsing?.hideBottomBarLabels)
         assertEquals(true, restored.browsing?.autoAppendNextPage)
+        assertEquals("recent_viewed", restored.browsing?.watchlistSortMode)
         assertEquals(600, restored.image?.thumbnailQuality)
         assertEquals("Pictures/FurFlix", restored.downloads?.downloadFolder)
         assertEquals(listOf("spoiler", "ai"), restored.filters?.mutedWords)
         assertEquals("DEBUG", restored.behavior?.logLevelName)
         assertEquals(false, restored.behavior?.predictiveBackEnabled)
-        assertEquals(true, restored.behavior?.edgeSwipeBackEnabled)
         assertNull(restored.translation?.apiKey)
         assertEquals("explore", restored.recommendation?.explorationLevel)
         assertEquals(ReserveStatsMode.BURST.key, restored.recommendation?.reserveStatsMode)
         assertEquals(1, restored.recommendation?.customTags?.size)
         assertEquals("dragon", restored.recommendation?.customTags?.first()?.tag)
         assertEquals(3.5f, restored.recommendation?.customTags?.first()?.weight)
+        assertEquals(listOf("sketch"), restored.recommendation?.suppressedTags)
+        assertEquals(listOf("artisttwo"), restored.recommendation?.suppressedArtists)
+        assertEquals(listOf("wolf"), restored.recommendation?.ignoredBounceTags)
+        assertEquals(listOf("fastartist"), restored.recommendation?.ignoredBounceArtists)
         assertEquals(1, restored.searchPresets?.size)
         assertEquals("great shading", restored.userNotes?.get("artist_one"))
+        assertEquals(1, restored.collectedFavorites?.size)
+        assertEquals("favfriend", restored.collectedFavorites?.first()?.username)
+        assertEquals(1, restored.playlists?.size)
+        assertEquals("60330661", restored.playlists?.first()?.items?.first()?.postId)
     }
 
     @Test
@@ -166,6 +199,7 @@ class SettingsBackupTest {
                 "downloadFilenameTemplate": "   "
               },
               "behavior": {
+                "edgeSwipeBackEnabled": true,
                 "logLevelName": "INVALID"
               },
               "recommendation": {

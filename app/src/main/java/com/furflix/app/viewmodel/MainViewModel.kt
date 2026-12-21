@@ -1053,9 +1053,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshProfileInsight() {
         profileRefreshJob?.cancel()
         profileRefreshJob = viewModelScope.launch {
-            val insight = runCatching {
+            val result = runCatching {
                 repository.getRecommendationProfileInsight(_nsfwEnabled.value, browseRefreshSalt)
-            }.getOrNull() ?: return@launch
+            }
+            val insight = result.getOrElse { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                com.furflix.app.data.log.AppLog.warning(
+                    "Recommendation",
+                    "refreshProfileInsight failed: ${err.javaClass.simpleName}: ${err.message}"
+                )
+                _profileInsight.value ?: com.furflix.app.data.model.RecommendationProfileInsight()
+            }
             _profileInsight.value = insight
         }
     }

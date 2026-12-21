@@ -14,21 +14,23 @@ class DbStringInterner private constructor(
     private val dao: StringDictDao
 ) : CompactBinaryCodec.StringInterner {
 
-    private val lock = Any()
+    private val loadLock = Any()
     @Volatile
     private var loaded = false
 
     private val idToValue = ConcurrentHashMap<Int, String>(512)
-    private val kindValueToId = HashMap<Long, MutableMap<String, Int>>(16)
+    private val kindValueToId = ConcurrentHashMap<Int, ConcurrentHashMap<String, Int>>(16)
 
     fun ensureLoaded() {
         if (loaded) return
-        synchronized(lock) {
+        // Read outside loadLock or load once: SQLite reads are safe under WAL and never nest
+        // inside a write lock, avoiding lock-order inversion with Room transactions.
+        val all = runCatching { dao.getAllSync() }.getOrDefault(emptyList())
+        synchronized(loadLock) {
             if (loaded) return
-            val all = dao.getAllSync()
             for (row in all) {
                 idToValue[row.id] = row.value
-                kindValueToId.getOrPut(row.kind.toLong()) { HashMap() }[row.value] = row.id
+                kindValueToId.computeIfAbsent(row.kind) { ConcurrentHashMap() }[row.value] = row.id
             }
             loaded = true
         }
@@ -37,29 +39,38 @@ class DbStringInterner private constructor(
     override fun intern(kind: Int, value: String): Int {
         if (value.isEmpty()) return 0
         ensureLoaded()
-        synchronized(lock) {
-            val bucket = kindValueToId.getOrPut(kind.toLong()) { HashMap() }
-            bucket[value]?.let { return it }
-            val inserted = dao.insertIgnoreSync(StringDictEntity(kind = kind, value = value))
-            val resolvedId = if (inserted > 0L) {
-                inserted.toInt()
-            } else {
-                dao.findIdSync(kind, value) ?: return 0
-            }
-            bucket[value] = resolvedId
-            idToValue[resolvedId] = value
-            return resolvedId
+        val bucket = kindValueToId.computeIfAbsent(kind) { ConcurrentHashMap() }
+        bucket[value]?.let { return it }
+
+        // Never hold a JVM monitor across SQLite I/O: SQLite UNIQUE(kind, value) resolves races
+        // atomically and prevents AB-BA deadlocks when called inside vs outside Room transactions.
+        val inserted = dao.insertIgnoreSync(StringDictEntity(kind = kind, value = value))
+        val resolvedId = if (inserted > 0L) {
+            inserted.toInt()
+        } else {
+            dao.findIdSync(kind, value) ?: return 0
         }
+        val existing = bucket.putIfAbsent(value, resolvedId)
+        val canonicalId = existing ?: resolvedId
+        idToValue.putIfAbsent(canonicalId, value)
+        return canonicalId
     }
 
     override fun resolve(id: Int): String {
         if (id <= 0) return ""
         ensureLoaded()
+        idToValue[id]?.let { return it }
+        // Rare fallback if another thread inserted after initial load before cache update
+        val fresh = runCatching { dao.getAllSync() }.getOrDefault(emptyList())
+        for (row in fresh) {
+            idToValue.putIfAbsent(row.id, row.value)
+            kindValueToId.computeIfAbsent(row.kind) { ConcurrentHashMap() }.putIfAbsent(row.value, row.id)
+        }
         return idToValue[id].orEmpty()
     }
 
     fun resetMemoryCache() {
-        synchronized(lock) {
+        synchronized(loadLock) {
             idToValue.clear()
             kindValueToId.clear()
             loaded = false

@@ -609,36 +609,8 @@ fun HomeScreen(
                 }
             }
 
-            // Pull-to-refresh
+            // Silky jelly-elastic pull-to-refresh (shared physics with PawPullRefreshBox)
             var isRefreshing by remember { mutableStateOf(false) }
-            var pullProgress by remember { mutableFloatStateOf(0f) }
-            // 与 PawPullRefreshBox 同一阻尼参数：0.65 倍率累积 + 下调阈值
-            val pullThreshold = 230f
-            // 橡皮筋手感(采纳上游 1.7beta 点子):sqrt 让下拉位移自然减速,
-            // 松手后 spring 回弹;刷新中停在 65% 位等待加载完成。
-            val maxPullTranslation = 140f
-            val contentTranslationY by animateFloatAsState(
-                targetValue = if (isRefreshing) {
-                    maxPullTranslation * 0.65f
-                } else {
-                    (kotlin.math.sqrt(pullProgress.coerceAtLeast(0f)) * 9f)
-                        .coerceIn(0f, maxPullTranslation)
-                },
-                animationSpec = if (isRefreshing) {
-                    spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                } else {
-                    spring(
-                        stiffness = Spring.StiffnessMediumLow,
-                        dampingRatio = Spring.DampingRatioNoBouncy
-                    )
-                },
-                label = "homePullRubberBand"
-            )
-            var hasTriggered by remember { mutableStateOf(false) }
-
             val activeTabLoading = when (pagerState.currentPage) {
                 MainViewModel.TAB_BROWSE -> if (browseFeedMode == BrowseFeedMode.FOLLOWING) latestLoading else browseLoading
                 MainViewModel.TAB_SEARCH -> searchLoading
@@ -647,47 +619,22 @@ fun HomeScreen(
             LaunchedEffect(activeTabLoading, isRefreshing) {
                 if (!activeTabLoading && isRefreshing) {
                     isRefreshing = false
-                    pullProgress = 0f
-                    hasTriggered = false
                 }
             }
-
-            val nestedScrollConnection = remember {
-                object : NestedScrollConnection {
-                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset = Offset.Zero
-
-                    override fun onPostScroll(
-                        consumed: Offset,
-                        available: Offset,
-                        source: NestedScrollSource
-                    ): Offset {
-                        // 「我的」页(page 2)有自己的 PawPullRefreshBox：外层不再参与，
-                        // 否则内层刷新期间继续下拉会同时弹出两个爪印
-                        if (available.y > 0 && source == NestedScrollSource.UserInput && !isRefreshing &&
-                            pagerState.currentPage != MainViewModel.TAB_PROFILE
-                        ) {
-                            pullProgress = (pullProgress + available.y * 0.65f).coerceIn(0f, pullThreshold * 1.5f)
-                            if (pullProgress >= pullThreshold && !hasTriggered) {
-                                hasTriggered = true
-                                isRefreshing = true
-                                when (pagerState.currentPage) {
-                                    MainViewModel.TAB_BROWSE -> viewModel.loadBrowse()
-                                    MainViewModel.TAB_SEARCH -> viewModel.loadSearch(currentSearchQuery)
-                                }
-                            }
-                            return Offset(0f, available.y)
-                        }
-                        return Offset.Zero
-                    }
-
-                    override suspend fun onPreFling(available: Velocity): Velocity {
-                        if (pullProgress > 0 && !isRefreshing) {
-                            pullProgress = 0f
-                        }
-                        return Velocity.Zero
+            val homePullState = com.furflix.app.ui.components.rememberJellyPullRefreshState(
+                isRefreshing = isRefreshing,
+                // 「我的」页(page 2)有自己的 PawPullRefreshBox：外层不再参与，避免双重爪印
+                enabled = pagerState.currentPage != MainViewModel.TAB_PROFILE,
+                onRefresh = {
+                    isRefreshing = true
+                    when (pagerState.currentPage) {
+                        MainViewModel.TAB_BROWSE -> viewModel.loadBrowse()
+                        MainViewModel.TAB_SEARCH -> viewModel.loadSearch(currentSearchQuery)
                     }
                 }
-            }
+            )
+            val contentTranslationY = homePullState.contentOffsetPx
+            val nestedScrollConnection = homePullState.nestedScrollConnection
 
             Box(
                 modifier = Modifier
@@ -2374,13 +2321,19 @@ fun HomeScreen(
                 }
             }
 
-            // Pull indicator overlay — drawn on top of everything
-            if (pullProgress > 0f || isRefreshing) {
+            // Pull indicator overlay — drawn on top of everything with silky jelly physics
+            if (homePullState.isIndicatorVisible) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 12.dp + topBarClearance)
-                        .size(56.dp)
+                        .padding(top = 8.dp + topBarClearance)
+                        .graphicsLayer {
+                            translationY = homePullState.indicatorTranslationYPx
+                            scaleX = homePullState.jellyScaleX
+                            scaleY = homePullState.jellyScaleY
+                            alpha = homePullState.indicatorAlpha
+                        }
+                        .size(54.dp)
                         .then(
                             if (glassEnabled) {
                                 Modifier.liquidGlass(
@@ -2392,15 +2345,15 @@ fun HomeScreen(
                                 )
                             } else {
                                 Modifier
-                                    .clip(RoundedCornerShape(28.dp))
-                                    .background(Color.Black.copy(alpha = 0.6f))
+                                    .clip(RoundedCornerShape(27.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f))
                             }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     PawPullIndicator(
                         isRefreshing = isRefreshing,
-                        pullProgress = pullProgress / pullThreshold
+                        pullProgress = homePullState.progress
                     )
                 }
             }

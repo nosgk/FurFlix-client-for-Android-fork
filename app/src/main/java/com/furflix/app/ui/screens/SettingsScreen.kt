@@ -85,7 +85,6 @@ fun SettingsScreen(
     val clipboardLinkEnabled by repository.clipboardLinkEnabledFlow.collectAsState(initial = true)
     val galleryStyleConfig by repository.galleryStyleConfigState.collectAsState()
     val predictiveBackEnabled by repository.predictiveBackEnabledState.collectAsState()
-    val edgeSwipeBackEnabled by repository.edgeSwipeBackEnabledState.collectAsState()
     val favoriteDownloadAll by repository.favoriteDownloadAllFlow.collectAsState(initial = false)
     val logLevelName by repository.logLevelFlow.collectAsState(initial = "INFO")
     val downloadMethod by repository.downloadMethodFlow.collectAsState(initial = FurRepository.DOWNLOAD_METHOD_COPY)
@@ -426,22 +425,6 @@ fun SettingsScreen(
                                 checked = predictiveBackEnabled,
                                 onCheckedChange = { checked ->
                                     scope.launch { repository.savePredictiveBackEnabled(checked) }
-                                }
-                            )
-                        }
-                    )
-                    SettingsDivider()
-                    SettingsRow(
-                        icon = Icons.Default.SwipeRight,
-                        iconColor = Color(0xFF26C6DA),
-                        title = stringResource(R.string.settings_edge_swipe_back),
-                        subtitle = stringResource(R.string.settings_edge_swipe_back_desc),
-                        onClick = { scope.launch { repository.saveEdgeSwipeBackEnabled(!edgeSwipeBackEnabled) } },
-                        trailing = {
-                            SettingsSwitch(
-                                checked = edgeSwipeBackEnabled,
-                                onCheckedChange = { checked ->
-                                    scope.launch { repository.saveEdgeSwipeBackEnabled(checked) }
                                 }
                             )
                         }

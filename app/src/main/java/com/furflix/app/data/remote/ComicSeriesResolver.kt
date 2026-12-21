@@ -1,5 +1,6 @@
 package com.furflix.app.data.remote
 
+import com.furflix.app.data.local.ComicSeriesCache
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.ComicSeriesParser
 import com.furflix.app.data.model.SearchFilters
@@ -17,23 +18,30 @@ data class ComicSeriesResolveState(
     val isResolving: Boolean = true,
     val resolvedFromLinks: Boolean = false,
     val resolvedFromSearch: Boolean = false,
+    val resolvedFromCache: Boolean = false,
+    val isStorySeries: Boolean = false,
+    val autoCorrectedLinks: Int = 0,
+    val matchedFolderName: String? = null,
     val errorMessage: String? = null
 )
 
 /**
- * Progressive, FurAffinity-polite series/comic assembler powering [ComicWaterfallReaderScreen].
+ * Progressive, FurAffinity-polite comic & story series assembler with persistent link caching
+ * and automatic link-typo recovery.
  *
  * Resolution pipeline:
- * 1. Immediately emits the starting submission so the reader renders without waiting.
- * 2. **Description Link Chain** (e.g. `<<< PREV | FIRST | NEXT >>>` as in #57724812 & #67130181):
- *    walks `PREV` backward (to `FIRST`) and `NEXT` forward with cycle detection & cache reuse.
- * 3. **Folder + FA Title Search** (crucial when the author omits prev/next links in the description,
- *    e.g. `What A Birthday Boy Wants- | Part 24` #67370075):
- *    - Checks any series-matching FA gallery folder (up to 48 pages per single request);
- *    - Calls FA search with `@lower <author> <seriesTitle>` (date ascending, 72/page), with
- *      title-only fallback filtered by author;
- *    - Merges any already-loaded author gallery items, filters strictly by author + normalized
- *      series title, and sorts in ascending reading order (`Chapter -> Part -> Page -> postId`).
+ * 0. **Link Cache** ([ComicSeriesCache]): instant hit from Room + LRU whenever `!forceRefresh`;
+ *    in-page Refresh invalidates the cached series and re-crawls live.
+ * 1. **Description Link Chain + Auto-Correction**: walks `PREV` backward and `NEXT` forward across
+ *    `/view/{id}` and `/full/{id}` anchors while catching author copy-paste mistakes (duplicate
+ *    `PREV == NEXT`, self-links, swapped `PREV`/`NEXT`, cycles). If one side breaks mid-series,
+ *    automatically bridges from `LAST`/`FIRST` anchors in the opposite direction.
+ * 2. **Automatic Recovery & Title/Folder Discovery**: runs when description links are absent,
+ *    sparse, contain duplicate/broken anomalies, or come up shorter than the matching FA folder
+ *    or `N/Total` title fraction. Combines author feed, matching FA folder, FA Sphinx search,
+ *    and minigallery `olderPostId`/`newerPostId` neighbors to patch missing chapters seamlessly.
+ * 3. **Story ("store") Detection**: flags serialized document/story works so the reader downloads
+ *    and splices them inside the self-developed document reader with chapter dividers & TOC.
  */
 class ComicSeriesResolver(
     private val repository: FurRepository
@@ -42,10 +50,41 @@ class ComicSeriesResolver(
         startPostId: String,
         cachedLookup: (String) -> Submission? = { null },
         onSubmissionFetched: (Submission) -> Unit = {},
-        authorFeedSeed: List<Submission> = emptyList()
+        authorFeedSeed: List<Submission> = emptyList(),
+        seriesCache: ComicSeriesCache? = null,
+        forceRefresh: Boolean = false
     ): Flow<ComicSeriesResolveState> = flow {
-        val seedSub = cachedLookup(startPostId) ?: runCatching {
-            repository.getSubmission(startPostId)
+        if (forceRefresh && seriesCache != null) {
+            seriesCache.invalidateByPostId(startPostId)
+        } else if (!forceRefresh && seriesCache != null) {
+            val cached = seriesCache.lookupByPostId(startPostId)
+            if (cached != null && cached.pages.size >= 2) {
+                val enrichedPages = cached.pages.map { stub ->
+                    val rich = cachedLookup(stub.id)
+                    if (rich != null) mergeSubmissionMetadata(stub, rich) else stub
+                }
+                val seedRich = cachedLookup(startPostId)
+                val storyFlag = cached.isStorySeries || ComicSeriesParser.isStorySeries(enrichedPages, seedRich)
+                emit(
+                    cached.copy(
+                        pages = enrichedPages,
+                        isResolving = false,
+                        resolvedFromCache = true,
+                        isStorySeries = storyFlag
+                    )
+                )
+                return@flow
+            }
+        }
+
+        val effectiveLookup: (String) -> Submission? = if (forceRefresh) {
+            { null }
+        } else {
+            cachedLookup
+        }
+
+        val seedSub = effectiveLookup(startPostId) ?: runCatching {
+            repository.getSubmission(startPostId, loadStoryText = false)
         }.getOrNull()?.also(onSubmissionFetched)
 
         if (seedSub == null) {
@@ -57,34 +96,62 @@ class ComicSeriesResolver(
         val seriesTitle = hint?.displayTitle?.ifBlank { seedSub.title } ?: seedSub.title
         val authorName = seedSub.author.ifBlank { seedSub.authorUsername }
         val authorSlug = seedSub.authorUsername.ifBlank { seedSub.author }
+        val matchingFolder = hint?.matchingFolder
+        val seedIsStory = ComicSeriesParser.isStorySubmission(seedSub)
 
         emit(
             ComicSeriesResolveState(
                 seriesTitle = seriesTitle,
                 author = authorName,
                 pages = listOf(seedSub),
-                isResolving = true
+                isResolving = true,
+                isStorySeries = seedIsStory,
+                matchedFolderName = matchingFolder?.name
             )
         )
 
         val chainPages = ArrayList<Submission>()
         var usedLinks = false
         var usedSearch = false
+        var autoCorrectedCount = 0
+        var anomaliesDetected = false
 
-        // ── Strategy 1: Description link chain walk (PREV ← current → NEXT) ────────────
+        // ── Strategy 1: Bidirectional description link chain walk + anomaly detection ──
         val initialLinks = ComicSeriesParser.extractDescriptionNavLinks(seedSub.description, seedSub.id)
+        autoCorrectedCount += initialLinks.autoCorrectedCount
+        if (initialLinks.hasAnomalies) anomaliesDetected = true
+
         if (initialLinks.hasChainLinks) {
             usedLinks = true
             val visited = HashSet<String>().apply { add(seedSub.id) }
+            val allKnownFirstIds = LinkedHashSet<String>()
+            val allKnownLastIds = LinkedHashSet<String>()
+            initialLinks.firstId?.let { allKnownFirstIds.add(it) }
+            initialLinks.lastId?.let { allKnownLastIds.add(it) }
 
             // Walk backward via PREV
             val backward = ArrayDeque<Submission>()
             var prevTarget = initialLinks.prevId
             var stepsBack = 0
-            while (prevTarget != null && stepsBack < MAX_CHAIN_HALF_STEPS && visited.add(prevTarget)) {
-                val sub = fetchSubPolite(prevTarget, cachedLookup, onSubmissionFetched) ?: break
+            while (prevTarget != null && stepsBack < MAX_CHAIN_HALF_STEPS) {
+                if (!visited.add(prevTarget)) {
+                    // Author accidentally linked PREV to an already-visited page (duplicate/cycle typo)
+                    anomaliesDetected = true
+                    break
+                }
+                val sub = fetchSubPolite(prevTarget, effectiveLookup, onSubmissionFetched)
+                if (sub == null) {
+                    anomaliesDetected = true
+                    break
+                }
                 backward.addFirst(sub)
                 stepsBack++
+                val links = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
+                autoCorrectedCount += links.autoCorrectedCount
+                if (links.hasAnomalies) anomaliesDetected = true
+                links.firstId?.let { allKnownFirstIds.add(it) }
+                links.lastId?.let { allKnownLastIds.add(it) }
+
                 val currentOrdered = backward.toList() + seedSub
                 emit(
                     ComicSeriesResolveState(
@@ -92,30 +159,39 @@ class ComicSeriesResolver(
                         author = authorName,
                         pages = currentOrdered,
                         isResolving = true,
-                        resolvedFromLinks = true
+                        resolvedFromLinks = true,
+                        isStorySeries = ComicSeriesParser.isStorySeries(currentOrdered, seedSub),
+                        autoCorrectedLinks = autoCorrectedCount,
+                        matchedFolderName = matchingFolder?.name
                     )
                 )
-                val links = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
                 if (initialLinks.firstId != null && sub.id == initialLinks.firstId) break
                 prevTarget = links.prevId
-            }
-
-            // If FIRST was declared and we hit step cap before reaching it, prepend FIRST
-            val firstId = initialLinks.firstId
-            if (firstId != null && visited.add(firstId)) {
-                fetchSubPolite(firstId, cachedLookup, onSubmissionFetched)?.let { firstSub ->
-                    backward.addFirst(firstSub)
-                }
             }
 
             // Walk forward via NEXT
             val forward = ArrayList<Submission>()
             var nextTarget = initialLinks.nextId
             var stepsFwd = 0
-            while (nextTarget != null && stepsFwd < MAX_CHAIN_HALF_STEPS && visited.add(nextTarget)) {
-                val sub = fetchSubPolite(nextTarget, cachedLookup, onSubmissionFetched) ?: break
+            while (nextTarget != null && stepsFwd < MAX_CHAIN_HALF_STEPS) {
+                if (!visited.add(nextTarget)) {
+                    // Author accidentally pasted a duplicate/already-visited link into NEXT!
+                    anomaliesDetected = true
+                    break
+                }
+                val sub = fetchSubPolite(nextTarget, effectiveLookup, onSubmissionFetched)
+                if (sub == null) {
+                    anomaliesDetected = true
+                    break
+                }
                 forward.add(sub)
                 stepsFwd++
+                val links = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
+                autoCorrectedCount += links.autoCorrectedCount
+                if (links.hasAnomalies) anomaliesDetected = true
+                links.firstId?.let { allKnownFirstIds.add(it) }
+                links.lastId?.let { allKnownLastIds.add(it) }
+
                 val currentOrdered = backward.toList() + seedSub + forward
                 emit(
                     ComicSeriesResolveState(
@@ -123,16 +199,79 @@ class ComicSeriesResolver(
                         author = authorName,
                         pages = currentOrdered,
                         isResolving = true,
-                        resolvedFromLinks = true
+                        resolvedFromLinks = true,
+                        isStorySeries = ComicSeriesParser.isStorySeries(currentOrdered, seedSub),
+                        autoCorrectedLinks = autoCorrectedCount,
+                        matchedFolderName = matchingFolder?.name
                     )
                 )
-                val links = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
                 nextTarget = links.nextId
             }
 
+            // Auto-correction bridge 1: if FIRST was declared and never reached, walk FORWARD from FIRST
+            val unvisitedFirst = allKnownFirstIds.firstOrNull { it !in visited }
+            val frontBridge = ArrayList<Submission>()
+            if (unvisitedFirst != null) {
+                var curId: String? = unvisitedFirst
+                var bridgeSteps = 0
+                while (curId != null && bridgeSteps < 15 && visited.add(curId)) {
+                    val sub = fetchSubPolite(curId, effectiveLookup, onSubmissionFetched) ?: break
+                    frontBridge.add(sub)
+                    bridgeSteps++
+                    val links = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
+                    autoCorrectedCount += links.autoCorrectedCount
+                    curId = links.nextId
+                }
+                if (frontBridge.isNotEmpty()) {
+                    autoCorrectedCount++
+                    anomaliesDetected = true
+                }
+            }
+
+            // Auto-correction bridge 2: if LAST was declared and never reached, walk BACKWARD from LAST
+            val unvisitedLast = allKnownLastIds.firstOrNull { it !in visited }
+            val tailBridge = ArrayDeque<Submission>()
+            if (unvisitedLast != null) {
+                var curId: String? = unvisitedLast
+                var bridgeSteps = 0
+                while (curId != null && bridgeSteps < 15 && visited.add(curId)) {
+                    val sub = fetchSubPolite(curId, effectiveLookup, onSubmissionFetched) ?: break
+                    tailBridge.addFirst(sub)
+                    bridgeSteps++
+                    val links = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
+                    autoCorrectedCount += links.autoCorrectedCount
+                    curId = links.prevId
+                }
+                if (tailBridge.isNotEmpty()) {
+                    autoCorrectedCount++
+                    anomaliesDetected = true
+                }
+            }
+
+            chainPages.addAll(frontBridge)
             chainPages.addAll(backward)
             chainPages.add(seedSub)
             chainPages.addAll(forward)
+            chainPages.addAll(tailBridge)
+
+            // Also include any unvisited numbered TOC links if present on the seed
+            if (initialLinks.numberedLinks.size >= 2) {
+                var addedFromToc = 0
+                for (link in initialLinks.numberedLinks) {
+                    if (chainPages.size >= MAX_SERIES_PAGES) break
+                    if (visited.add(link.postId)) {
+                        fetchSubPolite(link.postId, effectiveLookup, onSubmissionFetched)?.let { tocSub ->
+                            chainPages.add(tocSub)
+                            addedFromToc++
+                        }
+                    }
+                }
+                if (addedFromToc > 0) {
+                    val sorted = ComicSeriesParser.sortSeriesSubmissions(chainPages)
+                    chainPages.clear()
+                    chainPages.addAll(sorted)
+                }
+            }
         } else if (initialLinks.numberedLinks.size >= 2) {
             // Explicit numbered TOC links in description
             usedLinks = true
@@ -143,16 +282,20 @@ class ComicSeriesResolver(
 
             val loaded = ArrayList<Submission>()
             for (id in tocIds) {
-                val sub = if (id == seedSub.id) seedSub else fetchSubPolite(id, cachedLookup, onSubmissionFetched)
+                val sub = if (id == seedSub.id) seedSub else fetchSubPolite(id, effectiveLookup, onSubmissionFetched)
                 if (sub != null) {
                     loaded.add(sub)
+                    val sorted = ComicSeriesParser.sortSeriesSubmissions(loaded)
                     emit(
                         ComicSeriesResolveState(
                             seriesTitle = seriesTitle,
                             author = authorName,
-                            pages = ComicSeriesParser.sortSeriesSubmissions(loaded),
+                            pages = sorted,
                             isResolving = true,
-                            resolvedFromLinks = true
+                            resolvedFromLinks = true,
+                            isStorySeries = ComicSeriesParser.isStorySeries(sorted, seedSub),
+                            autoCorrectedLinks = autoCorrectedCount,
+                            matchedFolderName = matchingFolder?.name
                         )
                     )
                 }
@@ -160,17 +303,28 @@ class ComicSeriesResolver(
             chainPages.addAll(ComicSeriesParser.sortSeriesSubmissions(loaded))
         }
 
-        // ── Strategy 2: Folder + FA Title Search (when no description chain OR sparse chain) ──
+        // ── Strategy 2: Automatic Recovery + Folder + FA Title Search ──────────────────
         val titleSeries = hint?.titleSeries ?: ComicSeriesParser.parseTitleSeries(seedSub.title)
         val seriesKey = titleSeries?.seriesKey ?: hint?.seriesKey.orEmpty()
-        val matchingFolder = hint?.matchingFolder
+        val expectedByTitle = titleSeries?.totalExpected ?: 0
+        val expectedByFolder = if (matchingFolder != null && seriesKey.isNotEmpty()) {
+            val fk = ComicSeriesParser.normalizeSeriesKey(matchingFolder.name)
+            if (fk == seriesKey || fk.contains(seriesKey) || seriesKey.contains(fk)) matchingFolder.count else 0
+        } else 0
+        val chainLooksIncomplete = anomaliesDetected ||
+            (expectedByTitle > chainPages.size && expectedByTitle <= MAX_SERIES_PAGES) ||
+            (expectedByFolder > chainPages.size && chainPages.size < MAX_SERIES_PAGES)
 
-        if (!usedLinks || chainPages.size <= 1) {
+        val shouldRunDiscovery = !usedLinks || chainPages.size <= 1 || chainLooksIncomplete
+        val finalPages: List<Submission>
+
+        if (shouldRunDiscovery) {
             val candidateMap = LinkedHashMap<String, Submission>()
             candidateMap[seedSub.id] = seedSub
             chainPages.forEach { candidateMap[it.id] = it }
+            val beforeRecoveryCount = candidateMap.size
 
-            // Seed from already-loaded author gallery feed (zero network!)
+            // 2a. Zero-network seed from already-loaded author gallery feed
             if (seriesKey.isNotEmpty()) {
                 authorFeedSeed.forEach { item ->
                     if (ComicSeriesParser.matchesSeriesCandidate(item, seriesKey, authorSlug)) {
@@ -179,15 +333,40 @@ class ComicSeriesResolver(
                 }
             }
 
-            // 2a. If submission belongs to a matching FA folder (e.g. #67370075 -> folder "What A Birthday Boy Wants-"),
-            // load up to 2 pages of that folder (up to 96 items with at most 2 lightweight requests!)
+            // 2b. Minigallery adjacent post recovery when a link chain broke at head/tail
+            if (anomaliesDetected && seriesKey.isNotEmpty()) {
+                val edgeSubs = listOfNotNull(chainPages.firstOrNull(), seedSub, chainPages.lastOrNull()).distinctBy { it.id }
+                val neighborIds = LinkedHashSet<String>()
+                for (edge in edgeSubs) {
+                    if (edge.olderPostId.isNotBlank() && edge.olderPostId !in candidateMap) neighborIds.add(edge.olderPostId)
+                    if (edge.newerPostId.isNotBlank() && edge.newerPostId !in candidateMap) neighborIds.add(edge.newerPostId)
+                }
+                for (nid in neighborIds.take(4)) {
+                    val sub = fetchSubPolite(nid, effectiveLookup, onSubmissionFetched) ?: continue
+                    if (ComicSeriesParser.matchesSeriesCandidate(sub, seriesKey, authorSlug)) {
+                        candidateMap.putIfAbsent(sub.id, sub)
+                        // If this recovered neighbor has valid outgoing links, continue walking from it!
+                        val nLinks = ComicSeriesParser.extractDescriptionNavLinks(sub.description, sub.id)
+                        var walkNext = nLinks.nextId
+                        var walkSteps = 0
+                        while (walkNext != null && walkNext !in candidateMap && walkSteps < 10) {
+                            val nextSub = fetchSubPolite(walkNext, effectiveLookup, onSubmissionFetched) ?: break
+                            candidateMap[nextSub.id] = nextSub
+                            walkSteps++
+                            walkNext = ComicSeriesParser.extractDescriptionNavLinks(nextSub.description, nextSub.id).nextId
+                        }
+                    }
+                }
+            }
+
+            // 2c. Series-matching FA gallery folder (up to 3 pages = 144 items in 3 fast requests)
             if (matchingFolder != null && matchingFolder.href.isNotBlank()) {
                 val folderKey = ComicSeriesParser.normalizeSeriesKey(matchingFolder.name)
                 val folderMatchesTitle = seriesKey.isNotEmpty() &&
                     (folderKey == seriesKey || folderKey.contains(seriesKey) || seriesKey.contains(folderKey))
                 try {
                     var folderPage = 1
-                    while (folderPage <= 2) {
+                    while (folderPage <= MAX_FOLDER_PAGES) {
                         val payload = repository.getUserGalleryFolderWithPagination(authorSlug, matchingFolder, folderPage)
                         val matching = payload.submissions.filter { item ->
                             if (seriesKey.isEmpty()) folderMatchesTitle
@@ -197,21 +376,25 @@ class ComicSeriesResolver(
                         matching.forEach { candidateMap.putIfAbsent(it.id, it) }
                         if (matching.isNotEmpty()) {
                             usedSearch = true
+                            val sortedNow = ComicSeriesParser.sortSeriesSubmissions(candidateMap.values.toList())
+                                .take(MAX_SERIES_PAGES)
                             emit(
                                 ComicSeriesResolveState(
                                     seriesTitle = seriesTitle,
                                     author = authorName,
-                                    pages = ComicSeriesParser.sortSeriesSubmissions(candidateMap.values.toList())
-                                        .take(MAX_SERIES_PAGES),
+                                    pages = sortedNow,
                                     isResolving = true,
                                     resolvedFromLinks = usedLinks,
-                                    resolvedFromSearch = true
+                                    resolvedFromSearch = true,
+                                    isStorySeries = ComicSeriesParser.isStorySeries(sortedNow, seedSub),
+                                    autoCorrectedLinks = autoCorrectedCount,
+                                    matchedFolderName = matchingFolder.name
                                 )
                             )
                         }
                         if (!payload.hasNext || payload.submissions.isEmpty()) break
                         folderPage++
-                        delay(180L)
+                        delay(160L)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -220,8 +403,11 @@ class ComicSeriesResolver(
                 }
             }
 
-            // 2b. Call FA Search directly using title features (e.g. `@lower lizardlars What A Birthday Boy Wants`)
-            if (titleSeries != null && seriesKey.isNotEmpty()) {
+            // 2d. FA Search using normalized title + author
+            val needMoreAfterFolder = candidateMap.size <= beforeRecoveryCount ||
+                (expectedByTitle > candidateMap.size) ||
+                (!usedLinks && candidateMap.size <= 1)
+            if (needMoreAfterFolder && titleSeries != null && seriesKey.isNotEmpty()) {
                 val primaryQuery = ComicSeriesParser.buildAuthorTitleSearchQuery(authorSlug, titleSeries.seriesTitle)
                 val searchFilters = SearchFilters(
                     orderBy = "date",
@@ -235,7 +421,6 @@ class ComicSeriesResolver(
                     val found = searchAndFilterCandidates(primaryQuery, searchFilters, seriesKey, authorSlug)
                     found.forEach { candidateMap.putIfAbsent(it.id, it) }
                     if (found.size <= 1 && authorSlug.isNotBlank()) {
-                        // Fallback: pure title search filtered by author (handles displayName != username or special chars)
                         val fallbackQuery = ComicSeriesParser.buildAuthorTitleSearchQuery("", titleSeries.seriesTitle)
                         if (fallbackQuery != primaryQuery && fallbackQuery.isNotBlank()) {
                             delay(200L)
@@ -251,32 +436,56 @@ class ComicSeriesResolver(
                 }
             }
 
-            val finalPages = ComicSeriesParser.sortSeriesSubmissions(candidateMap.values.toList())
-                .take(MAX_SERIES_PAGES)
-            emit(
-                ComicSeriesResolveState(
-                    seriesTitle = seriesTitle,
-                    author = authorName,
-                    pages = finalPages,
-                    isResolving = false,
-                    resolvedFromLinks = usedLinks,
-                    resolvedFromSearch = usedSearch
+            val recoveredNewPages = (candidateMap.size - beforeRecoveryCount).coerceAtLeast(0)
+            if (usedLinks && anomaliesDetected && recoveredNewPages > 0) {
+                autoCorrectedCount += recoveredNewPages
+                AppLog.info(
+                    "ComicSeries",
+                    "Auto-corrected broken/duplicate series links for '$seriesTitle': recovered $recoveredNewPages pages"
                 )
-            )
-            return@flow
+            }
+
+            finalPages = if (usedLinks && recoveredNewPages == 0 && !anomaliesDetected) {
+                chainPages.distinctBy { it.id }.take(MAX_SERIES_PAGES)
+            } else {
+                ComicSeriesParser.sortSeriesSubmissions(candidateMap.values.toList())
+                    .take(MAX_SERIES_PAGES)
+            }
+        } else {
+            finalPages = chainPages.distinctBy { it.id }.take(MAX_SERIES_PAGES)
         }
 
-        emit(
-            ComicSeriesResolveState(
-                seriesTitle = seriesTitle,
-                author = authorName,
-                pages = chainPages.distinctBy { it.id }.take(MAX_SERIES_PAGES),
-                isResolving = false,
-                resolvedFromLinks = usedLinks,
-                resolvedFromSearch = usedSearch
-            )
+        val finalState = ComicSeriesResolveState(
+            seriesTitle = seriesTitle,
+            author = authorName,
+            pages = finalPages,
+            isResolving = false,
+            resolvedFromLinks = usedLinks,
+            resolvedFromSearch = usedSearch,
+            resolvedFromCache = false,
+            isStorySeries = ComicSeriesParser.isStorySeries(finalPages, seedSub),
+            autoCorrectedLinks = autoCorrectedCount,
+            matchedFolderName = matchingFolder?.name
         )
+
+        if (finalPages.size >= 2 && seriesCache != null) {
+            seriesCache.save(finalState)
+        }
+
+        emit(finalState)
     }
+
+    private fun mergeSubmissionMetadata(stub: Submission, rich: Submission): Submission =
+        rich.copy(
+            title = rich.title.ifBlank { stub.title },
+            author = rich.author.ifBlank { stub.author },
+            authorUsername = rich.authorUsername.ifBlank { stub.authorUsername },
+            thumbnailUrl = rich.thumbnailUrl.ifBlank { stub.thumbnailUrl },
+            fullImageUrl = rich.fullImageUrl.ifBlank { stub.fullImageUrl },
+            fileType = rich.fileType.ifBlank { stub.fileType },
+            fileExt = rich.fileExt.ifBlank { stub.fileExt },
+            fileUrl = rich.fileUrl.ifBlank { stub.fileUrl }
+        )
 
     private suspend fun searchAndFilterCandidates(
         query: String,
@@ -307,8 +516,8 @@ class ComicSeriesResolver(
     ): Submission? {
         cachedLookup(postId)?.let { return it }
         return try {
-            delay(140L)
-            repository.getSubmission(postId)?.also(onFetched)
+            delay(130L)
+            repository.getSubmission(postId, loadStoryText = false)?.also(onFetched)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -318,8 +527,9 @@ class ComicSeriesResolver(
     }
 
     companion object {
-        private const val MAX_SERIES_PAGES = 60
-        private const val MAX_CHAIN_HALF_STEPS = 30
+        private const val MAX_SERIES_PAGES = 80
+        private const val MAX_CHAIN_HALF_STEPS = 40
+        private const val MAX_FOLDER_PAGES = 3
         private const val MAX_SEARCH_PAGES = 2
     }
 }

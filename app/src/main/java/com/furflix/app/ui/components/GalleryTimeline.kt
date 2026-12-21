@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
@@ -34,7 +35,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.data.model.GalleryLayoutIndexMap
@@ -63,8 +66,55 @@ interface GalleryScrollHandle {
     val firstVisibleOffset: Int
     val totalCount: Int
     val isScrollInProgress: Boolean
+    val canScrollForward: Boolean get() = true
     fun visibleItemIndices(): List<Int>
     suspend fun scrollTo(index: Int, offset: Int = 0)
+
+    /** 连续 0f..1f 滚动进度（含首项像素偏移与触底判定），驱动无卡顿的右侧滚动条。 */
+    fun scrollProgress(): Float {
+        val total = totalCount
+        if (total <= 1) return 0f
+        if (!canScrollForward && firstVisibleIndex > 0) return 1f
+        return (firstVisibleIndex.toFloat() / (total - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+    }
+
+    /** 按 0f..1f 比例平滑定位（含项内像素微调），避免拖动时整行跳变卡顿。 */
+    suspend fun scrollToFraction(fraction: Float) {
+        val total = totalCount
+        if (total <= 1) return
+        val f = fraction.coerceIn(0f, 1f)
+        val idx = (f * (total - 1)).toInt().coerceIn(0, total - 1)
+        scrollTo(idx, 0)
+    }
+}
+
+private fun computeFractionalProgress(
+    firstIdx: Int,
+    firstOffset: Int,
+    total: Int,
+    canScrollForward: Boolean,
+    firstItemSizePx: Int,
+    visibleSpan: Int
+): Float {
+    if (total <= 1 || visibleSpan <= 0) return 0f
+    if (!canScrollForward && (firstIdx > 0 || firstOffset > 0)) return 1f
+    val fracPos = firstIdx + (firstOffset.toFloat() / firstItemSizePx.coerceAtLeast(1)).coerceIn(0f, 0.999f)
+    val maxFirst = (total - visibleSpan).coerceAtLeast(1)
+    return (fracPos / maxFirst).coerceIn(0f, 1f)
+}
+
+private fun computeFractionScrollTarget(
+    fraction: Float,
+    total: Int,
+    visibleSpan: Int,
+    avgItemSizePx: Int
+): Pair<Int, Int> {
+    val f = fraction.coerceIn(0f, 1f)
+    val maxFirst = (total - visibleSpan.coerceAtLeast(1)).coerceAtLeast(1)
+    val exact = f * maxFirst
+    val idx = exact.toInt().coerceIn(0, (total - 1).coerceAtLeast(0))
+    val subOffset = if (f >= 0.999f) 0 else ((exact - idx) * avgItemSizePx.coerceAtLeast(0)).toInt().coerceAtLeast(0)
+    return idx to subOffset
 }
 
 fun lazyListHandle(state: LazyListState): GalleryScrollHandle = object : GalleryScrollHandle {
@@ -72,12 +122,30 @@ fun lazyListHandle(state: LazyListState): GalleryScrollHandle = object : Gallery
     override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
     override val totalCount: Int get() = state.layoutInfo.totalItemsCount
     override val isScrollInProgress: Boolean get() = state.isScrollInProgress
-    override fun visibleItemIndices(): List<Int> =
-        state.layoutInfo.visibleItemsInfo.map { it.index }
+    override val canScrollForward: Boolean get() = state.canScrollForward
+    override fun visibleItemIndices(): List<Int> = state.layoutInfo.visibleItemsInfo.map { it.index }
+
+    override fun scrollProgress(): Float {
+        val visible = state.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return 0f
+        return computeFractionalProgress(
+            state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset,
+            state.layoutInfo.totalItemsCount, state.canScrollForward,
+            visible.first().size, visible.size
+        )
+    }
 
     override suspend fun scrollTo(index: Int, offset: Int) {
-        val max = (totalCount - 1).coerceAtLeast(0)
-        state.scrollToItem(index.coerceIn(0, max), offset.coerceAtLeast(0))
+        state.scrollToItem(index.coerceIn(0, (totalCount - 1).coerceAtLeast(0)), offset.coerceAtLeast(0))
+    }
+
+    override suspend fun scrollToFraction(fraction: Float) {
+        val visible = state.layoutInfo.visibleItemsInfo
+        val total = state.layoutInfo.totalItemsCount
+        if (total <= 1) return
+        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size } / visible.size else 0
+        val (idx, offset) = computeFractionScrollTarget(fraction, total, visible.size, avg)
+        state.scrollToItem(idx, offset)
     }
 }
 
@@ -86,29 +154,64 @@ fun lazyGridHandle(state: LazyGridState): GalleryScrollHandle = object : Gallery
     override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
     override val totalCount: Int get() = state.layoutInfo.totalItemsCount
     override val isScrollInProgress: Boolean get() = state.isScrollInProgress
-    override fun visibleItemIndices(): List<Int> =
-        state.layoutInfo.visibleItemsInfo.map { it.index }
+    override val canScrollForward: Boolean get() = state.canScrollForward
+    override fun visibleItemIndices(): List<Int> = state.layoutInfo.visibleItemsInfo.map { it.index }
+
+    override fun scrollProgress(): Float {
+        val visible = state.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return 0f
+        return computeFractionalProgress(
+            state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset,
+            state.layoutInfo.totalItemsCount, state.canScrollForward,
+            visible.first().size.height, visible.size
+        )
+    }
 
     override suspend fun scrollTo(index: Int, offset: Int) {
-        val max = (totalCount - 1).coerceAtLeast(0)
-        state.scrollToItem(index.coerceIn(0, max), offset.coerceAtLeast(0))
+        state.scrollToItem(index.coerceIn(0, (totalCount - 1).coerceAtLeast(0)), offset.coerceAtLeast(0))
+    }
+
+    override suspend fun scrollToFraction(fraction: Float) {
+        val visible = state.layoutInfo.visibleItemsInfo
+        val total = state.layoutInfo.totalItemsCount
+        if (total <= 1) return
+        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size.height } / visible.size else 0
+        val (idx, offset) = computeFractionScrollTarget(fraction, total, visible.size, avg)
+        state.scrollToItem(idx, offset)
     }
 }
 
-fun lazyStaggeredHandle(state: LazyStaggeredGridState): GalleryScrollHandle =
-    object : GalleryScrollHandle {
-        override val firstVisibleIndex: Int get() = state.firstVisibleItemIndex
-        override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
-        override val totalCount: Int get() = state.layoutInfo.totalItemsCount
-        override val isScrollInProgress: Boolean get() = state.isScrollInProgress
-        override fun visibleItemIndices(): List<Int> =
-            state.layoutInfo.visibleItemsInfo.map { it.index }
+fun lazyStaggeredHandle(state: LazyStaggeredGridState): GalleryScrollHandle = object : GalleryScrollHandle {
+    override val firstVisibleIndex: Int get() = state.firstVisibleItemIndex
+    override val firstVisibleOffset: Int get() = state.firstVisibleItemScrollOffset
+    override val totalCount: Int get() = state.layoutInfo.totalItemsCount
+    override val isScrollInProgress: Boolean get() = state.isScrollInProgress
+    override val canScrollForward: Boolean get() = state.canScrollForward
+    override fun visibleItemIndices(): List<Int> = state.layoutInfo.visibleItemsInfo.map { it.index }
 
-        override suspend fun scrollTo(index: Int, offset: Int) {
-            val max = (totalCount - 1).coerceAtLeast(0)
-            state.scrollToItem(index.coerceIn(0, max), offset.coerceAtLeast(0))
-        }
+    override fun scrollProgress(): Float {
+        val visible = state.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return 0f
+        return computeFractionalProgress(
+            state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset,
+            state.layoutInfo.totalItemsCount, state.canScrollForward,
+            visible.first().size.height, visible.size
+        )
     }
+
+    override suspend fun scrollTo(index: Int, offset: Int) {
+        state.scrollToItem(index.coerceIn(0, (totalCount - 1).coerceAtLeast(0)), offset.coerceAtLeast(0))
+    }
+
+    override suspend fun scrollToFraction(fraction: Float) {
+        val visible = state.layoutInfo.visibleItemsInfo
+        val total = state.layoutInfo.totalItemsCount
+        if (total <= 1) return
+        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size.height } / visible.size else 0
+        val (idx, offset) = computeFractionScrollTarget(fraction, total, visible.size, avg)
+        state.scrollToItem(idx, offset)
+    }
+}
 
 /**
  * 进程期滚动锚点内存库：
@@ -364,8 +467,11 @@ fun AutoAppendNextPageEffect(
 }
 
 /**
- * 右侧快速拖动滚动条。拖动/点按按比例映射到条目下标并直接跳转；拖动时在右上角
- * 显示最近的节点标签（有日期时即月份）。
+ * 右侧丝滑快速拖动滚动条：
+ * - 普通滚动时仅在 Canvas 绘制期读取 [GalleryScrollHandle.scrollProgress]，零重组零掉帧；
+ * - 拖动/点按通过单条 `MutableStateFlow + collectLatest` 管道平滑按比例定位（含项内像素微调），
+ *   绝不因连续分页追加而中断手势或堆叠协程；
+ * - 拖动时滑块弹性放大，浮窗日期标签紧跟手指位置并跨月轻震动。
  */
 @Composable
 fun GalleryTimelineScrubber(
@@ -373,99 +479,152 @@ fun GalleryTimelineScrubber(
     nodes: List<TimelineNode>,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
-    val total = handle.totalCount
-    if (total <= 1) return
+    val hasScrollableItems by remember(handle) {
+        androidx.compose.runtime.derivedStateOf { handle.totalCount > 1 }
+    }
+    if (!hasScrollableItems) return
 
     val thumbColor = MaterialTheme.colorScheme.primary
-    var dragging by remember { mutableStateOf(false) }
-    var dragIndex by remember { mutableIntStateOf(-1) }
-    val currentIndex = if (dragIndex >= 0) dragIndex else handle.firstVisibleIndex
-    val progress = (currentIndex.toFloat() / (total - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val latestNodes by rememberUpdatedState(nodes)
+    val latestHandle by rememberUpdatedState(handle)
+    val dragFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<Float?>(null) }
 
-    Box(modifier = modifier.fillMaxHeight().width(20.dp)) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var trackHeightPx by remember { mutableIntStateOf(1) }
+    var lastHapticLabel by remember { mutableStateOf<String?>(null) }
+
+    // Single latest-only scroll consumer: guarantees zero coroutine pile-up and smooth fractional scrubbing
+    LaunchedEffect(handle) {
+        dragFlow.collectLatest { target ->
+            if (target != null) {
+                latestHandle.scrollToFraction(target)
+            }
+        }
+    }
+
+    val thumbExpand by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.58f,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+        ),
+        label = "scrubberThumbExpand"
+    )
+
+    fun resolveLabel(frac: Float): String? {
+        val total = latestHandle.totalCount
+        if (total <= 1) return null
+        val approxIdx = (frac * (total - 1)).toInt()
+        return latestNodes.filter { it.label.isNotEmpty() }
+            .minByOrNull { kotlin.math.abs(it.index - approxIdx) }
+            ?.label
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(28.dp)
+            .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1) }
+    ) {
         Canvas(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(20.dp)
+                .width(28.dp)
                 .align(Alignment.CenterEnd)
-                .pointerInput(total) {
+                .pointerInput(handle) {
                     detectVerticalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
-                            val f = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                            dragIndex = (f * (total - 1)).toInt()
-                            scope.launch { handle.scrollTo(dragIndex, 0) }
+                            val f = (offset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            dragFraction = f
+                            lastHapticLabel = resolveLabel(f)
+                            dragFlow.value = f
                         },
                         onDragEnd = {
                             dragging = false
-                            dragIndex = -1
+                            dragFlow.value = null
+                            lastHapticLabel = null
                         },
                         onDragCancel = {
                             dragging = false
-                            dragIndex = -1
+                            dragFlow.value = null
+                            lastHapticLabel = null
                         }
                     ) { change, _ ->
                         change.consume()
-                        val f = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
-                        dragIndex = (f * (total - 1)).toInt()
-                        scope.launch { handle.scrollTo(dragIndex, 0) }
+                        val f = (change.position.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        dragFraction = f
+                        dragFlow.value = f
+                        val label = resolveLabel(f)
+                        if (label != null && label != lastHapticLabel) {
+                            lastHapticLabel = label
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        }
                     }
                 }
-                .pointerInput(total) {
+                .pointerInput(handle) {
                     detectTapGestures { offset ->
-                        val f = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                        scope.launch { handle.scrollTo((f * (total - 1)).toInt(), 0) }
+                        val f = (offset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        dragFraction = f
+                        dragFlow.value = f
                     }
                 }
         ) {
             val h = size.height
             val w = size.width
-            val trackX = w - 3.dp.toPx()
+            val total = latestHandle.totalCount.coerceAtLeast(2)
+            // Read scrollProgress() strictly inside Draw scope -> zero recompositions during normal scrolling!
+            val progress = if (dragging) dragFraction else latestHandle.scrollProgress()
+            val trackWidth = (3.dp + 1.5.dp * thumbExpand).toPx()
+            val trackX = w - 4.dp.toPx()
+
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.12f),
-                topLeft = Offset(trackX - 2.dp.toPx(), 0f),
-                size = Size(4.dp.toPx(), h),
-                cornerRadius = CornerRadius(2.dp.toPx())
+                color = Color.White.copy(alpha = 0.14f + 0.12f * thumbExpand),
+                topLeft = Offset(trackX - trackWidth / 2f, 0f),
+                size = Size(trackWidth, h),
+                cornerRadius = CornerRadius(trackWidth / 2f)
             )
-            nodes.forEach { node ->
-                val y = (node.index.toFloat() / (total - 1).coerceAtLeast(1)) * h
+            latestNodes.forEach { node ->
+                val y = ((node.index.toFloat() / (total - 1).coerceAtLeast(1)).coerceIn(0f, 1f)) * h
                 drawLine(
-                    color = Color.White.copy(alpha = 0.38f),
-                    start = Offset(trackX - 9.dp.toPx(), y),
+                    color = Color.White.copy(alpha = 0.34f + 0.24f * thumbExpand),
+                    start = Offset(trackX - (7.dp + 3.dp * thumbExpand).toPx(), y),
                     end = Offset(trackX + 2.dp.toPx(), y),
                     strokeWidth = 1.5.dp.toPx()
                 )
             }
-            val thumbH = 28.dp.toPx()
+            val thumbW = (6.dp + 5.dp * thumbExpand).toPx()
+            val thumbH = (34.dp + 14.dp * thumbExpand).toPx()
             val thumbY = (progress * (h - thumbH)).coerceIn(0f, (h - thumbH).coerceAtLeast(0f))
             drawRoundRect(
-                color = thumbColor,
-                topLeft = Offset(trackX - 6.dp.toPx(), thumbY),
-                size = Size(12.dp.toPx(), thumbH),
-                cornerRadius = CornerRadius(6.dp.toPx())
+                color = thumbColor.copy(alpha = 0.86f + 0.14f * thumbExpand),
+                topLeft = Offset(trackX - thumbW / 2f, thumbY),
+                size = Size(thumbW, thumbH),
+                cornerRadius = CornerRadius(thumbW / 2f)
             )
         }
 
         if (dragging) {
-            val label = nodes
-                .filter { it.label.isNotEmpty() }
-                .minByOrNull { kotlin.math.abs(it.index - currentIndex) }
-                ?.label
+            val label = resolveLabel(dragFraction)
             if (label != null) {
+                val bubbleY = ((dragFraction * (trackHeightPx - 88)).toInt()).coerceIn(8, (trackHeightPx - 64).coerceAtLeast(8))
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primary,
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 22.dp, top = 8.dp)
+                        .offset { IntOffset(0, bubbleY) }
+                        .padding(end = 30.dp)
                 ) {
                     Text(
                         text = label,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = Color.Black,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
             }

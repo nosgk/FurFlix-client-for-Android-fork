@@ -229,6 +229,25 @@ object LocalRecommendationEngine {
         val positiveStrongIds = HashSet<String>()
         val strongTagTimes = HashMap<String, MutableList<Long>>()
         val strongArtistTimes = HashMap<String, MutableList<Long>>()
+        fun recordTop2Timestamp(map: HashMap<String, MutableList<Long>>, key: String, ts: Long) {
+            val list = map[key]
+            if (list == null) {
+                val created = ArrayList<Long>(2)
+                created.add(ts)
+                map[key] = created
+            } else if (list.size == 1) {
+                if (ts >= list[0]) {
+                    list.add(0, ts)
+                } else {
+                    list.add(ts)
+                }
+            } else if (ts > list[0]) {
+                list[1] = list[0]
+                list[0] = ts
+            } else if (ts > list[1]) {
+                list[1] = ts
+            }
+        }
         val bounceSeeds = ArrayList<RecommendationSeed>()
         var signalCount = 0
         var cooccurBudgetRemaining = MAX_COOCCUR_SEEDS
@@ -265,7 +284,7 @@ object LocalRecommendationEngine {
             ) {
                 val artistW = seed.source.baseWeight * RecommendationCategory.ARTIST.weight * engagementMult * blendDecay
                 artistWeights[artistKey] = (artistWeights[artistKey] ?: 0.0) + artistW
-                if (isStrong) strongArtistTimes.getOrPut(artistKey) { ArrayList(2) }.add(effectiveTs)
+                if (isStrong) recordTop2Timestamp(strongArtistTimes, artistKey, effectiveTs)
             }
 
             val mediaType = seed.fileType.ifBlank { normalizeFileType("", "", seed.category) }
@@ -308,7 +327,8 @@ object LocalRecommendationEngine {
             if (seed.category.isNotBlank()) {
                 extractMetadataTokens(seed.category).forEach { accumulate(it, RecommendationCategory.CATEGORY) }
             }
-            if (seed.title.isNotBlank()) {
+            // Skip regex title tokenization on ancient (>1yr) negligible-weight seeds to keep unlimited history O(N) fast.
+            if (seed.title.isNotBlank() && blendDecay >= 0.005) {
                 extractTitleTokens(seed.title).forEach { accumulate(it, RecommendationCategory.TITLE) }
             }
 
@@ -319,7 +339,7 @@ object LocalRecommendationEngine {
                     val sw = baseW * shortDecay
                     longTagWeights[tag] = (longTagWeights[tag] ?: 0.0) + lw
                     shortTagWeights[tag] = (shortTagWeights[tag] ?: 0.0) + sw
-                    if (isStrong) strongTagTimes.getOrPut(tag) { ArrayList(2) }.add(effectiveTs)
+                    if (isStrong) recordTop2Timestamp(strongTagTimes, tag, effectiveTs)
                     blendedLocal.add(tag to (LONG_TERM_BLEND * lw + SHORT_TERM_BLEND * sw))
                 }
                 if (cooccurBudgetRemaining > 0 && blendDecay >= MIN_COOCCUR_DECAY && blendedLocal.size >= 2) {

@@ -1,12 +1,16 @@
 package com.furflix.app.data.model
 
+import com.furflix.app.data.local.CollectedFavoritesRecord
+import com.furflix.app.player.CustomPlaylistStore
+import com.furflix.app.player.StoredPlaylist
+import com.furflix.app.player.StoredPlaylistItem
 import com.furflix.app.ui.glass.LiquidGlassConfig
 import com.furflix.app.ui.theme.ThemeConfig
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Portable JSON backup schema for user-customized FurFlix settings.
+ * Portable JSON backup schema for user-customized FurFlix settings & curated collections.
  *
  * Intentionally excludes session cookies, usernames, caches, scroll history,
  * recent searches, and launcher icon aliases. Translation API keys are omitted
@@ -27,7 +31,9 @@ data class SettingsBackup(
     val translation: TranslationSettingsBackup? = null,
     val recommendation: RecommendationSettingsBackup? = null,
     val searchPresets: List<SearchPreset>? = null,
-    val userNotes: Map<String, String>? = null
+    val userNotes: Map<String, String>? = null,
+    val collectedFavorites: List<CollectedFavoritesRecord>? = null,
+    val playlists: List<StoredPlaylist>? = null
 ) {
     /** Count of populated top-level sections present in this backup. */
     fun populatedSectionCount(): Int {
@@ -43,6 +49,8 @@ data class SettingsBackup(
         if (recommendation != null) count++
         if (searchPresets != null) count++
         if (userNotes != null) count++
+        if (collectedFavorites != null) count++
+        if (playlists != null) count++
         return count
     }
 
@@ -87,7 +95,42 @@ data class SettingsBackup(
                 else cleanKey.take(80) to cleanVal.take(1000)
             }
             ?.take(MAX_USER_NOTES)
-            ?.toMap()
+            ?.toMap(),
+        collectedFavorites = collectedFavorites?.let { list ->
+            val seen = HashSet<String>()
+            list.mapNotNull { rec ->
+                val u = rec.username.trim()
+                val key = u.lowercase()
+                if (u.isEmpty() || !seen.add(key)) null
+                else CollectedFavoritesRecord(
+                    username = u.take(80),
+                    displayName = rec.displayName.trim().take(120),
+                    avatarUrl = rec.avatarUrl.trim().take(512),
+                    collectedAt = rec.collectedAt.coerceAtLeast(0L)
+                )
+            }.take(MAX_COLLECTED_FAVORITES)
+        },
+        playlists = playlists?.let { lists ->
+            lists.mapNotNull { pl ->
+                val cleanId = pl.id.trim().take(64)
+                if (cleanId.isEmpty()) return@mapNotNull null
+                val cleanName = if (cleanId == CustomPlaylistStore.BUILT_IN_FAVORITES) "" else pl.name.trim().take(80)
+                val seenPostIds = HashSet<String>()
+                val cleanItems = pl.items.mapNotNull { item ->
+                    val pid = item.postId.trim().take(32)
+                    if (pid.isEmpty() || !seenPostIds.add(pid)) null
+                    else StoredPlaylistItem(
+                        postId = pid,
+                        title = item.title.trim().take(200),
+                        artist = item.artist.trim().take(120),
+                        coverUrl = item.coverUrl?.trim()?.take(512)?.ifEmpty { null },
+                        url = item.url?.trim()?.take(512)?.ifEmpty { null },
+                        artistUsername = item.artistUsername.trim().take(80)
+                    )
+                }.take(MAX_PLAYLIST_ITEMS)
+                StoredPlaylist(id = cleanId, name = cleanName, items = cleanItems)
+            }.distinctBy { it.id }.take(MAX_PLAYLISTS)
+        }
     )
 
     fun encodeJson(pretty: Boolean = true): String {
@@ -98,9 +141,12 @@ data class SettingsBackup(
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
         const val APP_ID = "FurFlix"
-        const val MAX_BACKUP_BYTES = 2 * 1024 * 1024
+        const val MAX_BACKUP_BYTES = 4 * 1024 * 1024
         private const val MAX_SEARCH_PRESETS = 100
         private const val MAX_USER_NOTES = 2000
+        private const val MAX_COLLECTED_FAVORITES = 200
+        private const val MAX_PLAYLISTS = 100
+        private const val MAX_PLAYLIST_ITEMS = 500
 
         val SUPPORTED_LOCALES = setOf("", "en", "ru", "uk", "zh-CN")
 
@@ -222,6 +268,7 @@ data class BrowsingSettingsBackup(
     val detailSplitPercent: Int = 65,
     val watchlistBannerSource: String = "banner",
     val watchlistBannerBlurDp: Float = 0f,
+    val watchlistSortMode: String = "default",
     val galleryPreloadPageCount: Int = GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES,
     val galleryPagerCollapsed: Boolean = false,
     val galleryPagerOffsetXDp: Float = -12f,
@@ -241,6 +288,10 @@ data class BrowsingSettingsBackup(
         detailSplitPercent = detailSplitPercent.coerceIn(50, 75),
         watchlistBannerSource = if (watchlistBannerSource == "latest_thumb") "latest_thumb" else "banner",
         watchlistBannerBlurDp = SettingsBackup.sanitizeFloat(watchlistBannerBlurDp, 0f, 20f, 0f),
+        watchlistSortMode = when (watchlistSortMode) {
+            "default", "alpha_asc", "alpha_desc", "recent_viewed", "latest_updated" -> watchlistSortMode
+            else -> "default"
+        },
         galleryPreloadPageCount = GalleryPaginationLogic.clampPreloadPageCount(galleryPreloadPageCount),
         galleryPagerOffsetXDp = SettingsBackup.sanitizeFloat(galleryPagerOffsetXDp, -1000f, 1000f, -12f),
         galleryPagerOffsetYDp = SettingsBackup.sanitizeFloat(galleryPagerOffsetYDp, -1000f, 1000f, 68f),
@@ -322,7 +373,6 @@ data class BehaviorSettingsBackup(
     val personalizedRecommendations: Boolean = true,
     val clipboardLinkEnabled: Boolean = true,
     val predictiveBackEnabled: Boolean = true,
-    val edgeSwipeBackEnabled: Boolean = false,
     val logLevelName: String = "INFO"
 ) {
     fun normalized(): BehaviorSettingsBackup = copy(
@@ -411,7 +461,11 @@ data class TranslationSettingsBackup(
 data class RecommendationSettingsBackup(
     val explorationLevel: String = ExplorationLevel.BALANCED.key,
     val reserveStatsMode: String = ReserveStatsMode.RESERVE.key,
-    val customTags: List<CustomTagPreference> = emptyList()
+    val customTags: List<CustomTagPreference> = emptyList(),
+    val suppressedTags: List<String>? = null,
+    val suppressedArtists: List<String>? = null,
+    val ignoredBounceTags: List<String>? = null,
+    val ignoredBounceArtists: List<String>? = null
 ) {
     fun normalized(): RecommendationSettingsBackup = copy(
         explorationLevel = ExplorationLevel.fromKey(explorationLevel).key,
@@ -419,6 +473,18 @@ data class RecommendationSettingsBackup(
         customTags = customTags.mapNotNull { pref ->
             val clean = LocalRecommendationEngine.normalizeTag(pref.tag)
             if (clean.isEmpty()) null else CustomTagPreference(clean, pref.normalizedWeight(), pref.addedAtMs)
-        }.distinctBy { it.tag }.take(CustomTagPreference.MAX_CUSTOM_TAGS)
+        }.distinctBy { it.tag }.take(CustomTagPreference.MAX_CUSTOM_TAGS),
+        suppressedTags = suppressedTags?.mapNotNull {
+            LocalRecommendationEngine.normalizeTag(it).takeIf { t -> t.isNotEmpty() }
+        }?.distinct()?.take(500),
+        suppressedArtists = suppressedArtists?.mapNotNull {
+            LocalRecommendationEngine.canonicalArtistKey(it).takeIf { a -> a.isNotEmpty() }
+        }?.distinct()?.take(500),
+        ignoredBounceTags = ignoredBounceTags?.mapNotNull {
+            LocalRecommendationEngine.normalizeTag(it).takeIf { t -> t.isNotEmpty() }
+        }?.distinct()?.take(500),
+        ignoredBounceArtists = ignoredBounceArtists?.mapNotNull {
+            LocalRecommendationEngine.canonicalArtistKey(it).takeIf { a -> a.isNotEmpty() }
+        }?.distinct()?.take(500)
     )
 }

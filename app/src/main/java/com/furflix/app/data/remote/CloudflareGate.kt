@@ -440,8 +440,11 @@ object CloudflareGate {
     suspend fun acquireAndAwait(
         url: String,
         requestStartedAtMs: Long = clockMs(),
-        allowInteractive: Boolean = true
+        allowInteractive: Boolean = true,
+        maxWaitMs: Long? = null,
+        isCanceled: (() -> Boolean)? = null
     ): Boolean {
+        if (isCanceled?.invoke() == true) return false
         var needLaunch = false
         var merged = false
         val deferred: CompletableDeferred<Boolean>
@@ -490,13 +493,29 @@ object CloudflareGate {
             AppLog.debug("CFGate", "Coalesced onto active CF flight (allowInteractive=$allowInteractive) for $url")
         }
         if (needLaunch) launchSilent(url, allowInteractive)
-        // 仅静默的等待方只等 25s；允许人工的等待方按用户节奏等待。
-        val waitMs = if (allowInteractive) {
+        val defaultWaitMs = if (allowInteractive) {
             AWAIT_TIMEOUT_INTERACTIVE_MS
         } else {
             AWAIT_TIMEOUT_SILENT_ONLY_MS
         }
-        val result = withTimeoutOrNull(waitMs) { deferred.await() }
+        val waitMs = maxWaitMs?.coerceIn(500L, defaultWaitMs) ?: defaultWaitMs
+        val result: Boolean? = if (isCanceled == null) {
+            withTimeoutOrNull(waitMs) { deferred.await() }
+        } else {
+            var remaining = waitMs
+            var resolved: Boolean? = null
+            while (remaining > 0L) {
+                if (isCanceled() || Thread.currentThread().isInterrupted) return false
+                val slice = minOf(remaining, 120L)
+                val probe = withTimeoutOrNull(slice) { deferred.await() }
+                if (probe != null) {
+                    resolved = probe
+                    break
+                }
+                remaining -= slice
+            }
+            resolved
+        }
         if (result == null) {
             AppLog.warning(
                 "CFGate",

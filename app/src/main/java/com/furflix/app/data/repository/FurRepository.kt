@@ -90,11 +90,6 @@ class FurRepository(private val context: Context) {
     val predictiveBackEnabledState: StateFlow<Boolean> =
         _predictiveBackEnabledState.asStateFlow()
 
-    private val _edgeSwipeBackEnabledState = MutableStateFlow(false)
-    /** 屏幕边缘横移返回上一页手势开关（默认关闭）。 */
-    val edgeSwipeBackEnabledState: StateFlow<Boolean> =
-        _edgeSwipeBackEnabledState.asStateFlow()
-
     private val _personalizedRecommendationsState = MutableStateFlow(true)
     /** 热流版个性化推荐「猜你喜欢」总开关：默认开启，启动预热后首帧即准确值。 */
     val personalizedRecommendationsState: StateFlow<Boolean> =
@@ -176,7 +171,6 @@ class FurRepository(private val context: Context) {
             _galleryStyleConfigState.value = com.furflix.app.data.model.GalleryStyleConfig.decodeJson(galleryStyleRaw)
         }
         _predictiveBackEnabledState.value = prefs[PREDICTIVE_BACK_KEY] ?: true
-        _edgeSwipeBackEnabledState.value = prefs[EDGE_SWIPE_BACK_KEY] ?: false
         _personalizedRecommendationsState.value = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true
     }
 
@@ -265,7 +259,6 @@ class FurRepository(private val context: Context) {
     private val LIQUID_GLASS_CONFIG_KEY = stringPreferencesKey("liquid_glass_config_v1")
     private val THEME_CONFIG_KEY = stringPreferencesKey("theme_config_v1")
     private val PREDICTIVE_BACK_KEY = booleanPreferencesKey("predictive_back_enabled")
-    private val EDGE_SWIPE_BACK_KEY = booleanPreferencesKey("edge_swipe_back_enabled")
     private val CARD_TITLES_KEY = booleanPreferencesKey("card_titles")
         private val DEFAULT_TAB_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab")
     private val DEFAULT_TAB_V2_KEY = androidx.datastore.preferences.core.intPreferencesKey("default_tab_v2")
@@ -542,10 +535,10 @@ class FurRepository(private val context: Context) {
             com.furflix.app.data.log.AppLog.debug("Recommendation", "latest cache read skipped: ${e.javaClass.simpleName}")
         }
 
-        // 最近访问的画师主页（低权重历史信号；无硬上限）
+        // 最近访问的画师主页（低权重历史信号；无硬上限，旧访问自然时间衰减）
         try {
             val visitedUsers = com.furflix.app.data.local.UserVisitCache.getInstance(context).flow.first()
-            for (user in visitedUsers.take(120)) {
+            for (user in visitedUsers) {
                 seeds.add(
                     com.furflix.app.data.model.RecommendationSeed(
                         source = com.furflix.app.data.model.RecommendationSignalSource.HISTORY,
@@ -1088,13 +1081,6 @@ class FurRepository(private val context: Context) {
         _predictiveBackEnabledState.value = enabled
         context.dataStore.edit { prefs ->
             prefs[PREDICTIVE_BACK_KEY] = enabled
-        }
-    }
-
-    suspend fun saveEdgeSwipeBackEnabled(enabled: Boolean) {
-        _edgeSwipeBackEnabledState.value = enabled
-        context.dataStore.edit { prefs ->
-            prefs[EDGE_SWIPE_BACK_KEY] = enabled
         }
     }
 
@@ -1866,6 +1852,7 @@ class FurRepository(private val context: Context) {
                 detailSplitPercent = prefs[DETAIL_SPLIT_KEY] ?: DETAIL_SPLIT_DEFAULT,
                 watchlistBannerSource = prefs[WATCHLIST_BANNER_SOURCE_KEY] ?: WATCHLIST_BANNER_SOURCE_BANNER,
                 watchlistBannerBlurDp = prefs[WATCHLIST_BANNER_BLUR_KEY] ?: 0f,
+                watchlistSortMode = prefs[WATCHLIST_SORT_MODE_KEY] ?: "default",
                 galleryPreloadPageCount = com.furflix.app.data.model.GalleryPaginationLogic.clampPreloadPageCount(
                     prefs[PRELOAD_PAGE_COUNT_KEY] ?: com.furflix.app.data.model.GalleryPaginationLogic.DEFAULT_PRELOAD_PAGES
                 ),
@@ -1905,7 +1892,6 @@ class FurRepository(private val context: Context) {
                 personalizedRecommendations = prefs[PERSONALIZED_RECOMMENDATIONS_KEY] ?: true,
                 clipboardLinkEnabled = prefs[CLIPBOARD_LINK_KEY] ?: true,
                 predictiveBackEnabled = prefs[PREDICTIVE_BACK_KEY] ?: true,
-                edgeSwipeBackEnabled = prefs[EDGE_SWIPE_BACK_KEY] ?: false,
                 logLevelName = prefs[LOG_LEVEL_KEY] ?: "INFO"
             ),
             searchPresets = presets,
@@ -1940,6 +1926,7 @@ class FurRepository(private val context: Context) {
                 prefs[DETAIL_SPLIT_KEY] = b.detailSplitPercent
                 prefs[WATCHLIST_BANNER_SOURCE_KEY] = b.watchlistBannerSource
                 prefs[WATCHLIST_BANNER_BLUR_KEY] = b.watchlistBannerBlurDp
+                prefs[WATCHLIST_SORT_MODE_KEY] = b.watchlistSortMode
                 prefs[PRELOAD_PAGE_COUNT_KEY] = b.galleryPreloadPageCount
                 prefs[GALLERY_PAGER_COLLAPSED_KEY] = b.galleryPagerCollapsed
                 prefs[GALLERY_PAGER_OFFSET_X_KEY] = b.galleryPagerOffsetXDp
@@ -1971,7 +1958,6 @@ class FurRepository(private val context: Context) {
                 prefs[PERSONALIZED_RECOMMENDATIONS_KEY] = beh.personalizedRecommendations
                 prefs[CLIPBOARD_LINK_KEY] = beh.clipboardLinkEnabled
                 prefs[PREDICTIVE_BACK_KEY] = beh.predictiveBackEnabled
-                prefs[EDGE_SWIPE_BACK_KEY] = beh.edgeSwipeBackEnabled
                 prefs[LOG_LEVEL_KEY] = beh.logLevelName
             }
             clean.searchPresets?.let { presets ->
@@ -2009,7 +1995,6 @@ class FurRepository(private val context: Context) {
         clean.behavior?.let { beh ->
             _personalizedRecommendationsState.value = beh.personalizedRecommendations
             _predictiveBackEnabledState.value = beh.predictiveBackEnabled
-            _edgeSwipeBackEnabledState.value = beh.edgeSwipeBackEnabled
         }
     }
 }

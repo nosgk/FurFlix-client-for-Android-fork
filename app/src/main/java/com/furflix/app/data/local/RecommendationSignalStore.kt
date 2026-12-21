@@ -135,51 +135,55 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         }
     }
 
-    private fun readAllFromDbLocked(): RecommendationStoreState {
-        val seeds = seedDao.getAllOrderedSync().map { row ->
-            CompactBinaryCodec.decodeSeed(
-                bytes = row.payload,
-                sourceOrd = row.sourceOrd,
-                submissionId = row.submissionId,
-                interactedAtMs = row.interactedAtMs,
-                interner = interner
+    private fun readAllFromDbLocked(): RecommendationStoreState =
+        CompactBinaryCodec.withBatchDecoder { decoder ->
+            val seeds = seedDao.getAllOrderedSync().map { row ->
+                CompactBinaryCodec.decodeSeed(
+                    bytes = row.payload,
+                    sourceOrd = row.sourceOrd,
+                    submissionId = row.submissionId,
+                    interactedAtMs = row.interactedAtMs,
+                    interner = interner,
+                    decoder = decoder
+                )
+            }
+            val impressions = impDao.getAllOrderedSync().map { row ->
+                CompactBinaryCodec.decodeImpression(
+                    bytes = row.payload,
+                    submissionId = row.submissionId,
+                    count = row.count,
+                    lastSeenAtMs = row.lastSeenAtMs,
+                    clicked = row.clicked != 0,
+                    interner = interner,
+                    decoder = decoder
+                )
+            }
+            val activity = actDao.getAllOrderedSync().map { row ->
+                CompactBinaryCodec.decodeActivityEvent(
+                    bytes = row.payload,
+                    tsMs = row.tsMs,
+                    dwellMs = row.dwellMs,
+                    sourceOrd = row.sourceOrd,
+                    submissionId = row.submissionId,
+                    interner = interner,
+                    decoder = decoder
+                )
+            }
+            val bundle = readPrefsBundleLocked()
+            RecommendationStoreState(
+                version = 3,
+                seeds = seeds,
+                impressions = impressions,
+                suppressedTags = bundle.suppressedTags,
+                suppressedArtists = bundle.suppressedArtists,
+                ignoredBounceTags = bundle.ignoredBounceTags,
+                ignoredBounceArtists = bundle.ignoredBounceArtists,
+                explorationLevel = bundle.explorationLevel,
+                activityLog = activity,
+                customTags = bundle.customTags,
+                reserveStatsMode = bundle.reserveStatsMode
             )
         }
-        val impressions = impDao.getAllOrderedSync().map { row ->
-            CompactBinaryCodec.decodeImpression(
-                bytes = row.payload,
-                submissionId = row.submissionId,
-                count = row.count,
-                lastSeenAtMs = row.lastSeenAtMs,
-                clicked = row.clicked != 0,
-                interner = interner
-            )
-        }
-        val activity = actDao.getAllOrderedSync().map { row ->
-            CompactBinaryCodec.decodeActivityEvent(
-                bytes = row.payload,
-                tsMs = row.tsMs,
-                dwellMs = row.dwellMs,
-                sourceOrd = row.sourceOrd,
-                submissionId = row.submissionId,
-                interner = interner
-            )
-        }
-        val bundle = readPrefsBundleLocked()
-        return RecommendationStoreState(
-            version = 3,
-            seeds = seeds,
-            impressions = impressions,
-            suppressedTags = bundle.suppressedTags,
-            suppressedArtists = bundle.suppressedArtists,
-            ignoredBounceTags = bundle.ignoredBounceTags,
-            ignoredBounceArtists = bundle.ignoredBounceArtists,
-            explorationLevel = bundle.explorationLevel,
-            activityLog = activity,
-            customTags = bundle.customTags,
-            reserveStatsMode = bundle.reserveStatsMode
-        )
-    }
 
     private fun readPrefsBundleLocked(): StoredPrefsBundle {
         val row = prefDao.getSync(PREF_KEY_BUNDLE) ?: return StoredPrefsBundle()
@@ -309,7 +313,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         if (changed) {
             _stateRevision.update { it + 1L }
             if (enforceBudget) {
-                StorageBudgetManager.enforceBudgetIfNeeded(appContext)
+                StorageBudgetManager.scheduleBudgetCheck(appContext)
             }
         }
     }
@@ -618,6 +622,46 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         }.distinctBy { it.tag }.take(CustomTagPreference.MAX_CUSTOM_TAGS)
         mutate { cur ->
             val nextState = cur.copy(customTags = clean)
+            nextState to { persistPrefsBundleLocked(nextState) }
+        }
+    }
+
+    /** Atomically restores recommendation preference rules from a Settings backup without wiping browsing signals. */
+    suspend fun applyBackupRules(
+        explorationLevel: ExplorationLevel,
+        reserveStatsMode: ReserveStatsMode,
+        customTags: List<CustomTagPreference>,
+        suppressedTags: List<String>? = null,
+        suppressedArtists: List<String>? = null,
+        ignoredBounceTags: List<String>? = null,
+        ignoredBounceArtists: List<String>? = null
+    ) {
+        val cleanCustom = customTags.mapNotNull { pref ->
+            val norm = LocalRecommendationEngine.normalizeTag(pref.tag)
+            if (norm.isEmpty()) null else CustomTagPreference(norm, pref.normalizedWeight(), pref.addedAtMs)
+        }.distinctBy { it.tag }.take(CustomTagPreference.MAX_CUSTOM_TAGS)
+        val cleanSuppressedTags = suppressedTags?.mapNotNull {
+            LocalRecommendationEngine.normalizeTag(it).takeIf { t -> t.isNotEmpty() }
+        }?.distinct()
+        val cleanSuppressedArtists = suppressedArtists?.mapNotNull {
+            LocalRecommendationEngine.canonicalArtistKey(it).takeIf { a -> a.isNotEmpty() }
+        }?.distinct()
+        val cleanIgnoredTags = ignoredBounceTags?.mapNotNull {
+            LocalRecommendationEngine.normalizeTag(it).takeIf { t -> t.isNotEmpty() }
+        }?.distinct()
+        val cleanIgnoredArtists = ignoredBounceArtists?.mapNotNull {
+            LocalRecommendationEngine.canonicalArtistKey(it).takeIf { a -> a.isNotEmpty() }
+        }?.distinct()
+        mutate { cur ->
+            val nextState = cur.copy(
+                explorationLevel = explorationLevel.key,
+                reserveStatsMode = reserveStatsMode.key,
+                customTags = cleanCustom,
+                suppressedTags = cleanSuppressedTags ?: cur.suppressedTags,
+                suppressedArtists = cleanSuppressedArtists ?: cur.suppressedArtists,
+                ignoredBounceTags = cleanIgnoredTags ?: cur.ignoredBounceTags,
+                ignoredBounceArtists = cleanIgnoredArtists ?: cur.ignoredBounceArtists
+            )
             nextState to { persistPrefsBundleLocked(nextState) }
         }
     }

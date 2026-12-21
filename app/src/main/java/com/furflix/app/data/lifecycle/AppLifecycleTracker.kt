@@ -28,7 +28,10 @@ object AppLifecycleTracker {
     private val _isForeground = MutableStateFlow(true)
     val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
 
-    private val foregroundLock = Object()
+    private val foregroundLock = Any()
+
+    /** 当前处于 STARTED..STOPPED 之间的前台 Activity 计数，避免 ProcessLifecycleOwner 滞后把图片闸门锁死 */
+    private val startedActivities = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** 最近进入 RESUMED 的 Activity（CF 静默验证 WebView 需要真实窗口挂载点） */
     @Volatile
@@ -36,12 +39,33 @@ object AppLifecycleTracker {
 
     /** 最近 resumed 的前台 Activity；无（后台/极端时序）返回 null */
     fun currentActivity(@Suppress("UNUSED_PARAMETER") context: Context): Activity? =
-        resumedActivity?.takeIf { !it.isFinishing }
+        resumedActivity?.takeIf { !it.isFinishing && !it.isDestroyed }
+
+    private fun markForeground(reason: String) {
+        val wasBg = !_isForeground.value
+        _isForeground.value = true
+        synchronized(foregroundLock) {
+            (foregroundLock as Object).notifyAll()
+        }
+        if (wasBg) {
+            AppLog.info("Lifecycle", "App moved to foreground ($reason); releasing network gate")
+        }
+    }
 
     fun install(app: Application) {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities.incrementAndGet()
+                markForeground("activity-started")
+            }
+
             override fun onActivityResumed(activity: Activity) {
                 resumedActivity = activity
+                markForeground("activity-resumed")
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
             }
 
             override fun onActivityDestroyed(activity: Activity) {
@@ -49,25 +73,23 @@ object AppLifecycleTracker {
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-            override fun onActivityStarted(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
-            override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
         })
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
-                    _isForeground.value = true
-                    synchronized(foregroundLock) {
-                        foregroundLock.notifyAll()
-                    }
-                    AppLog.info("Lifecycle", "App moved to foreground; releasing network gate")
+                    markForeground("process-start")
                     // 回前台即重查"已下载"登记：用户可能在文件管理器里删掉了文件，
                     // 下载状态必须随时准确（无时间窗口限制，每次回前台都实打实核对）
                     com.furflix.app.data.local.DownloadedMediaRegistry.refreshInBackground(app)
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
+                    if (startedActivities.get() > 0) {
+                        AppLog.debug("Lifecycle", "Ignoring stale process onStop while activity is started")
+                        return
+                    }
                     _isForeground.value = false
                     AppLog.info("Lifecycle", "App moved to background; closing image/prefetch network gate")
                 }
@@ -81,12 +103,23 @@ object AppLifecycleTracker {
      */
     fun blockUntilForeground(isCanceled: (() -> Boolean)? = null) {
         if (_isForeground.value || isCanceled?.invoke() == true) return
-        val sliceMs = if (isCanceled != null) 250L else 30_000L
+        // 自愈兜底：若前台 Activity 明显存活，说明进程生命周期回调出现错序，立即恢复放行
+        val active = resumedActivity
+        if (startedActivities.get() > 0 || (active != null && !active.isFinishing && !active.isDestroyed)) {
+            markForeground("self-heal")
+            return
+        }
+        val sliceMs = if (isCanceled != null) 250L else 5_000L
         while (!_isForeground.value && isCanceled?.invoke() != true) {
+            val live = resumedActivity
+            if (startedActivities.get() > 0 || (live != null && !live.isFinishing && !live.isDestroyed)) {
+                markForeground("self-heal-loop")
+                return
+            }
             synchronized(foregroundLock) {
                 if (!_isForeground.value && isCanceled?.invoke() != true) {
                     try {
-                        foregroundLock.wait(sliceMs)
+                        (foregroundLock as Object).wait(sliceMs)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return
@@ -98,6 +131,11 @@ object AppLifecycleTracker {
 
     /** 协程用的挂起等待：后台时挂起，回前台自动恢复（不占线程）。 */
     suspend fun suspendUntilForeground() {
+        val live = resumedActivity
+        if (!_isForeground.value && (startedActivities.get() > 0 || (live != null && !live.isFinishing && !live.isDestroyed))) {
+            markForeground("suspend-self-heal")
+            return
+        }
         _isForeground.first { it }
     }
 }
