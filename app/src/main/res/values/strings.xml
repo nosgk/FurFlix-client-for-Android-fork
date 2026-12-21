@@ -10,6 +10,7 @@
     <!-- Common actions -->
     <string name="action_cancel">Cancel</string>
     <string name="action_confirm">Confirm</string>
+    <string name="action_done">Done</string>
     <string name="action_back">Back</string>
     <string name="action_go_my_page">Go to Profile</string>
     <string name="action_favorite">Favorite</string>
@@ -339,6 +340,9 @@
     <!-- Watchlist search & local user notes (long-press a user card) -->
     <string name="watchlist_search_hint">Search followed users</string>
     <string name="watchlist_search_empty">No users match the search.</string>
+    <string name="watchlist_sort_label">Sort watchlist</string>
+    <string name="watchlist_sort_default">Default</string>
+    <string name="watchlist_sort_recently_viewed">Recently viewed</string>
     <string name="user_note_title">Note · %s</string>
     <string name="user_note_hint">Add a local note for this user…</string>
     <string name="user_note_clear">Clear note</string>
@@ -523,10 +527,18 @@
 
     <!-- Quick presets & tag long-press actions -->
     <string name="search_presets">Quick Presets</string>
+    <string name="tag_action_prefer_add">Prefer this tag</string>
+    <string name="tag_action_prefer_remove">Remove from preferred</string>
+    <string name="tag_action_avoid_add">Avoid this tag</string>
+    <string name="tag_action_avoid_remove">Remove from avoided</string>
     <string name="tag_action_search">Search this tag</string>
     <string name="tag_action_append">Append to search</string>
     <string name="tag_action_save_preset">Save as quick preset</string>
     <string name="tag_action_copy">Copy tag</string>
+    <string name="toast_tag_prefer_added">Added #%1$s to preferred tags</string>
+    <string name="toast_tag_prefer_removed">Removed #%1$s from preferred tags</string>
+    <string name="toast_tag_avoid_added">Added #%1$s to avoided tags</string>
+    <string name="toast_tag_avoid_removed">Removed #%1$s from avoided tags</string>
     <string name="toast_tag_copied">Tag copied</string>
     <string name="toast_copied">Copied</string>
     <string name="toast_preset_saved">Saved to quick presets</string>
@@ -1060,7 +1072,8 @@
 
     <!-- Personalized recommendations -->
     <string name="browse_mode_for_you">For you</string>
-    <string name="browse_mode_all">All</string>
+    <string name="browse_mode_following">Following</string>
+    <string name="browse_mode_all">Latest</string>
     <string name="browse_rec_cold_start">Learning your taste (%1$d/%2$d) · showing Browse</string>
     <string name="browse_rec_active_tags">For you · %1$s</string>
     <string name="browse_rec_active_local">Ranked on-device from your activity</string>
@@ -1140,6 +1153,9 @@
     <string name="user_profile_stage_5_desc">Keeps the top 3 slots tightly matched, then weaves in fresh picks according to your exploration level.</string>
     <string name="user_profile_total_records">signals</string>
     <string name="user_profile_store_capacity">Stored %1$d / %2$d</string>
+    <string name="user_profile_store_unlimited">Unlimited · %1$d records · %2$s</string>
+    <string name="user_profile_history_load_more">Load more (%1$d older events)</string>
+    <string name="user_profile_history_unlimited_note">Showing %1$d of %2$d records · Unlimited capacity (managed by local cache limit)</string>
     <string name="user_profile_sources_title">Signal sources &amp; weights</string>
     <string name="user_profile_src_downloaded">Downloaded</string>
     <string name="user_profile_src_favorited">Favorited</string>
@@ -1398,5 +1414,42 @@
     <string name="user_profile_custom_tags_dec_cd">Decrease weight</string>
     <string name="user_profile_custom_tags_inc_cd">Increase weight</string>
     <string name="user_profile_custom_tags_suggestions">Matching FA tags</string>
+
+    <!-- Gallery view style (Classic vs Twitter) -->
+    <string name="settings_gallery_style_title">Gallery view style</string>
+    <string name="settings_gallery_style_row_subtitle">Current: %1$s</string>
+    <string name="settings_gallery_style_classic">Classic</string>
+    <string name="settings_gallery_style_twitter">Twitter</string>
+    <string name="settings_gallery_style_summary_twitter_global">Twitter (Global)</string>
+    <string name="settings_gallery_style_summary_twitter_local">Twitter (Local · %1$d)</string>
+    <string name="settings_gallery_style_target_user_profile">Artist profile</string>
+    <string name="settings_gallery_style_classic_explain">Uses the classic grid, masonry, or list layout across all galleries, controlled by each page\'s view switcher.</string>
+    <string name="settings_gallery_style_twitter_explain">Twitter / X style single-column timeline with circular author avatars, handle &amp; timestamp header, full-width rounded media card, and quick engagement actions.</string>
+    <string name="settings_gallery_style_scope_title">Apply scope</string>
+    <string name="settings_gallery_style_scope_global">Global</string>
+    <string name="settings_gallery_style_scope_local">Local (multi-select)</string>
+    <string name="settings_gallery_style_scope_global_desc">Apply Twitter view to every gallery page in the app.</string>
+    <string name="settings_gallery_style_scope_local_desc">Only the selected pages below use Twitter view; unselected pages stay in Classic view.</string>
+    <string name="settings_gallery_style_local_selected_count">Selected %1$d / %2$d</string>
+    <string name="settings_gallery_style_select_all">Select all</string>
+    <string name="settings_gallery_style_select_browse_only">Browse only</string>
+    <string name="settings_gallery_style_local_empty_hint">No pages selected — all galleries currently fall back to Classic view.</string>
+
+    <!-- Continuous paging divider -->
+    <string name="gallery_page_divider_below">Below is Page %1$d</string>
+
+    <!-- Smart comic / series waterfall reader -->
+    <string name="comic_series_banner_title">Series detected · %1$s</string>
+    <string name="comic_series_banner_desc_links">Prev / Next links found in description · Tap for ordered waterfall reader</string>
+    <string name="comic_series_banner_desc_folder">Folder \"%1$s\" matched · Tap to assemble full series in waterfall view</string>
+    <string name="comic_series_banner_desc_search">Title numbering detected · Tap to search &amp; assemble chapters in order</string>
+    <string name="comic_series_banner_cta">Read series</string>
+    <string name="comic_reader_resolving">Resolving series chapters…</string>
+    <string name="comic_reader_resolving_count">Resolved %1$d chapters…</string>
+    <string name="comic_reader_title_fallback">Series Reader</string>
+    <string name="comic_reader_page_counter">Page %1$d / %2$d</string>
+    <string name="comic_reader_toc">Chapter list</string>
+    <string name="comic_reader_toc_header">Chapters (%1$d)</string>
+    <string name="comic_reader_open_detail">Open post detail</string>
 
 </resources>

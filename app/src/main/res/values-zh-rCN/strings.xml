@@ -14,6 +14,7 @@
     <!-- Common actions -->
     <string name="action_cancel">取消</string>
     <string name="action_confirm">确认</string>
+    <string name="action_done">完成</string>
     <string name="action_back">返回</string>
     <string name="action_go_my_page">回到“我的”页</string>
     <string name="action_favorite">收藏</string>
@@ -347,6 +348,9 @@
     <!-- 关注列表搜索与本地用户备注(长按用户卡片) -->
     <string name="watchlist_search_hint">搜索已关注的用户</string>
     <string name="watchlist_search_empty">没有匹配的用户。</string>
+    <string name="watchlist_sort_label">关注列表排序</string>
+    <string name="watchlist_sort_default">默认</string>
+    <string name="watchlist_sort_recently_viewed">最近查看</string>
     <string name="user_note_title">备注 · %s</string>
     <string name="user_note_hint">给该用户添加本地备注…</string>
     <string name="user_note_clear">清除备注</string>
@@ -533,10 +537,18 @@
 
     <!-- 快捷预设与标签长按菜单 -->
     <string name="search_presets">快捷预设</string>
+    <string name="tag_action_prefer_add">添加到偏爱</string>
+    <string name="tag_action_prefer_remove">从偏爱移除</string>
+    <string name="tag_action_avoid_add">添加到避免</string>
+    <string name="tag_action_avoid_remove">从避免移除</string>
     <string name="tag_action_search">搜索此标签</string>
     <string name="tag_action_append">追加到搜索</string>
     <string name="tag_action_save_preset">保存为快捷预设</string>
     <string name="tag_action_copy">复制标签</string>
+    <string name="toast_tag_prefer_added">已将 #%1$s 添加到偏爱标签</string>
+    <string name="toast_tag_prefer_removed">已将 #%1$s 从偏爱标签移除</string>
+    <string name="toast_tag_avoid_added">已将 #%1$s 添加到避免标签</string>
+    <string name="toast_tag_avoid_removed">已将 #%1$s 从避免标签移除</string>
     <string name="toast_tag_copied">标签已复制</string>
     <string name="toast_copied">已复制</string>
     <string name="toast_preset_saved">已加入快捷预设</string>
@@ -1078,10 +1090,12 @@
     <string name="theme_color_spec_2025_desc">Material 3 Expressive 色调规范，层级更丰富且对比度更清晰</string>
 
     <!-- 个性化推荐 -->
-    <!-- ctx: 浏览页分段开关左项，纯本地推荐流 -->
+    <!-- ctx: 浏览页顶栏分段左项，纯本地推荐流 -->
     <string name="browse_mode_for_you">猜你喜欢</string>
-    <!-- ctx: 浏览页分段开关右项，标准 /browse/ 列表 -->
-    <string name="browse_mode_all">全部浏览</string>
+    <!-- ctx: 浏览页顶栏分段中项，对应 /msg/submissions/ 关注动态 -->
+    <string name="browse_mode_following">关注</string>
+    <!-- ctx: 浏览页顶栏分段右项，标准 /browse/ 最新发布列表 -->
+    <string name="browse_mode_all">最新发布</string>
     <!-- ctx: 本地偏好信号不足冷启动阈值时显示；%1$d 为已采集信号数，%2$d 为阈值 -->
     <string name="browse_rec_cold_start">正在学习偏好（%1$d/%2$d）· 暂按全部浏览展示</string>
     <!-- ctx: 推荐生效时展示的前置核心兴趣标签摘要；%1$s 为以间隔号拼接的标签 -->
@@ -1175,6 +1189,12 @@
     <string name="user_profile_stage_5_desc">前 3 个席位严格保留高匹配作品，随后按你选择的探索强度交错插入新鲜作品。</string>
     <string name="user_profile_total_records">条信号</string>
     <string name="user_profile_store_capacity">本地容量 %1$d / %2$d</string>
+    <!-- ctx: 无限容量历史数据库统计，%1$d 为记录数，%2$s 为格式化字节体积 -->
+    <string name="user_profile_store_unlimited">无限容量 · %1$d 条记录 · %2$s</string>
+    <!-- ctx: 活动历史分页展开按钮，%1$d 为剩余未展开条数 -->
+    <string name="user_profile_history_load_more">加载更多（还有 %1$d 条更早记录）</string>
+    <!-- ctx: 活动历史底部无限容量说明，%1$d 为当前已显示条数，%2$d 为总记录数 -->
+    <string name="user_profile_history_unlimited_note">已展示 %1$d / %2$d 条 · 无限容量（受「存储 - 本地缓存上限」管理）</string>
     <string name="user_profile_sources_title">信号来源与权重系数</string>
     <string name="user_profile_src_downloaded">下载</string>
     <string name="user_profile_src_favorited">收藏</string>
@@ -1442,5 +1462,51 @@
     <string name="user_profile_custom_tags_dec_cd">降低权重</string>
     <string name="user_profile_custom_tags_inc_cd">提高权重</string>
     <string name="user_profile_custom_tags_suggestions">本地标签库联想</string>
+
+    <!-- 画廊浏览视图（经典 vs Twitter） -->
+    <string name="settings_gallery_style_title">画廊浏览视图</string>
+    <!-- ctx: 设置页入口副标题，%1$s 为当前已选视图摘要 -->
+    <string name="settings_gallery_style_row_subtitle">当前：%1$s</string>
+    <string name="settings_gallery_style_classic">经典</string>
+    <string name="settings_gallery_style_twitter">Twitter</string>
+    <string name="settings_gallery_style_summary_twitter_global">Twitter（全局）</string>
+    <!-- ctx: %1$d 为局部多选开启的页面数量 -->
+    <string name="settings_gallery_style_summary_twitter_local">Twitter（局部 · %1$d 处）</string>
+    <string name="settings_gallery_style_target_user_profile">画师主页</string>
+    <string name="settings_gallery_style_classic_explain">保持当前经典画廊样式（网格、瀑布流或列表），由各页面原有的视图切换控制。</string>
+    <string name="settings_gallery_style_twitter_explain">仿 Twitter (X) 信息流样式：单列全宽时间线、圆形作者头像、昵称与 @handle 头部、圆角大图媒体卡及底部互动操作栏。</string>
+    <string name="settings_gallery_style_scope_title">应用范围</string>
+    <string name="settings_gallery_style_scope_global">全局</string>
+    <string name="settings_gallery_style_scope_local">局部（可多选）</string>
+    <string name="settings_gallery_style_scope_global_desc">将 Twitter 浏览视图应用到应用内全部画廊页面。</string>
+    <string name="settings_gallery_style_scope_local_desc">仅下方选中的页面使用 Twitter 视图，未选中的页面自动保持经典视图。</string>
+    <!-- ctx: %1$d 为已选数量，%2$d 为总可选页面数 -->
+    <string name="settings_gallery_style_local_selected_count">已选 %1$d / %2$d 处</string>
+    <string name="settings_gallery_style_select_all">全选</string>
+    <string name="settings_gallery_style_select_browse_only">仅浏览页</string>
+    <string name="settings_gallery_style_local_empty_hint">未选择任何页面，当前所有画廊将保持经典视图。</string>
+
+    <!-- 连页分页分割线 -->
+    <!-- ctx: 开启连页后两页之间的美观分割线提示，%1$d 为下一页页码 -->
+    <string name="gallery_page_divider_below">下面是第 %1$d 页</string>
+
+    <!-- 智能漫画/连续系列识别与瀑布流阅读器 -->
+    <!-- ctx: 详情页识别到漫画/连载系列时的引导横幅标题，%1$s 为系列名 -->
+    <string name="comic_series_banner_title">识别到连续系列 · %1$s</string>
+    <string name="comic_series_banner_desc_links">已从作品简介解析到上下页链接 · 点击一键生成顺序瀑布流本子</string>
+    <!-- ctx: %1$s 为匹配到的画师文件夹名称 -->
+    <string name="comic_series_banner_desc_folder">已匹配作品文件夹「%1$s」· 点击一键聚合顺序瀑布流视图</string>
+    <string name="comic_series_banner_desc_search">已识别标题连载编号 · 点击自动检索并按顺序聚合瀑布流本子</string>
+    <string name="comic_series_banner_cta">一键合集</string>
+    <string name="comic_reader_resolving">正在智能解析系列章节…</string>
+    <!-- ctx: %1$d 为当前已聚合到的章节/页数 -->
+    <string name="comic_reader_resolving_count">已解析 %1$d 页/话…</string>
+    <string name="comic_reader_title_fallback">系列瀑布流阅读</string>
+    <!-- ctx: %1$d 为当前所在页，%2$d 为总页数 -->
+    <string name="comic_reader_page_counter">第 %1$d / %2$d 页</string>
+    <string name="comic_reader_toc">章节目录</string>
+    <!-- ctx: %1$d 为系列总章节/页数 -->
+    <string name="comic_reader_toc_header">全系列目录（共 %1$d 页/话）</string>
+    <string name="comic_reader_open_detail">查看该页原作品详情</string>
 
 </resources>
