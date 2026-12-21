@@ -209,8 +209,6 @@
     <string name="settings_clipboard_link_desc">Ask to open FurAffinity links copied outside the app</string>
     <string name="settings_predictive_back">Predictive back gesture</string>
     <string name="settings_predictive_back_desc">Enable support for predictive back gestures</string>
-    <string name="settings_edge_swipe_back">Edge swipe back gesture</string>
-    <string name="settings_edge_swipe_back_desc">Swipe horizontally from the screen edge to return to the previous page</string>
     <string name="settings_logs">Diagnostic log level</string>
     <string name="settings_logs_desc">Choose minimum severity recorded to per-launch log files</string>
     <string name="settings_logs_viewer">View &amp; manage logs</string>
@@ -221,7 +219,7 @@
     <string name="settings_backup_import">Import settings</string>
     <string name="settings_backup_import_desc">Restore preferences from a JSON backup</string>
     <string name="settings_backup_export_title">Export settings</string>
-    <string name="settings_backup_export_msg">Exports appearance, Liquid Glass, browsing, image, download, filter, recommendation, preset, note, and translation preferences. Login sessions, cookies, cache, search history, and app icon are excluded.</string>
+    <string name="settings_backup_export_msg">Exports appearance, Liquid Glass, browsing, Twitter layout, image, download, filter, recommendation rules, search presets, user notes, collected users\' favorites, custom playlists, and translation preferences. Login sessions, cookies, cache, search history, and app icon are excluded.</string>
     <string name="settings_backup_include_keys">Include translation API keys</string>
     <string name="settings_backup_include_keys_desc">Off by default. Keep the file private if enabled.</string>
     <string name="settings_backup_export_confirm">Choose file</string>
@@ -1434,6 +1432,13 @@
     <string name="settings_gallery_style_select_all">Select all</string>
     <string name="settings_gallery_style_select_browse_only">Browse only</string>
     <string name="settings_gallery_style_local_empty_hint">No pages selected — all galleries currently fall back to Classic view.</string>
+    <string name="settings_twitter_layout_title">Twitter view sizing &amp; spacing</string>
+    <string name="settings_twitter_layout_reset">Reset defaults</string>
+    <string name="settings_twitter_adaptive_title">Adaptive high-DPI sizing</string>
+    <string name="settings_twitter_adaptive_desc">Automatically center the column and bound tall images on high-DPI or wide screens</string>
+    <string name="settings_twitter_side_padding">Side margins</string>
+    <string name="settings_twitter_media_scale">Image scale</string>
+    <string name="settings_twitter_max_height">Max image height</string>
 
     <!-- Continuous paging divider -->
     <string name="gallery_page_divider_below">Below is Page %1$d</string>
@@ -1451,5 +1456,16 @@
     <string name="comic_reader_toc">Chapter list</string>
     <string name="comic_reader_toc_header">Chapters (%1$d)</string>
     <string name="comic_reader_open_detail">Open post detail</string>
+    <string name="comic_reader_refresh">Refresh series links</string>
+    <string name="comic_reader_cached_badge">Cached</string>
+    <string name="comic_reader_autocorrected_badge">Auto-fixed %1$d link(s)</string>
+    <string name="comic_story_downloading">Downloading &amp; parsing works (%1$d / %2$d)…</string>
+    <string name="comic_story_divider_first">Reading: %1$s</string>
+    <string name="comic_story_divider_below">Next up below: %1$s</string>
+    <string name="comic_story_chapter_badge">Work %1$d / %2$d</string>
+    <string name="comic_story_chapter_loading">Downloading chapter text…</string>
+    <string name="comic_story_chapter_failed">Failed to load this chapter</string>
+    <string name="comic_story_chapter_paragraphs">%1$d paragraphs</string>
+    <string name="comic_story_spliced_subtitle">Work %1$d / %2$d · Spliced Story</string>
 
 </resources>

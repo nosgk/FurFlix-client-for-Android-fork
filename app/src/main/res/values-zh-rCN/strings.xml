@@ -216,8 +216,6 @@
     <string name="settings_clipboard_link_desc">检测到站外复制的 FA 链接时询问是否打开</string>
     <string name="settings_predictive_back">预测性返回手势</string>
     <string name="settings_predictive_back_desc">启用对预测性返回手势的支持</string>
-    <string name="settings_edge_swipe_back">横移返回手势</string>
-    <string name="settings_edge_swipe_back_desc">从屏幕边缘横移返回上一页</string>
     <string name="settings_logs">诊断日志级别</string>
     <string name="settings_logs_desc">设置按次启动日志文件记录的最低等级</string>
     <string name="settings_logs_viewer">查看与管理日志</string>
@@ -228,7 +226,7 @@
     <string name="settings_backup_import">导入设置</string>
     <string name="settings_backup_import_desc">从 JSON 备份恢复自定义偏好</string>
     <string name="settings_backup_export_title">导出设置</string>
-    <string name="settings_backup_export_msg">将导出外观、液态玻璃、浏览、图像、下载、筛选、推荐探索度、快捷预设、用户备注与翻译配置。不包含登录状态、Cookie、缓存、搜索历史与桌面图标。</string>
+    <string name="settings_backup_export_msg">将导出外观、液态玻璃、浏览与 Twitter 视图布局、图像、下载、筛选、推荐规则与屏蔽词、快捷预设、用户备注、已收藏的「别人的收藏夹」、自定义播放列表与翻译配置。不包含登录状态、Cookie、缓存、搜索历史与桌面图标。</string>
     <string name="settings_backup_include_keys">包含翻译 API 密钥</string>
     <string name="settings_backup_include_keys_desc">默认关闭；开启后请妥善保管导出文件。</string>
     <string name="settings_backup_export_confirm">选择保存位置</string>
@@ -1485,6 +1483,13 @@
     <string name="settings_gallery_style_select_all">全选</string>
     <string name="settings_gallery_style_select_browse_only">仅浏览页</string>
     <string name="settings_gallery_style_local_empty_hint">未选择任何页面，当前所有画廊将保持经典视图。</string>
+    <string name="settings_twitter_layout_title">Twitter 视图尺寸与间距</string>
+    <string name="settings_twitter_layout_reset">恢复默认参数</string>
+    <string name="settings_twitter_adaptive_title">高 DPI 自适应尺寸</string>
+    <string name="settings_twitter_adaptive_desc">在高 DPI 或宽屏设备上自动居中列宽并限制竖图高度，避免图片过大</string>
+    <string name="settings_twitter_side_padding">整体两边间距</string>
+    <string name="settings_twitter_media_scale">图片缩放比例</string>
+    <string name="settings_twitter_max_height">单图最大高度</string>
 
     <!-- 连页分页分割线 -->
     <!-- ctx: 开启连页后两页之间的美观分割线提示，%1$d 为下一页页码 -->
@@ -1508,5 +1513,24 @@
     <!-- ctx: %1$d 为系列总章节/页数 -->
     <string name="comic_reader_toc_header">全系列目录（共 %1$d 页/话）</string>
     <string name="comic_reader_open_detail">查看该页原作品详情</string>
+    <string name="comic_reader_refresh">刷新系列链接</string>
+    <!-- ctx: 系列阅读器顶部状态徽标，表示命中本地缓存链接表 -->
+    <string name="comic_reader_cached_badge">已缓存链接</string>
+    <!-- ctx: 自动修复作者打错/重复链接时的状态徽标，%1$d 为修复处数 -->
+    <string name="comic_reader_autocorrected_badge">已自动纠正 %1$d 处链接</string>
+    <!-- ctx: Story 文档连载下载拼接进度条，%1$d 为已完成篇数，%2$d 为总篇数 -->
+    <string name="comic_story_downloading">正在下载并解析作品（%1$d / %2$d）…</string>
+    <!-- ctx: 拼接阅读器首篇作品头部提示，%1$s 为作品标题 -->
+    <string name="comic_story_divider_first">当前作品：%1$s</string>
+    <!-- ctx: 拼接阅读器两篇作品之间的分割线提示，%1$s 为下一篇作品标题 -->
+    <string name="comic_story_divider_below">下面是 %1$s</string>
+    <!-- ctx: 拼接阅读器章节编号胶囊，%1$d 为当前篇序，%2$d 为总篇数 -->
+    <string name="comic_story_chapter_badge">第 %1$d / %2$d 篇</string>
+    <string name="comic_story_chapter_loading">正在下载正文…</string>
+    <string name="comic_story_chapter_failed">本篇加载失败</string>
+    <!-- ctx: 目录项副标题显示该章段落数量 -->
+    <string name="comic_story_chapter_paragraphs">%1$d 段</string>
+    <!-- ctx: 拼接阅读器顶栏副标题，%1$d 为当前篇序，%2$d 为总篇数 -->
+    <string name="comic_story_spliced_subtitle">第 %1$d / %2$d 篇 · 拼接阅读</string>
 
 </resources>
