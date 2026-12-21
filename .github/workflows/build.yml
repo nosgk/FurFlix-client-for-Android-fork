@@ -402,6 +402,31 @@ jobs:
           fail_on_unmatched_files: true
           files: app/build/release-assets/*
 
+      - name: 覆盖清理旧 Pre-Release（仅保留单个预发布窗口）
+        if: ${{ !inputs.dry_run && steps.meta.outputs.release_type == 'pre-release' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 仅清理旧的 Pre-Release Release 窗口，保留 Git Tag 以维持 SemVer 递增与 Changelog 对比链路。
+          # 在新 Pre-Release 成功上传后再删除旧窗口，确保发布中断时不会出现空窗。
+          old_releases=$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            | jq -r --arg current "$CURRENT_TAG" '.[] | select(.prerelease == true and .tag_name != $current) | "\(.id)\t\(.tag_name)"')
+          if [ -z "$old_releases" ]; then
+            echo "没有需要覆盖清理的旧 Pre-Release 窗口。"
+            exit 0
+          fi
+          removed=0
+          while IFS=$'\t' read -r rel_id rel_tag; do
+            [ -z "$rel_id" ] && continue
+            echo "删除旧 Pre-Release 窗口: ${rel_tag} (release_id=${rel_id})"
+            gh api -X DELETE "repos/${REPO}/releases/${rel_id}"
+            removed=$((removed + 1))
+          done <<< "$old_releases"
+          echo "已覆盖清理 ${removed} 个旧 Pre-Release 窗口，当前仅保留 ${CURRENT_TAG}。"
+
       - name: 写入运行摘要
         env:
           DRY_RUN: ${{ inputs.dry_run }}
