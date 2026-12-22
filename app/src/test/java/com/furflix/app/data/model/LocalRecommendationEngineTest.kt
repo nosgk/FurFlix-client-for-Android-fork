@@ -207,7 +207,7 @@ class LocalRecommendationEngineTest {
             maxTags = 2
         )
         assertFalse(tagPlan.usesArtists)
-        assertEquals("30days", tagPlan.range)
+        assertEquals("all", tagPlan.range)
         assertEquals("extended", tagPlan.mode)
         assertEquals("@keywords synthwave | \"sci-fi\"", tagPlan.query)
 
@@ -224,7 +224,7 @@ class LocalRecommendationEngineTest {
             blockedArtists = listOf("Evil")
         )
         assertTrue(artistPlan.usesArtists)
-        assertEquals("90days", artistPlan.range)
+        assertEquals("all", artistPlan.range)
         assertEquals("@lower artistone | \"artist-two\"", artistPlan.query)
 
         val allRangeArtistPlan = LocalRecommendationEngine.buildRecallQuery(
@@ -232,6 +232,19 @@ class LocalRecommendationEngineTest {
             defaultRange = "all"
         )
         assertEquals("all", allRangeArtistPlan.range)
+
+        // Multi-select content type filter maps cleanly to FA SearchFilters
+        val baseFilters = SearchFilters()
+        val allTypes = RecommendationTypeFilter.applyToSearchFilters(baseFilters, emptySet())
+        assertTrue(allTypes.typeArt && allTypes.typeStory && allTypes.typeMusic && allTypes.typeVideo && allTypes.typePhoto && allTypes.typeFlash && allTypes.typePoetry)
+        val storyAndMusic = RecommendationTypeFilter.applyToSearchFilters(
+            baseFilters,
+            setOf(RecommendationTypeFilter.STORY, RecommendationTypeFilter.MUSIC)
+        )
+        assertFalse(storyAndMusic.typeArt)
+        assertTrue(storyAndMusic.typeStory)
+        assertTrue(storyAndMusic.typeMusic)
+        assertFalse(storyAndMusic.typePhoto)
 
         val emptyPlan = LocalRecommendationEngine.buildRecallQuery(
             LocalTagProfile(emptyMap(), emptyMap(), emptyMap(), 0, emptySet(), true)

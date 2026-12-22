@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +49,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,15 +70,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.furflix.app.R
+import com.furflix.app.data.local.CardStatsCache
 import com.furflix.app.data.local.DownloadedMediaRegistry
 import com.furflix.app.data.local.GalleryPageCache
 import com.furflix.app.data.local.GalleryThumbnailPreheater
+import com.furflix.app.data.local.KnownFavoritesStore
+import com.furflix.app.data.local.RecommendationSignalStore
 import com.furflix.app.data.model.CardStats
 import com.furflix.app.data.model.GalleryStyleConfig
+import com.furflix.app.data.model.RecommendationSignalSource
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
-import com.furflix.app.data.remote.FurAffinityScraper
+import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.translate.data.HtmlEntities
 import com.furflix.app.translate.data.TranslationCategory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.furflix.app.translate.data.TranslationPriority
 import com.furflix.app.translate.ui.TranslatableAutoEffect
 import com.furflix.app.translate.ui.TranslatableText
@@ -122,9 +130,11 @@ fun TwitterSubmissionCard(
     selectionActive: Boolean = false,
     isSelected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
-    onAuthorClick: ((String) -> Unit)? = null
+    onAuthorClick: ((String) -> Unit)? = null,
+    onFavoriteClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val hapticLongClick = onLongClick?.let { cb ->
         {
@@ -167,10 +177,89 @@ fun TwitterSubmissionCard(
     val effectiveFileType = stats?.fileType?.ifEmpty { submission.fileType } ?: submission.fileType
     val effectiveFileExt = stats?.fileExt?.ifEmpty { submission.fileExt } ?: submission.fileExt
     val isVideo = effectiveFileType.equals("Video", ignoreCase = true) || submission.embedUrl.isNotBlank()
-    val favorited = forceFavorited || submission.isFavorited || knownFavorited || (stats?.favorited == true)
-    val favCount = stats?.favorites ?: submission.favorites
+    val baseFavorited = forceFavorited || submission.isFavorited || knownFavorited || (stats?.favorited == true)
+    var localFavOverride by remember(submission.id) { mutableStateOf<Boolean?>(null) }
+    var favInFlight by remember(submission.id) { mutableStateOf(false) }
+    LaunchedEffect(baseFavorited) {
+        if (!favInFlight && localFavOverride == baseFavorited) {
+            localFavOverride = null
+        }
+    }
+    val favorited = localFavOverride ?: baseFavorited
+    val baseFavCount = stats?.favorites ?: submission.favorites
+    val favCount = when {
+        localFavOverride == null -> baseFavCount
+        localFavOverride == true && !baseFavorited -> baseFavCount + 1
+        localFavOverride == false && baseFavorited -> (baseFavCount - 1).coerceAtLeast(0)
+        else -> baseFavCount
+    }
     val viewsCount = stats?.views ?: submission.views
     val commentsCount = stats?.comments ?: submission.comments
+
+    val handleFavoriteToggle: () -> Unit = {
+        if (!favInFlight) {
+            val nextFav = !favorited
+            haptic.performHapticFeedback(
+                if (nextFav) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
+            )
+            localFavOverride = nextFav
+            if (onFavoriteClick != null) {
+                onFavoriteClick()
+            } else {
+                favInFlight = true
+                coroutineScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val repo = FurRepository.getInstance(context)
+                            val detail = repo.getSubmission(submission.id, loadStoryText = false)
+                                ?: return@runCatching false
+                            if (detail.favUrl.isBlank()) return@runCatching false
+                            if (detail.isFavorited == nextFav) {
+                                KnownFavoritesStore.getInstance(context).setFavorited(submission.id, nextFav)
+                                return@runCatching true
+                            }
+                            val toggled = repo.toggleFavorite(detail.favUrl)
+                            if (toggled) {
+                                KnownFavoritesStore.getInstance(context).setFavorited(submission.id, nextFav)
+                                val prevStats = stats
+                                CardStatsCache.getInstance(context).put(
+                                    submission.id,
+                                    CardStats(
+                                        views = detail.views.coerceAtLeast(prevStats?.views ?: 0),
+                                        favorites = (detail.favorites + if (nextFav) 1 else -1).coerceAtLeast(0),
+                                        comments = detail.comments.coerceAtLeast(prevStats?.comments ?: 0),
+                                        favorited = nextFav,
+                                        title = detail.title.ifBlank { submission.title },
+                                        author = detail.author.ifBlank { effectiveAuthor },
+                                        authorUsername = detail.authorUsername.ifBlank { effectiveAuthorUsername },
+                                        thumbnailUrl = detail.thumbnailUrl.ifBlank { submission.thumbnailUrl },
+                                        rating = detail.rating.ifBlank { submission.rating },
+                                        ratio = prevStats?.ratio ?: submission.thumbnailWidthOnHeightRatio,
+                                        fileType = detail.fileType.ifBlank { effectiveFileType },
+                                        fileExt = detail.fileExt.ifBlank { effectiveFileExt },
+                                        visited = prevStats?.visited ?: false,
+                                        fetchedAt = System.currentTimeMillis()
+                                    )
+                                )
+                                if (nextFav) {
+                                    RecommendationSignalStore.getInstance(context)
+                                        .recordSubmission(detail, RecommendationSignalSource.FAVORITED)
+                                } else {
+                                    RecommendationSignalStore.getInstance(context)
+                                        .recordUnfavorite(submission.id)
+                                }
+                            }
+                            toggled
+                        }.getOrDefault(false)
+                    }
+                    if (!ok) {
+                        localFavOverride = null
+                    }
+                    favInFlight = false
+                }
+            }
+        }
+    }
     val mediaBadge = remember(isVideo, effectiveFileType, effectiveFileExt) {
         resolveSpecialMediaBadge(isVideo, effectiveFileType, effectiveFileExt)
     }
@@ -228,11 +317,12 @@ fun TwitterSubmissionCard(
     )
     var imageLoaded by remember(submission.id) { mutableStateOf(false) }
 
+    val cleanTitle = remember(submission.title) { HtmlEntities.decodeDisplayText(submission.title) }
     val interactionSource = remember { MutableInteractionSource() }
     val translationPrefs = rememberTranslationPrefs()
     val titleEntry = rememberTranslationEntry(
         key = submission.id,
-        text = submission.title,
+        text = cleanTitle,
         category = TranslationCategory.TITLE
     )
     TranslatableAutoEffect(
@@ -242,30 +332,30 @@ fun TwitterSubmissionCard(
         delayMs = 450L
     )
 
-    Column(
+    // Outer screen-edge gallery margin: directly controls distance from screen left/right edges
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(rowBackground)
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current,
-                onClick = onClick,
-                onLongClick = hapticLongClick
-            ),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = mediaLayout.horizontalPaddingDp.dp),
+        contentAlignment = Alignment.TopCenter
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = mediaLayout.cardMaxWidthDp.dp)
-                .padding(
-                    start = mediaLayout.horizontalPaddingDp.dp,
-                    end = mediaLayout.horizontalPaddingDp.dp,
-                    top = 12.dp,
-                    bottom = 10.dp
-                ),
-            verticalAlignment = Alignment.Top
+                .background(rowBackground)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.foundation.LocalIndication.current,
+                    onClick = onClick,
+                    onLongClick = hapticLongClick
+                )
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
             // Left gutter: 40dp circular author avatar (X.com spec)
             UserAvatar(
                 url = avatarUrl,
@@ -543,7 +633,11 @@ fun TwitterSubmissionCard(
                     TwitterMetricItem(
                         icon = if (favorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         count = favCount,
-                        tint = if (favorited) TwitterHeartColor else mutedColor
+                        tint = if (favorited) TwitterHeartColor else mutedColor,
+                        contentDescription = stringResource(
+                            if (favorited) R.string.cd_unfavorite else R.string.cd_favorite
+                        ),
+                        onClick = handleFavoriteToggle
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -591,6 +685,7 @@ fun TwitterSubmissionCard(
             thickness = 0.75.dp,
             color = dividerColor
         )
+        }
     }
 }
 
@@ -598,15 +693,25 @@ fun TwitterSubmissionCard(
 private fun TwitterMetricItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     count: Int,
-    tint: Color
+    tint: Color,
+    contentDescription: String? = null,
+    onClick: (() -> Unit)? = null
 ) {
     Row(
+        modifier = if (onClick != null) {
+            Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        } else {
+            Modifier.padding(vertical = 4.dp)
+        },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = contentDescription,
             tint = tint,
             modifier = Modifier.size(17.dp)
         )

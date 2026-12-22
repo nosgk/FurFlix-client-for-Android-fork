@@ -307,7 +307,12 @@ fun PostDetailScreen(
 
     BackHandler(enabled = !com.furflix.app.ui.theme.LocalPredictiveBackEnabled.current) { onBack() }
 
-    HorizontalPager(state = pagerState) { page ->
+    var audioScrubbing by remember { mutableStateOf(false) }
+
+    HorizontalPager(
+        state = pagerState,
+        userScrollEnabled = !audioScrubbing
+    ) { page ->
         val currentPostId = effectiveSubmissions.getOrNull(page)?.id ?: initialPostId
 
         LaunchedEffect(currentPostId) {
@@ -1050,7 +1055,8 @@ fun PostDetailScreen(
                                 onOpenExternalVideo = { markEngaged(); openExternalVideo() },
                                 onOpenDocumentViewer = { markEngaged(); showDocumentViewer = true },
                                 onOpenPdfViewer = { markEngaged(); showPdfViewer = true },
-                                onReadDescription = descriptionStoryAction
+                                onReadDescription = descriptionStoryAction,
+                                onAudioScrubbingChanged = { audioScrubbing = it }
                             )
                             detailBody(
                                 Modifier
@@ -1076,7 +1082,8 @@ fun PostDetailScreen(
                                 onOpenExternalVideo = { markEngaged(); openExternalVideo() },
                                 onOpenDocumentViewer = { markEngaged(); showDocumentViewer = true },
                                 onOpenPdfViewer = { markEngaged(); showPdfViewer = true },
-                                onReadDescription = descriptionStoryAction
+                                onReadDescription = descriptionStoryAction,
+                                onAudioScrubbingChanged = { audioScrubbing = it }
                             )
                             detailBody(Modifier)
                         }
@@ -1328,6 +1335,13 @@ fun PostDetailScreen(
                     title = docSubmission.title,
                     fileUrl = docSubmission.fileUrl.ifEmpty { docSubmission.fullImageUrl },
                     initialText = docSubmission.storyText,
+                    coverUrl = docCoverUrl(docSubmission, listThumbnailUrl),
+                    onSwitchToPdfPages = if (isPdfSubmission(docSubmission)) {
+                        {
+                            showDocumentViewer = false
+                            showPdfViewer = true
+                        }
+                    } else null,
                     onClose = { showDocumentViewer = false }
                 )
             }
@@ -1380,7 +1394,8 @@ private fun TwoPaneHeroImage(
     onOpenExternalVideo: () -> Unit = {},
     onOpenDocumentViewer: () -> Unit = {},
     onOpenPdfViewer: () -> Unit = {},
-    onReadDescription: (() -> Unit)? = null
+    onReadDescription: (() -> Unit)? = null,
+    onAudioScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     // 外链嵌入视频（YouTube / Vimeo / Google Drive / Backblaze）：海报 + 播放入口
     if (isVideoEmbedSubmission(sub)) {
@@ -1411,7 +1426,8 @@ private fun TwoPaneHeroImage(
             track = sub.toAudioTrack(),
             queue = audioQueue,
             coverUrl = placeholderUrl,
-            modifier = modifier
+            modifier = modifier,
+            onScrubbingChanged = onAudioScrubbingChanged
         )
         return
     }
@@ -1538,8 +1554,8 @@ private fun isAudioSubmission(sub: Submission): Boolean = sub.isAudioWork()
 private fun isPdfSubmission(sub: Submission): Boolean =
     sub.fileExt.equals("pdf", ignoreCase = true)
 
-/** 无系统渲染器的文档类型：交给下载 + 系统应用打开。 */
-private val DOCUMENT_EXTS = setOf("doc", "docx", "rtf", "odt")
+/** 支持在自研文档阅读器内解析的文档格式集合。 */
+private val DOCUMENT_EXTS = setOf("doc", "docx", "rtf", "odt", "md", "markdown", "html", "htm", "epub", "fb2")
 
 private fun isDocumentSubmission(sub: Submission): Boolean =
     sub.fileExt.lowercase() in DOCUMENT_EXTS
@@ -1571,7 +1587,8 @@ private fun HeroImage(
     onOpenExternalVideo: () -> Unit = {},
     onOpenDocumentViewer: () -> Unit = {},
     onOpenPdfViewer: () -> Unit = {},
-    onReadDescription: (() -> Unit)? = null
+    onReadDescription: (() -> Unit)? = null,
+    onAudioScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     // 外链嵌入视频（YouTube / Vimeo / Google Drive / Backblaze）：海报 + 播放入口
     if (isVideoEmbedSubmission(sub)) {
@@ -1602,7 +1619,8 @@ private fun HeroImage(
             track = sub.toAudioTrack(),
             queue = audioQueue,
             coverUrl = placeholderUrl,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            onScrubbingChanged = onAudioScrubbingChanged
         )
         return
     }

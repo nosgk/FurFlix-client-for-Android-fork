@@ -11,21 +11,22 @@ import java.util.zip.Inflater
 import kotlin.math.roundToInt
 
 /**
- * High-compression binary codec for FurFlix's dedicated local history, card stats,
- * recommendation profile, and comic/series link cache database.
+ * Schema v3 high-density binary codec for FurFlix's local SQLite v3 database.
  *
- * Design highlights:
+ * Design highlights (destructive v3 clean break — zero legacy v1/v2 decode overhead):
  * - Zero Android framework dependencies (fully JVM unit-testable).
- * - Schema v2 bit-packed field presence masks: absent/zero/default fields cost 0 bytes,
- *   ratings pack directly into 2 header bits, and identical author/display names store 1 ID.
- * - String dictionary interning for highly repetitive FA fields (tags, artists, species, themes,
- *   categories, file types/extensions) so strings shrink to 1-2 byte varint IDs.
- * - Structured FA CDN URL template compression: `t.furaffinity.net/<id>@<tier>-<ts>.<ext>`,
- *   `a.furaffinity.net/<slug>.gif`, and `d.furaffinity.net/art/<user>/<ts>/<ts>.<user>_*`
- *   collapse 40-85 byte URLs down to 10-25 bytes before entropy coding.
- * - Curated FA preset dictionary Deflate (`WRAP_DEFLATE_DICT = 2`): compresses even tiny
- *   24-120 byte blobs aggressively using native zlib C routines with fast level-6 speed,
- *   while staying 100% backward-compatible with v1 (`WRAP_RAW = 0`, `WRAP_DEFLATE = 1`).
+ * - 64-bit integer ROWID helpers (`submissionIdToKey`, `stableNegativeKey`, `stablePositiveKey`)
+ *   and 4-byte epoch-second helpers (`msToEpochSec` / `epochSecToMs`).
+ * - Bit-packed presence masks: zero/empty/default fields take 0 bytes; ratings pack directly into
+ *   3 header bits; identical author/display names store a single interned varInt ID.
+ * - Structured FA CDN URL template compression:
+ *   - `t.furaffinity.net/<id>@<tier>-<ts>.<ext>` shrinks to ~6–9 bytes (omitting `<id>` when it
+ *     equals the row's primary submissionId).
+ *   - `a.furaffinity.net/<username>.gif` shrinks to **1 byte** when matching the row's usernameKey.
+ *   - `d.furaffinity.net/art/<user>/<ts>/<ts>.<user>_*` and `/download/art/<user>/stories/...`
+ *     deduplicate repeated username & timestamp segments before entropy coding.
+ * - Curated FA preset dictionary Deflate (`WRAP_DEFLATE_DICT = 2`) with ThreadLocal reusable
+ *   native `Deflater`/`Inflater` buffers plus [BatchDecoder] for zero-churn bulk hydration.
  */
 object CompactBinaryCodec {
 
@@ -38,11 +39,13 @@ object CompactBinaryCodec {
     const val KIND_FILE_TYPE = 7
     const val KIND_FILE_EXT = 8
 
+    private const val SCHEMA_V3 = 3
+
     private const val WRAP_RAW: Byte = 0
     private const val WRAP_DEFLATE: Byte = 1
     private const val WRAP_DEFLATE_DICT: Byte = 2
-    private const val DEFLATE_DICT_MIN_BYTES = 24
-    private const val DEFLATE_PLAIN_MIN_BYTES = 40
+    private const val DEFLATE_DICT_MIN_BYTES = 20
+    private const val DEFLATE_PLAIN_MIN_BYTES = 36
     private const val DEFAULT_DEFLATE_LEVEL = 6
 
     private val URL_PREFIXES = arrayOf(
@@ -57,8 +60,11 @@ object CompactBinaryCodec {
     )
 
     private const val URL_TMPL_THUMB_HTTPS = 8
-    private const val URL_TMPL_AVATAR_HTTPS = 9
-    private const val URL_TMPL_ART_DEDUP_HTTPS = 10
+    private const val URL_TMPL_THUMB_SAME_ID = 9
+    private const val URL_TMPL_AVATAR_HTTPS = 10
+    private const val URL_TMPL_AVATAR_SAME_USER = 11
+    private const val URL_TMPL_ART_DEDUP_HTTPS = 12
+    private const val URL_TMPL_STORIES_DEDUP_HTTPS = 13
 
     private val THUMB_TIERS = intArrayOf(100, 200, 300, 400, 600, 800, 1200, 1600)
     private val THUMB_EXTS = arrayOf("jpg", "png", "gif", "webp", "jpeg")
@@ -66,6 +72,7 @@ object CompactBinaryCodec {
     private val THUMB_HTTPS_REGEX = Regex("""^https://t\.furaffinity\.net/(\d+)@(\d+)-(\d+)\.([a-zA-Z0-9]+)$""")
     private val AVATAR_HTTPS_REGEX = Regex("""^https://a\.furaffinity\.net/([^/?#]+)\.gif$""")
     private val ART_DEDUP_HTTPS_REGEX = Regex("""^https://d\.furaffinity\.net/art/([^/]+)/(\d+)/\2\.\1_(.+)$""")
+    private val STORIES_DEDUP_HTTPS_REGEX = Regex("""^https://d\.furaffinity\.net/download/art/([^/]+)/stories/(\d+)/(\d+)\.\1_(.+)$""")
 
     private const val RATING_EMPTY = 0
     private const val RATING_GENERAL = 1
@@ -73,17 +80,15 @@ object CompactBinaryCodec {
     private const val RATING_ADULT = 3
     private const val RATING_CUSTOM = 4
 
-    /**
-     * Static domain preset dictionary shared by `WRAP_DEFLATE_DICT` rows.
-     * NEVER reorder or edit existing bytes without bumping a new wrapper byte!
-     */
+    /** Static domain preset dictionary shared by `WRAP_DEFLATE_DICT` rows. */
     private val FA_PRESET_DICT: ByteArray = (
         "https://t.furaffinity.net/https://d.furaffinity.net/art/https://a.furaffinity.net/" +
-            "https://www.furaffinity.net/view/.jpg.png.gif.webp.txt.docx.pdf.mp3.mp4" +
+            "https://d.furaffinity.net/download/art/https://www.furaffinity.net/view/" +
+            ".jpg.png.gif.webp.txt.docx.pdf.odt.rtf.epub.mp3.mp4" +
             "Commission commission Sketch sketch Colored colored Finished finished " +
             "Artwork artwork Illustration illustration Portrait portrait Fanart fanart " +
             "Character character Sheet sheet Reference reference Adopt adopt YCH ych " +
-            "Comic comic Page page Part part Chapter chapter Episode episode Story story " +
+            "Comic comic Page page Part part Chapter chapter Episode episode Story story Day " +
             "Prologue prologue Epilogue epilogue Cover cover Bonus bonus Extra extra " +
             "General Mature Adult Artwork Digital Traditional Photography Writing Music " +
             "wolf fox dragon canine feline dragoness husky cat lion tiger deer horse " +
@@ -97,6 +102,53 @@ object CompactBinaryCodec {
             "The the And and Of of In in To to For for With with On on By by From from " +
             "Part 1 Part 2 Part 3 Page 1 Page 2 Page 3 Chapter 1 Chapter 2 (1) (2) (3)"
         ).toByteArray(Charsets.UTF_8)
+
+    private class CodecScratch {
+        val deflater = Deflater(DEFAULT_DEFLATE_LEVEL, true)
+        val inflater = Inflater(true)
+        val ioBuf = ByteArray(1024)
+    }
+
+    private val threadScratch = ThreadLocal.withInitial { CodecScratch() }
+
+    // ── v3 Integer Key & Epoch-Second Helpers ───────────────────────────────────────
+
+    /** Maps a numeric FA submission ID to its exact positive Long ROWID; non-numeric falls back to negative FNV-1a. */
+    fun submissionIdToKey(id: String): Long {
+        val clean = id.trim()
+        val parsed = clean.toLongOrNull()
+        if (parsed != null && parsed > 0L) return parsed
+        return stableNegativeKey("sub:$clean")
+    }
+
+    /** Deterministic negative 64-bit FNV-1a hash (guaranteed < 0 so it never collides with positive FA submission IDs). */
+    fun stableNegativeKey(raw: String): Long {
+        var h = -3750763034362895579L // 0xcbf29ce484222325
+        for (i in raw.indices) {
+            h = h xor raw[i].code.toLong()
+            h *= 1099511628211L
+        }
+        val neg = h or Long.MIN_VALUE
+        return if (neg == Long.MIN_VALUE) -1L else neg
+    }
+
+    /** Deterministic non-negative 64-bit FNV-1a key for document progress & series cache ROWIDs. */
+    fun stablePositiveKey(raw: String): Long {
+        var h = -3750763034362895579L
+        for (i in raw.indices) {
+            h = h xor raw[i].code.toLong()
+            h *= 1099511628211L
+        }
+        return h and Long.MAX_VALUE
+    }
+
+    fun msToEpochSec(ms: Long): Int =
+        if (ms <= 0L) 0 else (ms / 1000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+    fun epochSecToMs(sec: Int): Long =
+        if (sec <= 0) 0L else sec.toLong() * 1000L
+
+    // ── String Interner & Batch Decoder ─────────────────────────────────────────────
 
     interface StringInterner {
         fun intern(kind: Int, value: String): Int
@@ -155,14 +207,14 @@ object CompactBinaryCodec {
         var bestPayload = raw
 
         if (raw.size >= DEFLATE_DICT_MIN_BYTES) {
-            val dictDeflated = deflateRaw(raw, level = DEFAULT_DEFLATE_LEVEL, dict = FA_PRESET_DICT)
+            val dictDeflated = deflateWithScratch(raw, dict = FA_PRESET_DICT)
             if (dictDeflated.size < bestPayload.size) {
                 bestWrap = WRAP_DEFLATE_DICT
                 bestPayload = dictDeflated
             }
         }
         if (raw.size >= DEFLATE_PLAIN_MIN_BYTES) {
-            val plainDeflated = deflateRaw(raw, level = DEFAULT_DEFLATE_LEVEL, dict = null)
+            val plainDeflated = deflateWithScratch(raw, dict = null)
             if (plainDeflated.size < bestPayload.size) {
                 bestWrap = WRAP_DEFLATE
                 bestPayload = plainDeflated
@@ -177,12 +229,30 @@ object CompactBinaryCodec {
 
     fun decompress(wrapped: ByteArray): ByteArray {
         if (wrapped.isEmpty()) return ByteArray(0)
+        val scratch = threadScratch.get()!!
         return when (wrapped[0]) {
             WRAP_RAW -> wrapped.copyOfRange(1, wrapped.size)
-            WRAP_DEFLATE -> inflateRaw(wrapped, 1, wrapped.size - 1, useDict = false)
-            WRAP_DEFLATE_DICT -> inflateRaw(wrapped, 1, wrapped.size - 1, useDict = true)
+            WRAP_DEFLATE -> inflateWith(scratch.inflater, scratch.ioBuf, wrapped, 1, wrapped.size - 1, useDict = false)
+            WRAP_DEFLATE_DICT -> inflateWith(scratch.inflater, scratch.ioBuf, wrapped, 1, wrapped.size - 1, useDict = true)
             else -> ByteArray(0)
         }
+    }
+
+    private fun deflateWithScratch(input: ByteArray, dict: ByteArray?): ByteArray {
+        val scratch = threadScratch.get()!!
+        val deflater = scratch.deflater
+        deflater.reset()
+        if (dict != null) deflater.setDictionary(dict)
+        deflater.setInput(input)
+        deflater.finish()
+        val out = ByteArrayOutputStream((input.size / 2).coerceAtLeast(32))
+        val buf = scratch.ioBuf
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     fun deflateRaw(
@@ -247,23 +317,32 @@ object CompactBinaryCodec {
 
     // ── URL prefix & template helpers ───────────────────────────────────────────────
 
-    fun encodeCompactUrl(url: String): ByteArray {
+    fun encodeCompactUrl(url: String, knownPostId: Long = 0L, knownUserSlug: String = ""): ByteArray {
         val w = ByteWriter(url.length.coerceAtLeast(8))
-        w.writeCompactUrl(url)
+        w.writeCompactUrl(url, knownPostId = knownPostId, knownUserSlug = knownUserSlug)
         return compressIfSmaller(w.toByteArray())
     }
 
-    fun decodeCompactUrl(bytes: ByteArray, decoder: BatchDecoder? = null): String {
+    fun decodeCompactUrl(
+        bytes: ByteArray,
+        decoder: BatchDecoder? = null,
+        knownPostId: Long = 0L,
+        knownUserSlug: String = ""
+    ): String {
         val raw = decoder?.decompress(bytes) ?: decompress(bytes)
         if (raw.isEmpty()) return ""
-        return ByteReader(raw).readCompactUrl()
+        return ByteReader(raw).readCompactUrl(knownPostId = knownPostId, knownUserSlug = knownUserSlug)
     }
 
-    // ── CardStats payload (Schema v2 bit-packed, backward-compatible with v1) ──────
+    // ── CardStats payload (Schema v3) ───────────────────────────────────────────────
 
-    fun encodeCardStats(stats: CardStats, interner: StringInterner): ByteArray {
+    fun encodeCardStats(
+        stats: CardStats,
+        interner: StringInterner,
+        knownSubmissionId: Long = 0L
+    ): ByteArray {
         val w = ByteWriter(48)
-        w.writeByte(2) // schema v2
+        w.writeByte(SCHEMA_V3)
         val views = stats.views.coerceAtLeast(0)
         val favs = stats.favorites.coerceAtLeast(0)
         val comments = stats.comments.coerceAtLeast(0)
@@ -289,7 +368,6 @@ object CompactBinaryCodec {
         if (fileExtId != 0) flags = flags or (1 shl 8)
         if (stats.thumbnailUrl.isNotEmpty()) flags = flags or (1 shl 9)
         if (stats.title.isNotEmpty()) flags = flags or (1 shl 10)
-        // Rating code uses 3 bits (bits 11..13)
         flags = flags or ((ratingCode and 0x7) shl 11)
 
         w.writeVarInt(flags)
@@ -302,7 +380,7 @@ object CompactBinaryCodec {
         if (fileTypeId != 0) w.writeVarInt(fileTypeId)
         if (fileExtId != 0) w.writeVarInt(fileExtId)
         if (ratingCode == RATING_CUSTOM) w.writeUtf8(stats.rating)
-        if (stats.thumbnailUrl.isNotEmpty()) w.writeCompactUrl(stats.thumbnailUrl)
+        if (stats.thumbnailUrl.isNotEmpty()) w.writeCompactUrl(stats.thumbnailUrl, knownPostId = knownSubmissionId)
         if (stats.title.isNotEmpty()) w.writeUtf8(stats.title)
         return compressIfSmaller(w.toByteArray())
     }
@@ -313,86 +391,101 @@ object CompactBinaryCodec {
         favorited: Boolean,
         fetchedAt: Long,
         interner: StringInterner,
+        knownSubmissionId: Long = 0L,
         decoder: BatchDecoder? = null
     ): CardStats {
         val raw = decoder?.decompress(bytes) ?: decompress(bytes)
         if (raw.isEmpty()) return CardStats(visited = visited, favorited = favorited, fetchedAt = fetchedAt)
         val r = ByteReader(raw)
-        return when (r.readByte()) {
-            1 -> {
-                val views = r.readVarInt()
-                val favorites = r.readVarInt()
-                val comments = r.readVarInt()
-                val scaledRatio = r.readVarInt()
-                val author = interner.resolve(r.readVarInt())
-                val authorUsername = interner.resolve(r.readVarInt())
-                val fileType = interner.resolve(r.readVarInt())
-                val fileExt = interner.resolve(r.readVarInt())
-                val rating = r.readRating()
-                val thumbUrl = r.readCompactUrl()
-                val title = r.readUtf8()
-                CardStats(
-                    views = views,
-                    favorites = favorites,
-                    comments = comments,
-                    favorited = favorited,
-                    title = title,
-                    author = author,
-                    authorUsername = authorUsername,
-                    thumbnailUrl = thumbUrl,
-                    rating = rating,
-                    ratio = scaledRatio / 1000f,
-                    fileType = fileType,
-                    fileExt = fileExt,
-                    visited = visited,
-                    fetchedAt = fetchedAt
-                )
-            }
-            2 -> {
-                val flags = r.readVarInt()
-                val views = if ((flags and (1 shl 0)) != 0) r.readVarInt() else 0
-                val favorites = if ((flags and (1 shl 1)) != 0) r.readVarInt() else 0
-                val comments = if ((flags and (1 shl 2)) != 0) r.readVarInt() else 0
-                val scaledRatio = if ((flags and (1 shl 3)) != 0) r.readVarInt() else 0
-                val author = if ((flags and (1 shl 4)) != 0) interner.resolve(r.readVarInt()) else ""
-                val sameAuthor = (flags and (1 shl 5)) != 0
-                val authorUsername = when {
-                    sameAuthor -> author
-                    (flags and (1 shl 6)) != 0 -> interner.resolve(r.readVarInt())
-                    else -> ""
-                }
-                val fileType = if ((flags and (1 shl 7)) != 0) interner.resolve(r.readVarInt()) else ""
-                val fileExt = if ((flags and (1 shl 8)) != 0) interner.resolve(r.readVarInt()) else ""
-                val ratingCode = (flags ushr 11) and 0x7
-                val rating = ratingFromCode(ratingCode) { r.readUtf8() }
-                val thumbUrl = if ((flags and (1 shl 9)) != 0) r.readCompactUrl() else ""
-                val title = if ((flags and (1 shl 10)) != 0) r.readUtf8() else ""
-                CardStats(
-                    views = views,
-                    favorites = favorites,
-                    comments = comments,
-                    favorited = favorited,
-                    title = title,
-                    author = author,
-                    authorUsername = authorUsername,
-                    thumbnailUrl = thumbUrl,
-                    rating = rating,
-                    ratio = scaledRatio / 1000f,
-                    fileType = fileType,
-                    fileExt = fileExt,
-                    visited = visited,
-                    fetchedAt = fetchedAt
-                )
-            }
-            else -> CardStats(visited = visited, favorited = favorited, fetchedAt = fetchedAt)
+        if (r.readByte() != SCHEMA_V3) {
+            return CardStats(visited = visited, favorited = favorited, fetchedAt = fetchedAt)
         }
+        val flags = r.readVarInt()
+        val views = if ((flags and (1 shl 0)) != 0) r.readVarInt() else 0
+        val favorites = if ((flags and (1 shl 1)) != 0) r.readVarInt() else 0
+        val comments = if ((flags and (1 shl 2)) != 0) r.readVarInt() else 0
+        val scaledRatio = if ((flags and (1 shl 3)) != 0) r.readVarInt() else 0
+        val author = if ((flags and (1 shl 4)) != 0) interner.resolve(r.readVarInt()) else ""
+        val sameAuthor = (flags and (1 shl 5)) != 0
+        val authorUsername = when {
+            sameAuthor -> author
+            (flags and (1 shl 6)) != 0 -> interner.resolve(r.readVarInt())
+            else -> ""
+        }
+        val fileType = if ((flags and (1 shl 7)) != 0) interner.resolve(r.readVarInt()) else ""
+        val fileExt = if ((flags and (1 shl 8)) != 0) interner.resolve(r.readVarInt()) else ""
+        val ratingCode = (flags ushr 11) and 0x7
+        val rating = ratingFromCode(ratingCode) { r.readUtf8() }
+        val thumbUrl = if ((flags and (1 shl 9)) != 0) r.readCompactUrl(knownPostId = knownSubmissionId) else ""
+        val title = if ((flags and (1 shl 10)) != 0) r.readUtf8() else ""
+        return CardStats(
+            views = views,
+            favorites = favorites,
+            comments = comments,
+            favorited = favorited,
+            title = title,
+            author = author,
+            authorUsername = authorUsername,
+            thumbnailUrl = thumbUrl,
+            rating = rating,
+            ratio = scaledRatio / 1000f,
+            fileType = fileType,
+            fileExt = fileExt,
+            visited = visited,
+            fetchedAt = fetchedAt
+        )
     }
 
-    // ── RecommendationSeed payload (Schema v2 bit-packed, backward-compatible v1) ───
+    // ── UserVisit payload (Schema v3) ───────────────────────────────────────────────
+
+    data class DecodedUserVisit(
+        val username: String,
+        val displayName: String,
+        val avatarUrl: String
+    )
+
+    fun encodeUserVisit(
+        usernameKey: String,
+        username: String,
+        displayName: String,
+        avatarUrl: String
+    ): ByteArray {
+        val w = ByteWriter(32)
+        w.writeByte(SCHEMA_V3)
+        val sameUsername = username == usernameKey
+        val sameDisplay = displayName.isEmpty() || displayName == username
+        var flags = 0
+        if (!sameUsername) flags = flags or 1
+        if (!sameDisplay) flags = flags or 2
+        if (avatarUrl.isNotEmpty()) flags = flags or 4
+        w.writeByte(flags)
+        if (!sameUsername) w.writeUtf8(username)
+        if (!sameDisplay) w.writeUtf8(displayName)
+        if (avatarUrl.isNotEmpty()) w.writeCompactUrl(avatarUrl, knownUserSlug = usernameKey)
+        return compressIfSmaller(w.toByteArray())
+    }
+
+    fun decodeUserVisit(
+        bytes: ByteArray,
+        usernameKey: String,
+        decoder: BatchDecoder? = null
+    ): DecodedUserVisit {
+        val raw = decoder?.decompress(bytes) ?: decompress(bytes)
+        if (raw.isEmpty()) return DecodedUserVisit(usernameKey, usernameKey, "")
+        val r = ByteReader(raw)
+        if (r.readByte() != SCHEMA_V3) return DecodedUserVisit(usernameKey, usernameKey, "")
+        val flags = r.readByte()
+        val username = if ((flags and 1) != 0) r.readUtf8() else usernameKey
+        val displayName = if ((flags and 2) != 0) r.readUtf8() else username
+        val avatarUrl = if ((flags and 4) != 0) r.readCompactUrl(knownUserSlug = usernameKey) else ""
+        return DecodedUserVisit(username = username, displayName = displayName, avatarUrl = avatarUrl)
+    }
+
+    // ── RecommendationSeed payload (Schema v3) ──────────────────────────────────────
 
     fun encodeSeed(seed: RecommendationSeed, interner: StringInterner): ByteArray {
         val w = ByteWriter(48)
-        w.writeByte(2) // schema v2
+        w.writeByte(SCHEMA_V3)
         val dwellMs = seed.dwellMs.coerceAtLeast(0L)
         val revisit = seed.revisitCount.coerceAtLeast(1)
         val bounce = seed.bounceCount.coerceAtLeast(0)
@@ -456,96 +549,60 @@ object CompactBinaryCodec {
             )
         }
         val r = ByteReader(raw)
-        return when (r.readByte()) {
-            1 -> {
-                val flags = r.readByte()
-                val dwellMs = r.readVarLong()
-                val revisitCount = r.readVarInt()
-                val bounceCount = r.readVarInt()
-                val artist = interner.resolve(r.readVarInt())
-                val artistDisplay = interner.resolve(r.readVarInt())
-                val species = interner.resolve(r.readVarInt())
-                val theme = interner.resolve(r.readVarInt())
-                val category = interner.resolve(r.readVarInt())
-                val fileType = interner.resolve(r.readVarInt())
-                val rating = r.readRating()
-                val tagIds = r.readDeltaIntList()
-                val tags = tagIds.mapNotNull { id -> interner.resolve(id).takeIf { it.isNotEmpty() } }
-                val title = r.readUtf8()
-                RecommendationSeed(
-                    source = source,
-                    tags = tags,
-                    artist = artist,
-                    artistDisplay = artistDisplay,
-                    species = species,
-                    theme = theme,
-                    category = category,
-                    title = title,
-                    submissionId = submissionId?.takeIf { it.isNotEmpty() },
-                    interactedAtMs = interactedAtMs.takeIf { it > 0L },
-                    dwellMs = dwellMs,
-                    revisitCount = revisitCount.coerceAtLeast(1),
-                    bounceCount = bounceCount,
-                    engaged = (flags and 1) != 0,
-                    fileType = fileType,
-                    rating = rating
-                )
-            }
-            2 -> {
-                val flags = r.readVarInt()
-                val engaged = (flags and (1 shl 0)) != 0
-                val dwellMs = if ((flags and (1 shl 1)) != 0) r.readVarLong() else 0L
-                val revisitCount = if ((flags and (1 shl 2)) != 0) r.readVarInt().coerceAtLeast(1) else 1
-                val bounceCount = if ((flags and (1 shl 3)) != 0) r.readVarInt() else 0
-                val artist = if ((flags and (1 shl 4)) != 0) interner.resolve(r.readVarInt()) else ""
-                val sameDisplay = (flags and (1 shl 5)) != 0
-                val artistDisplay = when {
-                    sameDisplay -> artist
-                    (flags and (1 shl 6)) != 0 -> interner.resolve(r.readVarInt())
-                    else -> ""
-                }
-                val species = if ((flags and (1 shl 7)) != 0) interner.resolve(r.readVarInt()) else ""
-                val theme = if ((flags and (1 shl 8)) != 0) interner.resolve(r.readVarInt()) else ""
-                val category = if ((flags and (1 shl 9)) != 0) interner.resolve(r.readVarInt()) else ""
-                val fileType = if ((flags and (1 shl 10)) != 0) interner.resolve(r.readVarInt()) else ""
-                val ratingCode = (flags ushr 13) and 0x7
-                val rating = ratingFromCode(ratingCode) { r.readUtf8() }
-                val tags = if ((flags and (1 shl 11)) != 0) {
-                    r.readDeltaIntList().mapNotNull { id -> interner.resolve(id).takeIf { it.isNotEmpty() } }
-                } else emptyList()
-                val title = if ((flags and (1 shl 12)) != 0) r.readUtf8() else ""
-                RecommendationSeed(
-                    source = source,
-                    tags = tags,
-                    artist = artist,
-                    artistDisplay = artistDisplay,
-                    species = species,
-                    theme = theme,
-                    category = category,
-                    title = title,
-                    submissionId = submissionId?.takeIf { it.isNotEmpty() },
-                    interactedAtMs = interactedAtMs.takeIf { it > 0L },
-                    dwellMs = dwellMs,
-                    revisitCount = revisitCount,
-                    bounceCount = bounceCount,
-                    engaged = engaged,
-                    fileType = fileType,
-                    rating = rating
-                )
-            }
-            else -> RecommendationSeed(
+        if (r.readByte() != SCHEMA_V3) {
+            return RecommendationSeed(
                 source = source,
                 submissionId = submissionId,
                 interactedAtMs = interactedAtMs.takeIf { it > 0L }
             )
         }
+        val flags = r.readVarInt()
+        val engaged = (flags and (1 shl 0)) != 0
+        val dwellMs = if ((flags and (1 shl 1)) != 0) r.readVarLong() else 0L
+        val revisitCount = if ((flags and (1 shl 2)) != 0) r.readVarInt().coerceAtLeast(1) else 1
+        val bounceCount = if ((flags and (1 shl 3)) != 0) r.readVarInt() else 0
+        val artist = if ((flags and (1 shl 4)) != 0) interner.resolve(r.readVarInt()) else ""
+        val sameDisplay = (flags and (1 shl 5)) != 0
+        val artistDisplay = when {
+            sameDisplay -> artist
+            (flags and (1 shl 6)) != 0 -> interner.resolve(r.readVarInt())
+            else -> ""
+        }
+        val species = if ((flags and (1 shl 7)) != 0) interner.resolve(r.readVarInt()) else ""
+        val theme = if ((flags and (1 shl 8)) != 0) interner.resolve(r.readVarInt()) else ""
+        val category = if ((flags and (1 shl 9)) != 0) interner.resolve(r.readVarInt()) else ""
+        val fileType = if ((flags and (1 shl 10)) != 0) interner.resolve(r.readVarInt()) else ""
+        val ratingCode = (flags ushr 13) and 0x7
+        val rating = ratingFromCode(ratingCode) { r.readUtf8() }
+        val tags = if ((flags and (1 shl 11)) != 0) {
+            r.readDeltaIntList().mapNotNull { id -> interner.resolve(id).takeIf { it.isNotEmpty() } }
+        } else emptyList()
+        val title = if ((flags and (1 shl 12)) != 0) r.readUtf8() else ""
+        return RecommendationSeed(
+            source = source,
+            tags = tags,
+            artist = artist,
+            artistDisplay = artistDisplay,
+            species = species,
+            theme = theme,
+            category = category,
+            title = title,
+            submissionId = submissionId?.takeIf { it.isNotEmpty() },
+            interactedAtMs = interactedAtMs.takeIf { it > 0L },
+            dwellMs = dwellMs,
+            revisitCount = revisitCount,
+            bounceCount = bounceCount,
+            engaged = engaged,
+            fileType = fileType,
+            rating = rating
+        )
     }
 
-    // ── ImpressionRecord payload ────────────────────────────────────────────────────
+    // ── ImpressionRecord payload (Schema v3) ────────────────────────────────────────
 
     fun encodeImpression(imp: ImpressionRecord, interner: StringInterner): ByteArray {
         val w = ByteWriter(20)
-        w.writeByte(2)
+        w.writeByte(SCHEMA_V3)
         val artistId = interner.intern(KIND_ARTIST, imp.artist)
         val tagIds = imp.tags.mapNotNull { t -> t.takeIf { it.isNotEmpty() }?.let { interner.intern(KIND_TAG, it) } }
         var flags = 0
@@ -576,43 +633,29 @@ object CompactBinaryCodec {
             )
         }
         val r = ByteReader(raw)
-        return when (r.readByte()) {
-            1 -> {
-                val artist = interner.resolve(r.readVarInt())
-                val tags = r.readDeltaIntList().mapNotNull { interner.resolve(it).takeIf { s -> s.isNotEmpty() } }
-                ImpressionRecord(
-                    submissionId = submissionId,
-                    tags = tags,
-                    artist = artist,
-                    count = count,
-                    lastSeenAtMs = lastSeenAtMs,
-                    clicked = clicked
-                )
-            }
-            2 -> {
-                val flags = r.readByte()
-                val artist = if ((flags and 1) != 0) interner.resolve(r.readVarInt()) else ""
-                val tags = if ((flags and 2) != 0) {
-                    r.readDeltaIntList().mapNotNull { interner.resolve(it).takeIf { s -> s.isNotEmpty() } }
-                } else emptyList()
-                ImpressionRecord(
-                    submissionId = submissionId,
-                    tags = tags,
-                    artist = artist,
-                    count = count,
-                    lastSeenAtMs = lastSeenAtMs,
-                    clicked = clicked
-                )
-            }
-            else -> ImpressionRecord(submissionId = submissionId, count = count, lastSeenAtMs = lastSeenAtMs, clicked = clicked)
+        if (r.readByte() != SCHEMA_V3) {
+            return ImpressionRecord(submissionId = submissionId, count = count, lastSeenAtMs = lastSeenAtMs, clicked = clicked)
         }
+        val flags = r.readByte()
+        val artist = if ((flags and 1) != 0) interner.resolve(r.readVarInt()) else ""
+        val tags = if ((flags and 2) != 0) {
+            r.readDeltaIntList().mapNotNull { interner.resolve(it).takeIf { s -> s.isNotEmpty() } }
+        } else emptyList()
+        return ImpressionRecord(
+            submissionId = submissionId,
+            tags = tags,
+            artist = artist,
+            count = count,
+            lastSeenAtMs = lastSeenAtMs,
+            clicked = clicked
+        )
     }
 
-    // ── ActivitySessionEvent payload ────────────────────────────────────────────────
+    // ── ActivitySessionEvent payload (Schema v3) ────────────────────────────────────
 
     fun encodeActivityEvent(event: ActivitySessionEvent, interner: StringInterner): ByteArray {
         val w = ByteWriter(36)
-        w.writeByte(2)
+        w.writeByte(SCHEMA_V3)
         val artistId = interner.intern(KIND_ARTIST, event.artist)
         val sameDisplay = event.artist.isNotEmpty() && event.artistDisplay == event.artist
         val artistDisplayId = if (sameDisplay) 0 else interner.intern(KIND_ARTIST_DISPLAY, event.artistDisplay)
@@ -654,61 +697,39 @@ object CompactBinaryCodec {
             return ActivitySessionEvent(tsMs = tsMs, dwellMs = dwellMs, source = source, submissionId = submissionId)
         }
         val r = ByteReader(raw)
-        return when (r.readByte()) {
-            1 -> {
-                val artist = interner.resolve(r.readVarInt())
-                val artistDisplay = interner.resolve(r.readVarInt())
-                val species = interner.resolve(r.readVarInt())
-                val rating = r.readRating()
-                val tags = r.readDeltaIntList().mapNotNull { interner.resolve(it).takeIf { s -> s.isNotEmpty() } }
-                val title = r.readUtf8()
-                ActivitySessionEvent(
-                    tsMs = tsMs,
-                    dwellMs = dwellMs,
-                    source = source,
-                    artist = artist,
-                    artistDisplay = artistDisplay,
-                    tags = tags,
-                    species = species,
-                    rating = rating,
-                    submissionId = submissionId,
-                    title = title
-                )
-            }
-            2 -> {
-                val flags = r.readVarInt()
-                val artist = if ((flags and (1 shl 0)) != 0) interner.resolve(r.readVarInt()) else ""
-                val sameDisplay = (flags and (1 shl 1)) != 0
-                val artistDisplay = when {
-                    sameDisplay -> artist
-                    (flags and (1 shl 2)) != 0 -> interner.resolve(r.readVarInt())
-                    else -> ""
-                }
-                val species = if ((flags and (1 shl 3)) != 0) interner.resolve(r.readVarInt()) else ""
-                val ratingCode = (flags ushr 6) and 0x7
-                val rating = ratingFromCode(ratingCode) { r.readUtf8() }
-                val tags = if ((flags and (1 shl 4)) != 0) {
-                    r.readDeltaIntList().mapNotNull { interner.resolve(it).takeIf { s -> s.isNotEmpty() } }
-                } else emptyList()
-                val title = if ((flags and (1 shl 5)) != 0) r.readUtf8() else ""
-                ActivitySessionEvent(
-                    tsMs = tsMs,
-                    dwellMs = dwellMs,
-                    source = source,
-                    artist = artist,
-                    artistDisplay = artistDisplay,
-                    tags = tags,
-                    species = species,
-                    rating = rating,
-                    submissionId = submissionId,
-                    title = title
-                )
-            }
-            else -> ActivitySessionEvent(tsMs = tsMs, dwellMs = dwellMs, source = source, submissionId = submissionId)
+        if (r.readByte() != SCHEMA_V3) {
+            return ActivitySessionEvent(tsMs = tsMs, dwellMs = dwellMs, source = source, submissionId = submissionId)
         }
+        val flags = r.readVarInt()
+        val artist = if ((flags and (1 shl 0)) != 0) interner.resolve(r.readVarInt()) else ""
+        val sameDisplay = (flags and (1 shl 1)) != 0
+        val artistDisplay = when {
+            sameDisplay -> artist
+            (flags and (1 shl 2)) != 0 -> interner.resolve(r.readVarInt())
+            else -> ""
+        }
+        val species = if ((flags and (1 shl 3)) != 0) interner.resolve(r.readVarInt()) else ""
+        val ratingCode = (flags ushr 6) and 0x7
+        val rating = ratingFromCode(ratingCode) { r.readUtf8() }
+        val tags = if ((flags and (1 shl 4)) != 0) {
+            r.readDeltaIntList().mapNotNull { interner.resolve(it).takeIf { s -> s.isNotEmpty() } }
+        } else emptyList()
+        val title = if ((flags and (1 shl 5)) != 0) r.readUtf8() else ""
+        return ActivitySessionEvent(
+            tsMs = tsMs,
+            dwellMs = dwellMs,
+            source = source,
+            artist = artist,
+            artistDisplay = artistDisplay,
+            tags = tags,
+            species = species,
+            rating = rating,
+            submissionId = submissionId,
+            title = title
+        )
     }
 
-    // ── Comic/Story Series Cache payload ────────────────────────────────────────────
+    // ── Comic/Story Series Cache payload (Schema v3) ────────────────────────────────
 
     data class CachedSeriesPageRecord(
         val id: String,
@@ -735,46 +756,67 @@ object CompactBinaryCodec {
 
     fun encodeSeriesCache(record: CachedSeriesRecord, interner: StringInterner): ByteArray {
         val w = ByteWriter(128)
-        w.writeByte(1) // schema v1
+        w.writeByte(SCHEMA_V3)
+
+        // Deduplicate common series author across all pages in header
+        val primaryAuthor = record.pages.firstOrNull { it.author.isNotEmpty() }?.author.orEmpty()
+        val primaryUser = record.pages.firstOrNull { it.authorUsername.isNotEmpty() }?.authorUsername.orEmpty()
+        val primaryAuthorId = interner.intern(KIND_ARTIST_DISPLAY, primaryAuthor)
+        val primarySameAuthor = primaryAuthor.isNotEmpty() && primaryAuthor == primaryUser
+        val primaryUserId = if (primarySameAuthor) 0 else interner.intern(KIND_ARTIST, primaryUser)
+
         var headerFlags = 0
-        if (record.isStorySeries) headerFlags = headerFlags or 1
-        if (record.autoCorrectedCount > 0) headerFlags = headerFlags or 2
-        if (!record.matchedFolderName.isNullOrEmpty()) headerFlags = headerFlags or 4
+        if (record.isStorySeries) headerFlags = headerFlags or (1 shl 0)
+        if (record.autoCorrectedCount > 0) headerFlags = headerFlags or (1 shl 1)
+        if (!record.matchedFolderName.isNullOrEmpty()) headerFlags = headerFlags or (1 shl 2)
+        if (primaryAuthorId != 0) headerFlags = headerFlags or (1 shl 3)
+        if (primarySameAuthor) headerFlags = headerFlags or (1 shl 4)
+        if (primaryUserId != 0) headerFlags = headerFlags or (1 shl 5)
         w.writeByte(headerFlags)
         w.writeUtf8(record.seriesTitle)
         if (record.autoCorrectedCount > 0) w.writeVarInt(record.autoCorrectedCount)
         if (!record.matchedFolderName.isNullOrEmpty()) w.writeUtf8(record.matchedFolderName)
+        if (primaryAuthorId != 0) w.writeVarInt(primaryAuthorId)
+        if (primaryUserId != 0) w.writeVarInt(primaryUserId)
+
         w.writeVarInt(record.pages.size)
         for (p in record.pages) {
-            val authorId = interner.intern(KIND_ARTIST_DISPLAY, p.author)
-            val sameAuthor = p.author.isNotEmpty() && p.author == p.authorUsername
-            val userId = if (sameAuthor) 0 else interner.intern(KIND_ARTIST, p.authorUsername)
+            val numericId = p.id.toLongOrNull()?.takeIf { it > 0L && it.toString() == p.id }
+            val usesPrimaryAuthor = p.author == primaryAuthor && p.authorUsername == primaryUser
+            val authorId = if (usesPrimaryAuthor) 0 else interner.intern(KIND_ARTIST_DISPLAY, p.author)
+            val sameAuthor = !usesPrimaryAuthor && p.author.isNotEmpty() && p.author == p.authorUsername
+            val userId = if (usesPrimaryAuthor || sameAuthor) 0 else interner.intern(KIND_ARTIST, p.authorUsername)
             val typeId = interner.intern(KIND_FILE_TYPE, p.fileType)
             val extId = interner.intern(KIND_FILE_EXT, p.fileExt)
             val ratingCode = ratingCodeOf(p.rating)
+
             var pFlags = 0
-            if (authorId != 0) pFlags = pFlags or (1 shl 0)
-            if (sameAuthor) pFlags = pFlags or (1 shl 1)
-            if (userId != 0) pFlags = pFlags or (1 shl 2)
-            if (p.thumbnailUrl.isNotEmpty()) pFlags = pFlags or (1 shl 3)
-            if (p.fullImageUrl.isNotEmpty()) pFlags = pFlags or (1 shl 4)
-            if (typeId != 0) pFlags = pFlags or (1 shl 5)
-            if (extId != 0) pFlags = pFlags or (1 shl 6)
-            if (p.downloadUrl.isNotEmpty()) pFlags = pFlags or (1 shl 7)
-            if (p.pageNumber != null) pFlags = pFlags or (1 shl 8)
-            if (p.totalExpected != null) pFlags = pFlags or (1 shl 9)
-            pFlags = pFlags or ((ratingCode and 0x7) shl 10)
+            if (numericId != null) pFlags = pFlags or (1 shl 0)
+            if (usesPrimaryAuthor) pFlags = pFlags or (1 shl 1)
+            if (authorId != 0) pFlags = pFlags or (1 shl 2)
+            if (sameAuthor) pFlags = pFlags or (1 shl 3)
+            if (userId != 0) pFlags = pFlags or (1 shl 4)
+            if (p.thumbnailUrl.isNotEmpty()) pFlags = pFlags or (1 shl 5)
+            if (p.fullImageUrl.isNotEmpty()) pFlags = pFlags or (1 shl 6)
+            if (typeId != 0) pFlags = pFlags or (1 shl 7)
+            if (extId != 0) pFlags = pFlags or (1 shl 8)
+            if (p.downloadUrl.isNotEmpty()) pFlags = pFlags or (1 shl 9)
+            if (p.pageNumber != null) pFlags = pFlags or (1 shl 10)
+            if (p.totalExpected != null) pFlags = pFlags or (1 shl 11)
+            pFlags = pFlags or ((ratingCode and 0x7) shl 12)
+
             w.writeVarInt(pFlags)
-            w.writeUtf8(p.id)
+            if (numericId != null) w.writeVarLong(numericId) else w.writeUtf8(p.id)
             w.writeUtf8(p.title)
             if (authorId != 0) w.writeVarInt(authorId)
             if (userId != 0) w.writeVarInt(userId)
-            if (p.thumbnailUrl.isNotEmpty()) w.writeCompactUrl(p.thumbnailUrl)
-            if (p.fullImageUrl.isNotEmpty()) w.writeCompactUrl(p.fullImageUrl)
+            val knownId = numericId ?: 0L
+            if (p.thumbnailUrl.isNotEmpty()) w.writeCompactUrl(p.thumbnailUrl, knownPostId = knownId)
+            if (p.fullImageUrl.isNotEmpty()) w.writeCompactUrl(p.fullImageUrl, knownPostId = knownId)
             if (typeId != 0) w.writeVarInt(typeId)
             if (extId != 0) w.writeVarInt(extId)
             if (ratingCode == RATING_CUSTOM) w.writeUtf8(p.rating)
-            if (p.downloadUrl.isNotEmpty()) w.writeCompactUrl(p.downloadUrl)
+            if (p.downloadUrl.isNotEmpty()) w.writeCompactUrl(p.downloadUrl, knownPostId = knownId)
             if (p.pageNumber != null) w.writeVarInt(p.pageNumber.coerceAtLeast(0))
             if (p.totalExpected != null) w.writeVarInt(p.totalExpected.coerceAtLeast(0))
         }
@@ -785,36 +827,57 @@ object CompactBinaryCodec {
         val raw = decompress(bytes)
         if (raw.isEmpty()) return null
         val r = ByteReader(raw)
-        if (r.readByte() != 1) return null
+        if (r.readByte() != SCHEMA_V3) return null
         val headerFlags = r.readByte()
-        val isStory = (headerFlags and 1) != 0
-        val hasCorrected = (headerFlags and 2) != 0
-        val hasFolder = (headerFlags and 4) != 0
+        val isStory = (headerFlags and (1 shl 0)) != 0
+        val hasCorrected = (headerFlags and (1 shl 1)) != 0
+        val hasFolder = (headerFlags and (1 shl 2)) != 0
+        val hasPrimaryAuthor = (headerFlags and (1 shl 3)) != 0
+        val primarySameAuthor = (headerFlags and (1 shl 4)) != 0
+        val hasPrimaryUser = (headerFlags and (1 shl 5)) != 0
+
         val seriesTitle = r.readUtf8()
         val autoCorrected = if (hasCorrected) r.readVarInt() else 0
         val folderName = if (hasFolder) r.readUtf8().ifEmpty { null } else null
+        val primaryAuthor = if (hasPrimaryAuthor) interner.resolve(r.readVarInt()) else ""
+        val primaryUser = when {
+            primarySameAuthor -> primaryAuthor
+            hasPrimaryUser -> interner.resolve(r.readVarInt())
+            else -> ""
+        }
+
         val count = r.readVarInt().coerceIn(0, 1000)
         val pages = ArrayList<CachedSeriesPageRecord>(count)
         for (i in 0 until count) {
             val pFlags = r.readVarInt()
-            val id = r.readUtf8()
+            val isNumericId = (pFlags and (1 shl 0)) != 0
+            val numericId = if (isNumericId) r.readVarLong() else 0L
+            val id = if (isNumericId) numericId.toString() else r.readUtf8()
             val title = r.readUtf8()
-            val author = if ((pFlags and (1 shl 0)) != 0) interner.resolve(r.readVarInt()) else ""
-            val sameAuthor = (pFlags and (1 shl 1)) != 0
-            val authorUsername = when {
-                sameAuthor -> author
-                (pFlags and (1 shl 2)) != 0 -> interner.resolve(r.readVarInt())
-                else -> ""
+            val usesPrimaryAuthor = (pFlags and (1 shl 1)) != 0
+            val author: String
+            val authorUsername: String
+            if (usesPrimaryAuthor) {
+                author = primaryAuthor
+                authorUsername = primaryUser
+            } else {
+                author = if ((pFlags and (1 shl 2)) != 0) interner.resolve(r.readVarInt()) else ""
+                val sameAuthor = (pFlags and (1 shl 3)) != 0
+                authorUsername = when {
+                    sameAuthor -> author
+                    (pFlags and (1 shl 4)) != 0 -> interner.resolve(r.readVarInt())
+                    else -> ""
+                }
             }
-            val thumb = if ((pFlags and (1 shl 3)) != 0) r.readCompactUrl() else ""
-            val full = if ((pFlags and (1 shl 4)) != 0) r.readCompactUrl() else ""
-            val fileType = if ((pFlags and (1 shl 5)) != 0) interner.resolve(r.readVarInt()) else ""
-            val fileExt = if ((pFlags and (1 shl 6)) != 0) interner.resolve(r.readVarInt()) else ""
-            val ratingCode = (pFlags ushr 10) and 0x7
+            val thumb = if ((pFlags and (1 shl 5)) != 0) r.readCompactUrl(knownPostId = numericId) else ""
+            val full = if ((pFlags and (1 shl 6)) != 0) r.readCompactUrl(knownPostId = numericId) else ""
+            val fileType = if ((pFlags and (1 shl 7)) != 0) interner.resolve(r.readVarInt()) else ""
+            val fileExt = if ((pFlags and (1 shl 8)) != 0) interner.resolve(r.readVarInt()) else ""
+            val ratingCode = (pFlags ushr 12) and 0x7
             val rating = ratingFromCode(ratingCode) { r.readUtf8() }
-            val downloadUrl = if ((pFlags and (1 shl 7)) != 0) r.readCompactUrl() else ""
-            val pageNumber = if ((pFlags and (1 shl 8)) != 0) r.readVarInt() else null
-            val totalExpected = if ((pFlags and (1 shl 9)) != 0) r.readVarInt() else null
+            val downloadUrl = if ((pFlags and (1 shl 9)) != 0) r.readCompactUrl(knownPostId = numericId) else ""
+            val pageNumber = if ((pFlags and (1 shl 10)) != 0) r.readVarInt() else null
+            val totalExpected = if ((pFlags and (1 shl 11)) != 0) r.readVarInt() else null
             if (id.isNotEmpty()) {
                 pages.add(
                     CachedSeriesPageRecord(
@@ -899,13 +962,12 @@ object CompactBinaryCodec {
             out.write(b)
         }
 
-        fun writeCompactUrl(url: String) {
+        fun writeCompactUrl(url: String, knownPostId: Long = 0L, knownUserSlug: String = "") {
             if (url.isEmpty()) {
                 writeByte(0)
                 writeVarInt(0)
                 return
             }
-            // Structured FA CDN templates shrink common thumbnail/avatar/art URLs by 60-80%
             THUMB_HTTPS_REGEX.matchEntire(url)?.let { m ->
                 val postId = m.groupValues[1].toLongOrNull()
                 val tier = m.groupValues[2].toIntOrNull()
@@ -916,8 +978,12 @@ object CompactBinaryCodec {
                     tier.toString() == m.groupValues[2] &&
                     ts.toString() == m.groupValues[3]
                 ) {
-                    writeByte(URL_TMPL_THUMB_HTTPS)
-                    writeVarLong(postId)
+                    if (knownPostId > 0L && postId == knownPostId) {
+                        writeByte(URL_TMPL_THUMB_SAME_ID)
+                    } else {
+                        writeByte(URL_TMPL_THUMB_HTTPS)
+                        writeVarLong(postId)
+                    }
                     val tierIdx = THUMB_TIERS.indexOf(tier)
                     if (tierIdx >= 0) {
                         writeByte(tierIdx)
@@ -937,8 +1003,13 @@ object CompactBinaryCodec {
                 }
             }
             AVATAR_HTTPS_REGEX.matchEntire(url)?.let { m ->
-                writeByte(URL_TMPL_AVATAR_HTTPS)
-                writeUtf8(m.groupValues[1])
+                val slug = m.groupValues[1]
+                if (knownUserSlug.isNotEmpty() && slug == knownUserSlug) {
+                    writeByte(URL_TMPL_AVATAR_SAME_USER)
+                } else {
+                    writeByte(URL_TMPL_AVATAR_HTTPS)
+                    writeUtf8(slug)
+                }
                 return
             }
             ART_DEDUP_HTTPS_REGEX.matchEntire(url)?.let { m ->
@@ -948,6 +1019,23 @@ object CompactBinaryCodec {
                     writeUtf8(m.groupValues[1])
                     writeVarLong(ts)
                     writeUtf8(m.groupValues[3])
+                    return
+                }
+            }
+            STORIES_DEDUP_HTTPS_REGEX.matchEntire(url)?.let { m ->
+                val dirTs = m.groupValues[2].toLongOrNull()
+                val fileTs = m.groupValues[3].toLongOrNull()
+                if (dirTs != null && fileTs != null &&
+                    dirTs.toString() == m.groupValues[2] &&
+                    fileTs.toString() == m.groupValues[3]
+                ) {
+                    writeByte(URL_TMPL_STORIES_DEDUP_HTTPS)
+                    writeUtf8(m.groupValues[1])
+                    writeVarLong(dirTs)
+                    val sameTs = dirTs == fileTs
+                    writeByte(if (sameTs) 1 else 0)
+                    if (!sameTs) writeVarLong(fileTs)
+                    writeUtf8(m.groupValues[4])
                     return
                 }
             }
@@ -961,12 +1049,6 @@ object CompactBinaryCodec {
             }
             writeByte(0)
             writeUtf8(url)
-        }
-
-        fun writeRating(rating: String) {
-            val code = ratingCodeOf(rating)
-            writeByte(code)
-            if (code == RATING_CUSTOM) writeUtf8(rating)
         }
 
         fun writeDeltaIntList(ids: List<Int>) {
@@ -1027,11 +1109,11 @@ object CompactBinaryCodec {
             return s
         }
 
-        fun readCompactUrl(): String {
+        fun readCompactUrl(knownPostId: Long = 0L, knownUserSlug: String = ""): String {
             val prefixCode = readByte()
             return when (prefixCode) {
-                URL_TMPL_THUMB_HTTPS -> {
-                    val postId = readVarLong()
+                URL_TMPL_THUMB_HTTPS, URL_TMPL_THUMB_SAME_ID -> {
+                    val postId = if (prefixCode == URL_TMPL_THUMB_SAME_ID) knownPostId else readVarLong()
                     val tierCode = readByte()
                     val tier = if (tierCode == 0xFF) readVarInt() else THUMB_TIERS.getOrElse(tierCode) { 400 }
                     val ts = readVarLong()
@@ -1043,11 +1125,22 @@ object CompactBinaryCodec {
                     val slug = readUtf8()
                     "https://a.furaffinity.net/$slug.gif"
                 }
+                URL_TMPL_AVATAR_SAME_USER -> {
+                    "https://a.furaffinity.net/$knownUserSlug.gif"
+                }
                 URL_TMPL_ART_DEDUP_HTTPS -> {
                     val artist = readUtf8()
                     val ts = readVarLong()
                     val rest = readUtf8()
                     "https://d.furaffinity.net/art/$artist/$ts/$ts.${artist}_$rest"
+                }
+                URL_TMPL_STORIES_DEDUP_HTTPS -> {
+                    val artist = readUtf8()
+                    val dirTs = readVarLong()
+                    val sameTs = readByte() != 0
+                    val fileTs = if (sameTs) dirTs else readVarLong()
+                    val rest = readUtf8()
+                    "https://d.furaffinity.net/download/art/$artist/stories/$dirTs/$fileTs.${artist}_$rest"
                 }
                 0 -> readUtf8()
                 else -> {
@@ -1057,8 +1150,6 @@ object CompactBinaryCodec {
                 }
             }
         }
-
-        fun readRating(): String = ratingFromCode(readByte()) { readUtf8() }
 
         fun readDeltaIntList(): List<Int> {
             val count = readVarInt()

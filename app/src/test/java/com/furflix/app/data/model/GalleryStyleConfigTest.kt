@@ -103,5 +103,29 @@ class GalleryStyleConfigTest {
         assertEquals(GalleryStyleConfig.MAX_TWITTER_HORIZONTAL_PADDING_DP, clean.twitterHorizontalPaddingDp)
         assertEquals(GalleryStyleConfig.MAX_TWITTER_MEDIA_SCALE, clean.twitterMediaScale, 0.001f)
         assertEquals(GalleryStyleConfig.MIN_TWITTER_MAX_HEIGHT_PERCENT, clean.twitterMaxMediaHeightPercent)
+
+        // Wide tablet screen: dragging twitterHorizontalPaddingDp MUST visibly shift outer gallery margins
+        val tabletNarrow = GalleryStyleConfig.computeTwitterMediaLayout(
+            screenWidthDp = 1000f,
+            screenHeightDp = 720f,
+            aspectRatio = 1.0f,
+            config = defaultCfg.copy(twitterHorizontalPaddingDp = 16)
+        )
+        val tabletMedium = GalleryStyleConfig.computeTwitterMediaLayout(
+            screenWidthDp = 1000f,
+            screenHeightDp = 720f,
+            aspectRatio = 1.0f,
+            config = defaultCfg.copy(twitterHorizontalPaddingDp = 120)
+        )
+        val tabletWideMargin = GalleryStyleConfig.computeTwitterMediaLayout(
+            screenWidthDp = 1000f,
+            screenHeightDp = 720f,
+            aspectRatio = 1.0f,
+            config = defaultCfg.copy(twitterHorizontalPaddingDp = 240)
+        )
+        assertTrue(tabletMedium.horizontalPaddingDp > tabletNarrow.horizontalPaddingDp)
+        assertTrue(tabletWideMargin.horizontalPaddingDp > tabletMedium.horizontalPaddingDp)
+        assertTrue(tabletMedium.cardMaxWidthDp < tabletNarrow.cardMaxWidthDp)
+        assertEquals(1000f, tabletMedium.cardMaxWidthDp + tabletMedium.horizontalPaddingDp * 2f, 0.5f)
     }
 }

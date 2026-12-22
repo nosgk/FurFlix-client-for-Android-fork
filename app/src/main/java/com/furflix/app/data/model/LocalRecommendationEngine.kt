@@ -52,7 +52,10 @@ object LocalRecommendationEngine {
     private const val TYPE_AFFINITY_SCALE = 0.25
     private const val POPULARITY_PRIOR_SCALE = 0.14
     private const val POPULARITY_PRIOR_CAP = 0.85
-    private const val FRESHNESS_PRIOR_SCALE = 0.25
+    private const val FRESHNESS_PRIOR_SCALE = 0.05
+    private const val NON_ART_DIVERSITY_BONUS = 0.14
+    private const val TYPE_DIVERSITY_PENALTY = 0.22
+    private const val ADJACENT_TYPE_PENALTY = 0.26
     private const val NEGATIVE_TAG_PENALTY_SCALE = 0.95
     private const val NEGATIVE_ARTIST_PENALTY_SCALE = 0.90
     private const val SUPPRESSED_PENALTY = 3.5
@@ -446,7 +449,7 @@ object LocalRecommendationEngine {
         blockedArtists: Collection<String> = emptyList(),
         maxTags: Int = 10,
         maxArtists: Int = 6,
-        defaultRange: String = "30days",
+        defaultRange: String = "all",
         suppressedTags: Collection<String> = emptyList(),
         suppressedArtists: Collection<String> = emptyList(),
         sessionSalt: Int = 0,
@@ -491,11 +494,11 @@ object LocalRecommendationEngine {
 
             val (secQuery, secRange, secChannel) = when {
                 hotShiftTags.size >= 2 && sessionSalt % 3 == 1 ->
-                    Triple("@keywords ${hotShiftTags.joinToString(" | ") { quoteSphinxTermIfNeeded(it) }}", "7days", CHANNEL_SHORT_TERM)
+                    Triple("@keywords ${hotShiftTags.joinToString(" | ") { quoteSphinxTermIfNeeded(it) }}", "all", CHANNEL_SHORT_TERM)
                 safeArtists.isNotEmpty() && sessionSalt % 2 == 0 ->
-                    Triple("@lower ${safeArtists.take(4).joinToString(" | ") { quoteSphinxTermIfNeeded(it) }}", "90days", CHANNEL_ARTIST)
+                    Triple("@lower ${safeArtists.take(4).joinToString(" | ") { quoteSphinxTermIfNeeded(it) }}", "all", CHANNEL_ARTIST)
                 else ->
-                    Triple("", defaultRange, CHANNEL_EXPLORE_BROWSE)
+                    Triple("", "all", CHANNEL_EXPLORE_BROWSE)
             }
             return RecallQueryPlan(
                 query = "@keywords $clause",
@@ -513,11 +516,11 @@ object LocalRecommendationEngine {
             val clause = safeArtists.joinToString(" | ") { quoteSphinxTermIfNeeded(it) }
             return RecallQueryPlan(
                 query = "@lower $clause",
-                range = if (defaultRange == "all") "all" else "90days",
+                range = defaultRange,
                 mode = "extended",
                 usesArtists = true,
                 secondaryQuery = "",
-                secondaryRange = defaultRange,
+                secondaryRange = "all",
                 secondaryChannel = CHANNEL_EXPLORE_BROWSE,
                 explorationRatio = explorationLevel.ratio
             )
@@ -616,11 +619,12 @@ object LocalRecommendationEngine {
             val typeAffinity = if (mediaType.isNotEmpty()) {
                 ((profile.contentTypeWeights[mediaType] ?: 0.0) / typeNorm) * TYPE_AFFINITY_SCALE
             } else 0.0
+            val diversityBonus = if (mediaType.isNotEmpty() && mediaType != "art") NON_ART_DIVERSITY_BONUS else 0.0
             val favCount = max(sub.favorites, meta?.favorites ?: 0)
             val popPrior = (ln(1.0 + max(0, favCount).toDouble()) * POPULARITY_PRIOR_SCALE).coerceAtMost(POPULARITY_PRIOR_CAP)
             val freshnessPrior = if (sub.uploadTimestamp > 0L) {
                 val ageDays = max(0.0, (nowMs - sub.uploadTimestamp * 1_000L).toDouble() / MS_PER_DAY)
-                FRESHNESS_PRIOR_SCALE / (1.0 + ageDays / 14.0)
+                FRESHNESS_PRIOR_SCALE / (1.0 + ageDays / 180.0)
             } else 0.0
 
             val negTagPenalty = if (negDot > 0.0) (negDot / negTagNorm) * NEGATIVE_TAG_PENALTY_SCALE else 0.0
@@ -641,13 +645,14 @@ object LocalRecommendationEngine {
             }
             val jitter = if (sessionSalt != 0) deterministicJitter(id, sessionSalt) * jitterScale else 0.0
 
-            val total = tagSim + cooccurBonus + artistAffinity + typeAffinity + popPrior + freshnessPrior +
+            val total = tagSim + cooccurBonus + artistAffinity + typeAffinity + diversityBonus + popPrior + freshnessPrior +
                 ucbBonus + jitter - negTagPenalty - negArtistPenalty - suppressedPenalty - bouncePenalty - fatiguePenalty
 
             scored.add(
                 ScoredSubmission(
                     submission = sub,
                     artistKey = artistKey,
+                    mediaType = mediaType,
                     specificTags = specificTags,
                     score = total,
                     originalIndex = scored.size
@@ -655,11 +660,13 @@ object LocalRecommendationEngine {
             )
         }
 
-        // Greedy sliding-window MMR scatter: avoids back-to-back same artist and glued identical tags.
+        // Greedy sliding-window MMR scatter: avoids back-to-back same artist, glued identical tags,
+        // and stretches distinct content types (story/music/photo/flash/video/art) across the feed.
         if (scored.size <= 1) return scored.map { it.submission }
         val remaining = scored.toMutableList()
         val picked = ArrayList<ScoredSubmission>(scored.size)
         val artistHits = HashMap<String, Int>()
+        val typeHits = HashMap<String, Int>()
 
         while (remaining.isNotEmpty()) {
             val prev = picked.lastOrNull()
@@ -674,6 +681,15 @@ object LocalRecommendationEngine {
                     adj -= hits * ARTIST_DIVERSITY_PENALTY
                     if (prev != null && prev.artistKey == item.artistKey) {
                         adj -= ADJACENT_ARTIST_PENALTY
+                    }
+                }
+                if (item.mediaType.isNotEmpty()) {
+                    val tHits = typeHits[item.mediaType] ?: 0
+                    if (tHits >= 2) {
+                        adj -= ln(tHits.toDouble()) * TYPE_DIVERSITY_PENALTY
+                    }
+                    if (prev != null && prev.mediaType == item.mediaType && item.mediaType == "art") {
+                        adj -= ADJACENT_TYPE_PENALTY
                     }
                 }
                 if (prev != null && prev.specificTags.isNotEmpty() && item.specificTags.isNotEmpty()) {
@@ -691,6 +707,9 @@ object LocalRecommendationEngine {
             val chosen = remaining.removeAt(bestIdx)
             if (chosen.artistKey.isNotEmpty()) {
                 artistHits[chosen.artistKey] = (artistHits[chosen.artistKey] ?: 0) + 1
+            }
+            if (chosen.mediaType.isNotEmpty()) {
+                typeHits[chosen.mediaType] = (typeHits[chosen.mediaType] ?: 0) + 1
             }
             picked.add(chosen)
         }
@@ -819,6 +838,6 @@ object LocalRecommendationEngine {
     }
 
     private data class ScoredSubmission(
-        val submission: Submission, val artistKey: String, val specificTags: Set<String>, val score: Double, val originalIndex: Int
+        val submission: Submission, val artistKey: String, val mediaType: String, val specificTags: Set<String>, val score: Double, val originalIndex: Int
     )
 }

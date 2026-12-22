@@ -186,6 +186,15 @@ object HttpEngineTransport {
         if (method != "GET" && method != "HEAD" && method != "POST") return false
         // 若调用方显式指定了 Accept-Encoding，则交由 OkHttp/CompressionInterceptor 精确协商
         if (request.header("Accept-Encoding") != null) return false
+        // FurAffinity /download/ 链路对含逗号文件名的故事/文档常返回未加引号的 Content-Disposition，
+        // Chromium Cronet 会严格按多头报错 ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_DISPOSITION (-349)。
+        // 提前走 OkHttp 可一次成功并避免无效重试。
+        val rawUrl = request.url.toString()
+        if (rawUrl.contains("/download/", ignoreCase = true) &&
+            (rawUrl.contains(',') || rawUrl.contains("%2c", ignoreCase = true))
+        ) {
+            return false
+        }
         val body = request.body
         if (body != null) {
             if (body.isDuplex() || body.isOneShot()) return false
@@ -193,6 +202,23 @@ object HttpEngineTransport {
             if (len < 0L || len > MAX_INLINE_UPLOAD_BYTES) return false
         }
         return true
+    }
+
+    /**
+     * 判断 Cronet/HttpEngine 报错是否源于 Chromium 严格响应头校验（如未加引号的逗号触发
+     * `ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_DISPOSITION`, InternalErrorCode=-349）。
+     * 这类错误在 OkHttp 上可正常读取，不应直接失败或浪费重试。
+     */
+    internal fun isCronetHeaderStrictnessError(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return message.contains("ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_DISPOSITION", ignoreCase = true) ||
+            message.contains("ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH", ignoreCase = true) ||
+            message.contains("ERR_RESPONSE_HEADERS_MULTIPLE_LOCATION", ignoreCase = true) ||
+            message.contains("ERR_INVALID_HTTP_RESPONSE", ignoreCase = true) ||
+            message.contains("InternalErrorCode=-349", ignoreCase = true) ||
+            message.contains("InternalErrorCode=-346", ignoreCase = true) ||
+            message.contains("InternalErrorCode=-350", ignoreCase = true) ||
+            message.contains("InternalErrorCode=-321", ignoreCase = true)
     }
 
     internal fun mapProtocol(negotiated: String?): Protocol {
@@ -224,6 +250,7 @@ object HttpEngineTransport {
     )
 
     private class CrossSiteCookieRedirectException : Exception()
+    private class CronetHeaderStrictnessFallbackException : Exception()
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private class Api34EngineHolder(private val appContext: Context) {
@@ -604,6 +631,19 @@ object HttpEngineTransport {
                     error: HttpException
                 ) {
                     finished.set(true)
+                    val strictHeaderErr = isCronetHeaderStrictnessError(error.message) ||
+                        isCronetHeaderStrictnessError(error.cause?.message) ||
+                        isCronetHeaderStrictnessError(error.toString())
+                    if (strictHeaderErr && !headersFuture.isDone) {
+                        AppLog.info(
+                            "HttpEngine",
+                            "Cronet strict header error on ${request.url.encodedPath}, falling back to OkHttp"
+                        )
+                        headersFuture.completeExceptionally(CronetHeaderStrictnessFallbackException())
+                        pipe.cancel()
+                        releaseLeaseOnce()
+                        return
+                    }
                     val ioError = IOException("HttpEngine failed: ${error.message}", error)
                     streamFailure.compareAndSet(null, ioError)
                     if (!headersFuture.isDone) {
@@ -703,7 +743,9 @@ object HttpEngineTransport {
                     // 继续轮询取消态与剩余超时
                 } catch (e: ExecutionException) {
                     val cause = e.cause
-                    if (cause is CrossSiteCookieRedirectException) {
+                    if (cause is CrossSiteCookieRedirectException ||
+                        cause is CronetHeaderStrictnessFallbackException
+                    ) {
                         return null
                     }
                     if (cause is IOException) throw cause

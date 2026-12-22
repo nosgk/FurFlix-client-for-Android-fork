@@ -34,6 +34,8 @@ object StorageBudgetPolicy {
     const val MAX_HERO_URL_ENTRIES = 25_000
     /** Soft cap on cached comic/series link index entries (small compressed blobs). */
     const val MAX_COMIC_SERIES_CACHE_ENTRIES = 2_000
+    /** Soft cap on stored document reading progress bookmarks. */
+    const val MAX_DOC_PROGRESS_ENTRIES = 5_000
 
     fun effectiveTotalBudgetBytes(configuredLimitBytes: Long, usableDiskBytes: Long): Long {
         if (configuredLimitBytes > 0L) return configuredLimitBytes
@@ -157,13 +159,19 @@ object StorageBudgetManager {
                     }
                     val seriesCount = db.comicSeriesDao().countSync()
                     if (seriesCount > StorageBudgetPolicy.MAX_COMIC_SERIES_CACHE_ENTRIES) {
-                        val oldKeys = db.comicSeriesDao().oldestSeriesKeysSync(
+                        val oldIds = db.comicSeriesDao().oldestSeriesIdsSync(
                             seriesCount - StorageBudgetPolicy.MAX_COMIC_SERIES_CACHE_ENTRIES + 100
                         )
-                        if (oldKeys.isNotEmpty()) {
-                            db.comicSeriesDao().deleteMembersBySeriesKeysSync(oldKeys)
-                            db.comicSeriesDao().deleteSeriesByKeysSync(oldKeys)
+                        if (oldIds.isNotEmpty()) {
+                            db.comicSeriesDao().deleteMembersBySeriesIdsSync(oldIds)
+                            db.comicSeriesDao().deleteSeriesByIdsSync(oldIds)
                         }
+                    }
+                    val docProgCount = db.docReadingProgressDao().countSync()
+                    if (docProgCount > StorageBudgetPolicy.MAX_DOC_PROGRESS_ENTRIES) {
+                        db.docReadingProgressDao().deleteOldestSync(
+                            docProgCount - StorageBudgetPolicy.MAX_DOC_PROGRESS_ENTRIES + 100
+                        )
                     }
 
                     val otherBytes = imageCacheBytes(appCtx) + docCacheBytes(appCtx) + galleryPageCacheBytes(appCtx)
@@ -179,10 +187,10 @@ object StorageBudgetManager {
                         rounds++
                         var removed = db.submissionStatsDao().deleteOldestUnvisitedSync(500)
                         if (removed == 0) {
-                            val oldSeriesKeys = db.comicSeriesDao().oldestSeriesKeysSync(200)
-                            if (oldSeriesKeys.isNotEmpty()) {
-                                db.comicSeriesDao().deleteMembersBySeriesKeysSync(oldSeriesKeys)
-                                removed = db.comicSeriesDao().deleteSeriesByKeysSync(oldSeriesKeys)
+                            val oldSeriesIds = db.comicSeriesDao().oldestSeriesIdsSync(200)
+                            if (oldSeriesIds.isNotEmpty()) {
+                                db.comicSeriesDao().deleteMembersBySeriesIdsSync(oldSeriesIds)
+                                removed = db.comicSeriesDao().deleteSeriesByIdsSync(oldSeriesIds)
                             }
                         }
                         if (removed == 0) removed = db.recImpressionDao().deleteOldestSync(500)

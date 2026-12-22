@@ -334,7 +334,7 @@ fun GalleryStyleSelectorPanel(
                     }
                 }
 
-                // Slider 1: Overall side margins (dp)
+                // Slider 1: Overall outer side margins from screen edges (dp)
                 TwitterLayoutSliderRow(
                     label = stringResource(R.string.settings_twitter_side_padding),
                     valueText = "${config.twitterHorizontalPaddingDp} dp",
@@ -342,7 +342,7 @@ fun GalleryStyleSelectorPanel(
                     valueRange = GalleryStyleConfig.MIN_TWITTER_HORIZONTAL_PADDING_DP.toFloat()..
                         GalleryStyleConfig.MAX_TWITTER_HORIZONTAL_PADDING_DP.toFloat(),
                     onValueChange = { v ->
-                        val snapped = (kotlin.math.round(v / 2f) * 2).toInt()
+                        val snapped = (kotlin.math.round(v / 4f) * 4).toInt()
                         onConfigChange(config.copy(twitterHorizontalPaddingDp = snapped).normalized())
                     }
                 )

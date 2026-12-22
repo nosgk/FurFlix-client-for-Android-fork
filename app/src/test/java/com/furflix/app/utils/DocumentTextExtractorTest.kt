@@ -83,13 +83,44 @@ class DocumentTextExtractorTest {
     }
 
     @Test
-    fun `doc is unsupported and other types are supported`() {
-        assertTrue(!DocumentTextExtractor.isSupported("doc"))
+    fun `expanded formats including doc, md, html, epub, fb2 are supported and unknown types degrade safely`() {
+        assertTrue(DocumentTextExtractor.isSupported("doc"))
         assertTrue(DocumentTextExtractor.isSupported("txt"))
+        assertTrue(DocumentTextExtractor.isSupported("md"))
+        assertTrue(DocumentTextExtractor.isSupported("html"))
         assertTrue(DocumentTextExtractor.isSupported("docx"))
         assertTrue(DocumentTextExtractor.isSupported("odt"))
         assertTrue(DocumentTextExtractor.isSupported("rtf"))
-        // 不支持类型解析为空文档（查看器呈现降级态，不崩溃）
-        assertEquals(0, DocumentTextExtractor.parse("doc", "x".toByteArray()).paragraphs.size)
+        assertTrue(DocumentTextExtractor.isSupported("epub"))
+        assertTrue(DocumentTextExtractor.isSupported("fb2"))
+        assertTrue(!DocumentTextExtractor.isSupported("bin"))
+
+        // Markdown heading + paragraph
+        val md = DocumentTextExtractor.parse("md", "# Chapter 1\n\nOnce upon a time.".toByteArray())
+        assertEquals(2, md.effectiveBlocks.size)
+        assertTrue(md.effectiveBlocks[0] is DocumentTextExtractor.DocumentBlock.Heading)
+
+        // Disguised RTF inside .doc extension (very common on FA)
+        val rtfInDoc = "{\\rtf1\\ansi Hello from disguised doc!\\par Second line.}".toByteArray()
+        assertEquals(
+            listOf("Hello from disguised doc!", "Second line."),
+            DocumentTextExtractor.parse("doc", rtfInDoc).paragraphs
+        )
+
+        // EPUB zip container with chapter XHTML + embedded image
+        val epubBytes = zipOf(
+            mapOf(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray(),
+                "OEBPS/content.opf" to """<package><manifest><item id="c1" href="ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>""".toByteArray(),
+                "OEBPS/ch1.xhtml" to """<html><body><h1>Prologue</h1><img src="images/pic.png" alt="Cover"/><p>Story body.</p></body></html>""".toByteArray(),
+                "OEBPS/images/pic.png" to byteArrayOf(7, 8, 9)
+            )
+        )
+        val epub = DocumentTextExtractor.parse("epub", epubBytes)
+        assertEquals(listOf("Prologue", "Story body."), epub.paragraphs)
+        assertEquals(1, epub.media.size)
+
+        // Unknown extension returns empty document cleanly without crashing
+        assertEquals(0, DocumentTextExtractor.parse("bin", "x".toByteArray()).paragraphs.size)
     }
 }

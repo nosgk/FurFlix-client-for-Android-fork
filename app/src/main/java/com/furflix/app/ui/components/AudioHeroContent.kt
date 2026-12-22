@@ -67,6 +67,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -111,7 +113,8 @@ fun AudioHeroContent(
     track: AudioTrack,
     queue: List<AudioTrack>,
     coverUrl: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val state by PlaybackController.state.collectAsState()
@@ -301,52 +304,74 @@ fun AudioHeroContent(
         val durationMs = if (isCurrent) state.durationMs else 0L
         val positionMs = seekOverrideMs ?: if (isCurrent) state.positionMs else 0L
         val sliderValue = draggingValue ?: if (durationMs > 0L) (positionMs.toFloat() / durationMs) else 0f
-        // 波形画在进度条上方：拖动仍走 Slider（手势逻辑不重写，风险最小）
-        peaks?.let { data ->
-            WaveformBar(
-                peaks = data,
-                progress = sliderValue.coerceIn(0f, 1f),
-                modifier = Modifier.padding(top = 6.dp)
-            )
-        }
-        if (glassEnabled) {
-            LiquidGlassSlider(
-                value = sliderValue.coerceIn(0f, 1f),
-                onValueChange = { draggingValue = it },
-                onValueChangeFinished = {
-                    if (isCurrent && durationMs > 0L) {
-                        val target = ((draggingValue ?: 0f) * durationMs).toLong()
-                        PlaybackController.seekTo(target)
-                        seekOverrideMs = target
+        // 波形画在进度条上方：拖动仍走 Slider；外层在 Initial 阶段通知父级 HorizontalPager 暂停横滑，
+        // 彻底杜绝拖动音频进度条时误触详情页左右切换手势。
+        val scrubGuardModifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(track.postId) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val anyPressed = event.changes.any { it.pressed }
+                        onScrubbingChanged(anyPressed)
                     }
-                    draggingValue = null
-                },
-                enabled = isCurrent && durationMs > 0L && !state.failed,
-                accentColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-            )
-        } else {
-            Slider(
-                value = sliderValue.coerceIn(0f, 1f),
-                onValueChange = { draggingValue = it },
-                onValueChangeFinished = {
-                    if (isCurrent && durationMs > 0L) {
-                        val target = ((draggingValue ?: 0f) * durationMs).toLong()
-                        PlaybackController.seekTo(target)
-                        seekOverrideMs = target
-                    }
-                    draggingValue = null
-                },
-                enabled = isCurrent && durationMs > 0L && !state.failed,
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = DarkSurfaceVariant
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
+                }
+            }
+        Column(modifier = scrubGuardModifier) {
+            peaks?.let { data ->
+                WaveformBar(
+                    peaks = data,
+                    progress = sliderValue.coerceIn(0f, 1f),
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            if (glassEnabled) {
+                LiquidGlassSlider(
+                    value = sliderValue.coerceIn(0f, 1f),
+                    onValueChange = {
+                        onScrubbingChanged(true)
+                        draggingValue = it
+                    },
+                    onValueChangeFinished = {
+                        if (isCurrent && durationMs > 0L) {
+                            val target = ((draggingValue ?: 0f) * durationMs).toLong()
+                            PlaybackController.seekTo(target)
+                            seekOverrideMs = target
+                        }
+                        draggingValue = null
+                        onScrubbingChanged(false)
+                    },
+                    enabled = isCurrent && durationMs > 0L && !state.failed,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                )
+            } else {
+                Slider(
+                    value = sliderValue.coerceIn(0f, 1f),
+                    onValueChange = {
+                        onScrubbingChanged(true)
+                        draggingValue = it
+                    },
+                    onValueChangeFinished = {
+                        if (isCurrent && durationMs > 0L) {
+                            val target = ((draggingValue ?: 0f) * durationMs).toLong()
+                            PlaybackController.seekTo(target)
+                            seekOverrideMs = target
+                        }
+                        draggingValue = null
+                        onScrubbingChanged(false)
+                    },
+                    enabled = isCurrent && durationMs > 0L && !state.failed,
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = DarkSurfaceVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         Row(

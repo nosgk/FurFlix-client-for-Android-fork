@@ -169,6 +169,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _nsfwEnabled = MutableStateFlow(true)
     val nsfwEnabled: StateFlow<Boolean> = _nsfwEnabled.asStateFlow()
 
+    /** 「猜你喜欢 → 本地推荐」多选作品类型筛选；空集合表示全部类型均推荐。 */
+    private val _recommendationTypeFilters =
+        MutableStateFlow<Set<com.furflix.app.data.model.RecommendationTypeFilter>>(emptySet())
+    val recommendationTypeFilters: StateFlow<Set<com.furflix.app.data.model.RecommendationTypeFilter>> =
+        _recommendationTypeFilters.asStateFlow()
+
+    fun setRecommendationTypeFilters(types: Set<com.furflix.app.data.model.RecommendationTypeFilter>) {
+        val normalized = if (types.size == com.furflix.app.data.model.RecommendationTypeFilter.entries.size) {
+            emptySet()
+        } else {
+            types
+        }
+        if (_recommendationTypeFilters.value == normalized) return
+        _recommendationTypeFilters.value = normalized
+        if (_browseFeedMode.value == BrowseFeedMode.FOR_YOU) {
+            loadBrowse(allowCacheRestore = false, shiftOnForYouRefresh = false)
+        }
+    }
+
     private val _downloadFolder = MutableStateFlow("")
     val downloadFolder: StateFlow<String> = _downloadFolder.asStateFlow()
 
@@ -1231,8 +1250,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val activeFilters = browseActiveFilters
         val nsfw = _nsfwEnabled.value
         val isForYou = _browseFeedMode.value == BrowseFeedMode.FOR_YOU
+        val selectedRecTypes = if (isForYou) _recommendationTypeFilters.value else emptySet()
+        val effectiveContextFilters = if (isForYou) {
+            com.furflix.app.data.model.RecommendationTypeFilter.applyToSearchFilters(activeFilters, selectedRecTypes)
+        } else {
+            activeFilters
+        }
         browseContextIsForYou = isForYou
-        val ctxKey = GalleryPaginationController.browseContextKey(activeFilters, nsfw, forYou = isForYou)
+        val ctxKey = GalleryPaginationController.browseContextKey(effectiveContextFilters, nsfw, forYou = isForYou)
         val cacheKey = if (isForYou) ListCacheStore.KEY_BROWSE_FOR_YOU else ListCacheStore.KEY_BROWSE
 
         if (isForYou) {
@@ -1269,7 +1294,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     storedSeedsById = activeCtx.seedsById,
                     storeState = activeCtx.storeState,
                     sessionSalt = sessionSalt,
-                    remotePageOverride = remotePage
+                    remotePageOverride = remotePage,
+                    selectedTypes = selectedRecTypes
                 )
                 if (page == 1) {
                     sessionRange = result.effectiveRange
@@ -1310,7 +1336,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             storeState = builtCtx.storeState,
                             sessionSalt = sessionSalt,
                             excludeIds = alreadyServedIds,
-                            remotePageOverride = freshRemotePage
+                            remotePageOverride = freshRemotePage,
+                            selectedTypes = selectedRecTypes
                         )
                         sessionRange = result.effectiveRange
                         sessionFallback = result.usedFallbackBrowse

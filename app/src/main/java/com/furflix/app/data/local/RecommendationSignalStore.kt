@@ -30,21 +30,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Persistent on-device store for recommendation interaction signals, dwell/bounce records,
+ * v3 Persistent on-device store for recommendation interaction signals, dwell/bounce records,
  * viewport impression fatigue, reversible tag/artist suppressions, custom preference tags,
  * and timestamped activity events.
  *
- * Backed by [FurFlixHistoryDatabase] (Room + string dictionary interning + compact binary /
- * raw-Deflate compression) with **unlimited record capacity**, governed dynamically by the
- * user's "Storage -> Local Cache Limit" via [StorageBudgetManager]. Automatically migrates
- * legacy `recommendation_signals_v1.json` losslessly on first read.
+ * Backed by [FurFlixHistoryDatabase] v3 (INTEGER ROWID PKs + bit-packed flags + 4-byte epoch
+ * seconds + string dictionary interning + preset-dictionary Deflate) with unlimited capacity,
+ * governed dynamically by "Storage -> Local Cache Limit" via [StorageBudgetManager].
  */
 class RecommendationSignalStore private constructor(private val appContext: Context) {
 
@@ -67,8 +64,6 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     private val interner = DbStringInterner.getInstance(appContext)
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
-    private val stateSerializer = RecommendationStoreState.serializer()
-    private val legacyListSerializer = ListSerializer(RecommendationSeed.serializer())
     private val prefsSerializer = StoredPrefsBundle.serializer()
     private val mutex = Mutex()
 
@@ -79,70 +74,22 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     private val _stateRevision = MutableStateFlow(0L)
     val stateRevision: StateFlow<Long> = _stateRevision.asStateFlow()
 
-    private fun legacyFile(): File = File(appContext.filesDir, LEGACY_FILE_NAME)
-
     private fun ensureLoadedLocked() {
         if (loaded) return
         loaded = true
         interner.ensureLoaded()
-        migrateLegacyJsonIfPresentLocked()
         state = readAllFromDbLocked()
-    }
-
-    private fun migrateLegacyJsonIfPresentLocked() {
-        val file = legacyFile()
-        if (!file.exists()) return
-        val legacyState = runCatching {
-            val raw = file.readText(Charsets.UTF_8).trim()
-            when {
-                raw.isEmpty() -> null
-                raw.startsWith("[") -> {
-                    val legacySeeds = json.decodeFromString(legacyListSerializer, raw)
-                    RecommendationStoreState(version = 2, seeds = legacySeeds)
-                }
-                else -> json.decodeFromString(stateSerializer, raw)
-            }
-        }.getOrNull()
-
-        if (legacyState != null && !isDefaultEmpty(legacyState)) {
-            runCatching {
-                val hasDbData = seedDao.countSync() > 0 || prefDao.getSync(PREF_KEY_BUNDLE) != null
-                if (!hasDbData) {
-                    db.runInTransaction {
-                        if (legacyState.seeds.isNotEmpty()) {
-                            seedDao.upsertAllSync(legacyState.seeds.map { toSeedEntity(it) })
-                        }
-                        if (legacyState.impressions.isNotEmpty()) {
-                            impDao.upsertAllSync(legacyState.impressions.map { toImpEntity(it) })
-                        }
-                        if (legacyState.activityLog.isNotEmpty()) {
-                            actDao.insertAllSync(legacyState.activityLog.map { toActivityEntity(it) })
-                        }
-                        persistPrefsBundleLocked(legacyState)
-                    }
-                    AppLog.info(
-                        "RecommendationStore",
-                        "Migrated legacy JSON into Room DB (seeds=${legacyState.seeds.size}, imp=${legacyState.impressions.size}, act=${legacyState.activityLog.size})"
-                    )
-                }
-                file.delete()
-                File(appContext.filesDir, "$LEGACY_FILE_NAME.tmp").delete()
-            }.onFailure { e ->
-                AppLog.warning("RecommendationStore", "Legacy JSON migration failed: ${e.javaClass.simpleName}")
-            }
-        } else {
-            runCatching { file.delete() }
-        }
     }
 
     private fun readAllFromDbLocked(): RecommendationStoreState =
         CompactBinaryCodec.withBatchDecoder { decoder ->
             val seeds = seedDao.getAllOrderedSync().map { row ->
+                val subIdStr = if (row.seedId > 0L) row.seedId.toString() else null
                 CompactBinaryCodec.decodeSeed(
                     bytes = row.payload,
                     sourceOrd = row.sourceOrd,
-                    submissionId = row.submissionId,
-                    interactedAtMs = row.interactedAtMs,
+                    submissionId = subIdStr,
+                    interactedAtMs = CompactBinaryCodec.epochSecToMs(row.interactedSec),
                     interner = interner,
                     decoder = decoder
                 )
@@ -150,10 +97,10 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             val impressions = impDao.getAllOrderedSync().map { row ->
                 CompactBinaryCodec.decodeImpression(
                     bytes = row.payload,
-                    submissionId = row.submissionId,
+                    submissionId = row.submissionId.toString(),
                     count = row.count,
-                    lastSeenAtMs = row.lastSeenAtMs,
-                    clicked = row.clicked != 0,
+                    lastSeenAtMs = CompactBinaryCodec.epochSecToMs(row.lastSeenSec),
+                    clicked = row.isClicked,
                     interner = interner,
                     decoder = decoder
                 )
@@ -161,10 +108,10 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             val activity = actDao.getAllOrderedSync().map { row ->
                 CompactBinaryCodec.decodeActivityEvent(
                     bytes = row.payload,
-                    tsMs = row.tsMs,
-                    dwellMs = row.dwellMs,
+                    tsMs = CompactBinaryCodec.epochSecToMs(row.tsSec),
+                    dwellMs = row.dwellMs.toLong().coerceAtLeast(0L),
                     sourceOrd = row.sourceOrd,
-                    submissionId = row.submissionId,
+                    submissionId = if (row.submissionId > 0L) row.submissionId.toString() else "",
                     interner = interner,
                     decoder = decoder
                 )
@@ -213,39 +160,38 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         )
     }
 
-    private fun seedKeyOf(seed: RecommendationSeed): String {
+    private fun seedIdOf(seed: RecommendationSeed): Long {
         val subId = seed.submissionId?.trim().orEmpty()
-        if (subId.isNotEmpty()) return "sub:$subId"
+        if (subId.isNotEmpty()) return CompactBinaryCodec.submissionIdToKey(subId)
         if (seed.source == RecommendationSignalSource.WATCHED && seed.artist.isNotBlank()) {
-            return "watch:${LocalRecommendationEngine.canonicalArtistKey(seed.artist)}"
+            return CompactBinaryCodec.stableNegativeKey("watch:${LocalRecommendationEngine.canonicalArtistKey(seed.artist)}")
         }
         val ts = seed.interactedAtMs ?: 0L
-        val sig = "${seed.artist}|${seed.tags.joinToString(",")}|${seed.title}".hashCode()
-        return "anon:${seed.source.ordinal}:$ts:$sig"
+        return CompactBinaryCodec.stableNegativeKey(
+            "anon:${seed.source.ordinal}:$ts:${seed.artist}|${seed.tags.joinToString(",")}|${seed.title}"
+        )
     }
 
     private fun toSeedEntity(seed: RecommendationSeed): RecSeedEntity = RecSeedEntity(
-        seedKey = seedKeyOf(seed),
-        submissionId = seed.submissionId?.trim()?.takeIf { it.isNotEmpty() },
+        seedId = seedIdOf(seed),
         sourceOrd = seed.source.ordinal,
-        interactedAtMs = seed.interactedAtMs ?: 0L,
+        interactedSec = CompactBinaryCodec.msToEpochSec(seed.interactedAtMs ?: 0L),
         payload = CompactBinaryCodec.encodeSeed(seed, interner)
     )
 
     private fun toImpEntity(imp: ImpressionRecord): RecImpressionEntity = RecImpressionEntity(
-        submissionId = imp.submissionId.trim(),
-        count = imp.count,
-        lastSeenAtMs = imp.lastSeenAtMs,
-        clicked = if (imp.clicked) 1 else 0,
+        submissionId = CompactBinaryCodec.submissionIdToKey(imp.submissionId),
+        countFlags = RecImpressionEntity.packCountFlags(imp.count, imp.clicked),
+        lastSeenSec = CompactBinaryCodec.msToEpochSec(imp.lastSeenAtMs),
         payload = CompactBinaryCodec.encodeImpression(imp, interner)
     )
 
     private fun toActivityEntity(ev: ActivitySessionEvent, id: Long = 0L): RecActivityEntity = RecActivityEntity(
         id = id,
-        tsMs = ev.tsMs,
-        dwellMs = ev.dwellMs,
+        tsSec = CompactBinaryCodec.msToEpochSec(ev.tsMs),
+        dwellMs = ev.dwellMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
         sourceOrd = ev.source.ordinal,
-        submissionId = ev.submissionId.trim(),
+        submissionId = ev.submissionId.trim().takeIf { it.isNotEmpty() }?.let { CompactBinaryCodec.submissionIdToKey(it) } ?: 0L,
         payload = CompactBinaryCodec.encodeActivityEvent(ev, interner)
     )
 
@@ -253,10 +199,12 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         if (event.tsMs <= 0L) return
         val subId = event.submissionId.trim()
         if (subId.isNotEmpty()) {
-            val latest = actDao.getLatestForSubmissionSync(subId)
-            if (latest != null && abs(event.tsMs - latest.tsMs) <= 30_000L) {
+            val subKey = CompactBinaryCodec.submissionIdToKey(subId)
+            val latest = actDao.getLatestForSubmissionSync(subKey)
+            val latestTsMs = latest?.let { CompactBinaryCodec.epochSecToMs(it.tsSec) } ?: 0L
+            if (latest != null && abs(event.tsMs - latestTsMs) <= 30_000L) {
                 val prev = CompactBinaryCodec.decodeActivityEvent(
-                    latest.payload, latest.tsMs, latest.dwellMs, latest.sourceOrd, latest.submissionId, interner
+                    latest.payload, latestTsMs, latest.dwellMs.toLong(), latest.sourceOrd, subId, interner
                 )
                 val chosen = if (event.source.priority >= prev.source.priority) event.source else prev.source
                 val merged = prev.copy(
@@ -276,18 +224,6 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         }
         actDao.upsertSync(toActivityEntity(event))
     }
-
-    private fun isDefaultEmpty(s: RecommendationStoreState): Boolean =
-        s.seeds.isEmpty() &&
-            s.impressions.isEmpty() &&
-            s.suppressedTags.isEmpty() &&
-            s.suppressedArtists.isEmpty() &&
-            s.ignoredBounceTags.isEmpty() &&
-            s.ignoredBounceArtists.isEmpty() &&
-            s.explorationLevel == ExplorationLevel.BALANCED.key &&
-            s.activityLog.isEmpty() &&
-            s.customTags.isEmpty() &&
-            s.reserveStatsMode == ReserveStatsMode.RESERVE.key
 
     private suspend fun mutate(
         enforceBudget: Boolean = false,
@@ -345,6 +281,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     ) {
         if (submission.id.isBlank()) return
         val incoming = LocalRecommendationEngine.seedFromSubmission(submission, source, nowMs)
+        val subKey = CompactBinaryCodec.submissionIdToKey(submission.id)
         mutate(enforceBudget = true) { cur ->
             val shouldLogActivity = source == RecommendationSignalSource.FAVORITED ||
                 source == RecommendationSignalSource.DOWNLOADED ||
@@ -368,7 +305,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             val nextState = cur.copy(seeds = nextSeeds, impressions = nextImpressions, activityLog = nextLog)
             nextState to {
                 seedDao.upsertSync(toSeedEntity(savedSeed))
-                impDao.markClickedSync(submission.id.trim())
+                impDao.markClickedSync(subKey)
                 if (activityEvent != null) persistActivityEventLocked(activityEvent)
             }
         }
@@ -436,6 +373,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     suspend fun recordUnfavorite(submissionId: String) {
         if (submissionId.isBlank()) return
         val cleanId = submissionId.trim()
+        val subKey = CompactBinaryCodec.submissionIdToKey(cleanId)
         mutate { cur ->
             val cleanedLog = cur.activityLog.mapNotNull { ev ->
                 if (ev.submissionId == cleanId && ev.source == RecommendationSignalSource.FAVORITED) {
@@ -448,11 +386,11 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             val seedRemoved = nextSeeds.none { it.submissionId == cleanId }
             cur.copy(seeds = nextSeeds, activityLog = cleanedLog) to {
                 if (seedRemoved) {
-                    seedDao.deleteByKeySync("sub:$cleanId")
+                    seedDao.deleteByIdSync(subKey)
                 }
-                val favRows = actDao.getBySubmissionAndSourceSync(cleanId, RecommendationSignalSource.FAVORITED.ordinal)
+                val favRows = actDao.getBySubmissionAndSourceSync(subKey, RecommendationSignalSource.FAVORITED.ordinal)
                 for (row in favRows) {
-                    if (row.dwellMs > 0L) {
+                    if (row.dwellMs > 0) {
                         actDao.upsertSync(row.copy(sourceOrd = RecommendationSignalSource.HISTORY.ordinal))
                     } else {
                         actDao.deleteByIdSync(row.id)
@@ -470,6 +408,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         if (username.isBlank()) return
         val slug = LocalRecommendationEngine.canonicalArtistKey(username)
         if (slug.isEmpty()) return
+        val watchKey = CompactBinaryCodec.stableNegativeKey("watch:$slug")
         mutate { cur ->
             val nextSeeds = LocalRecommendationEngine.updateWatchedArtist(
                 existing = cur.seeds,
@@ -487,7 +426,7 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
                 if (watched && added != null) {
                     seedDao.upsertSync(toSeedEntity(added))
                 } else {
-                    seedDao.deleteByKeySync("watch:$slug")
+                    seedDao.deleteByIdSync(watchKey)
                 }
             }
         }
@@ -502,7 +441,6 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
             } else {
                 cur.suppressedTags.filterNot { it == clean }
             }
-            // Marking a tag as avoided also removes it from custom preferred tags so intent stays coherent.
             val nextCustom = if (suppressed) {
                 cur.customTags.filterNot { it.tag == clean }
             } else {
@@ -589,7 +527,6 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
                 weight = clamped,
                 addedAtMs = prev?.addedAtMs?.takeIf { it > 0L } ?: nowMs
             )
-            // Adding a tag as a custom preference also un-suppresses it so the user's explicit intent wins.
             val nextState = cur.copy(
                 customTags = (listOf(nextItem) + filtered).take(CustomTagPreference.MAX_CUSTOM_TAGS),
                 suppressedTags = cur.suppressedTags.filterNot { it == clean }
@@ -669,11 +606,12 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
     suspend fun removeSubmissions(ids: Collection<String>) {
         val cleanIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (cleanIds.isEmpty()) return
+        val keyIds = cleanIds.map { CompactBinaryCodec.submissionIdToKey(it) }
         mutate { cur ->
             val nextSeeds = LocalRecommendationEngine.removeBySubmissionIds(cur.seeds, cleanIds)
             cur.copy(seeds = nextSeeds) to {
-                cleanIds.chunked(200).forEach { batch ->
-                    seedDao.deleteBySubmissionIdsSync(batch)
+                keyIds.chunked(200).forEach { batch ->
+                    seedDao.deleteByIdsSync(batch)
                 }
             }
         }
@@ -696,15 +634,13 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
                     }
                     db.reclaimSpace()
                 }
-                runCatching { legacyFile().delete() }
             }
         }
         _stateRevision.update { it + 1L }
     }
 
     companion object {
-        private const val LEGACY_FILE_NAME = "recommendation_signals_v1.json"
-        private const val PREF_KEY_BUNDLE = "rec_prefs_bundle_v1"
+        private const val PREF_KEY_BUNDLE = "rec_prefs_bundle_v3"
 
         /** Unlimited capacity marker (0 = unlimited in UI/insights; eviction governed by Local Cache Limit). */
         const val MAX_RECORDS = 0

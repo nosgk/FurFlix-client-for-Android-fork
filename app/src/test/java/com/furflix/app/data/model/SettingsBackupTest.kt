@@ -255,4 +255,50 @@ class SettingsBackupTest {
         assertEquals("DCIM/Art", SettingsBackup.sanitizeDownloadFolder("dcim/Art"))
         assertEquals("", SettingsBackup.sanitizeDownloadFolder("Movies/Bad"))
     }
+
+    @Test
+    fun importsMinimalLegacyJsonSettingsBackupCleanlyAfterV3DbUpgrade() {
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "app": "FurFlix",
+              "exportedAt": "2025-11-01T08:00:00Z",
+              "appLocale": "zh-CN",
+              "appearance": {
+                "themeId": 2,
+                "textScale": 1.1
+              },
+              "browsing": {
+                "viewMode": "MASONRY",
+                "gridColumns": 3,
+                "galleryStyle": {
+                  "style": "TWITTER",
+                  "scope": "GLOBAL"
+                }
+              },
+              "filters": {
+                "nsfwEnabled": true,
+                "mutedWords": ["ai_art"]
+              },
+              "recommendation": {
+                "explorationLevel": "balanced",
+                "customTags": [{ "tag": "dragon", "weight": 2.0 }]
+              }
+            }
+        """.trimIndent()
+        val parsed = SettingsBackup.decodeJson(legacyJson)
+        assertTrue(parsed is SettingsBackupParseResult.Success)
+        val backup = (parsed as SettingsBackupParseResult.Success).backup
+        assertEquals("zh-CN", backup.appLocale)
+        assertEquals(2, backup.appearance?.themeId)
+        assertEquals(GalleryPresentationStyle.TWITTER, backup.browsing?.galleryStyle?.style)
+        assertEquals(
+            GalleryStyleConfig.DEFAULT_TWITTER_HORIZONTAL_PADDING_DP,
+            backup.browsing?.galleryStyle?.twitterHorizontalPaddingDp
+        )
+        assertEquals(listOf("ai_art"), backup.filters?.mutedWords)
+        assertEquals("dragon", backup.recommendation?.customTags?.first()?.tag)
+        assertNull(backup.collectedFavorites)
+        assertNull(backup.playlists)
+    }
 }

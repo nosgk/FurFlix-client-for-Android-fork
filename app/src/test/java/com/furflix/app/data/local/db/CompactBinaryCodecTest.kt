@@ -236,4 +236,54 @@ class CompactBinaryCodecTest {
             assertEquals(statsB.rating, decB.rating)
         }
     }
+
+    @Test
+    fun `v3 user visit, known-id thumbnail, stories URL template, and integer keys work cleanly`() {
+        val interner = CompactBinaryCodec.MemoryStringInterner()
+        val postKey = CompactBinaryCodec.submissionIdToKey("62808216")
+        assertEquals(62808216L, postKey)
+        assertTrue(CompactBinaryCodec.stableNegativeKey("watch:fox") < 0L)
+        assertTrue(CompactBinaryCodec.stablePositiveKey("author::series") >= 0L)
+
+        // Same-ID thumbnail drops postId bytes completely
+        val stats = CardStats(
+            views = 999,
+            favorites = 123,
+            title = "Story Cover",
+            author = "Sini",
+            authorUsername = "xsini",
+            thumbnailUrl = "https://t.furaffinity.net/62808216@600-1761777855.jpg",
+            rating = "Adult",
+            visited = true
+        )
+        val encWithKnownId = CompactBinaryCodec.encodeCardStats(stats, interner, knownSubmissionId = postKey)
+        val decWithKnownId = CompactBinaryCodec.decodeCardStats(
+            bytes = encWithKnownId,
+            visited = true,
+            favorited = false,
+            fetchedAt = 0L,
+            interner = interner,
+            knownSubmissionId = postKey
+        )
+        assertEquals(stats.thumbnailUrl, decWithKnownId.thumbnailUrl)
+
+        // UserVisit standard avatar shrinks into a tiny payload
+        val visitBlob = CompactBinaryCodec.encodeUserVisit(
+            usernameKey = "xsini",
+            username = "xsini",
+            displayName = "Sini",
+            avatarUrl = "https://a.furaffinity.net/xsini.gif"
+        )
+        val decodedVisit = CompactBinaryCodec.decodeUserVisit(visitBlob, "xsini")
+        assertEquals("xsini", decodedVisit.username)
+        assertEquals("Sini", decodedVisit.displayName)
+        assertEquals("https://a.furaffinity.net/xsini.gif", decodedVisit.avatarUrl)
+        assertTrue("Expected compact user visit blob (${visitBlob.size}B) <= 12B", visitBlob.size <= 12)
+
+        // FA stories download URL template round-trip
+        val storyUrl = "https://d.furaffinity.net/download/art/xsini/stories/1761777855/1761777698.xsini_monster_hunter.pdf"
+        val encStory = CompactBinaryCodec.encodeCompactUrl(storyUrl)
+        assertEquals(storyUrl, CompactBinaryCodec.decodeCompactUrl(encStory))
+        assertTrue("Expected story URL (${encStory.size}B) < 55% of raw (${storyUrl.length}B)", encStory.size < storyUrl.length * 0.55)
+    }
 }

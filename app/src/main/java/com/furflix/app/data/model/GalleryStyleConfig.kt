@@ -138,7 +138,7 @@ data class GalleryStyleConfig(
     companion object {
         const val DEFAULT_TWITTER_HORIZONTAL_PADDING_DP = 16
         const val MIN_TWITTER_HORIZONTAL_PADDING_DP = 0
-        const val MAX_TWITTER_HORIZONTAL_PADDING_DP = 96
+        const val MAX_TWITTER_HORIZONTAL_PADDING_DP = 320
 
         const val DEFAULT_TWITTER_MEDIA_SCALE = 1.0f
         const val MIN_TWITTER_MEDIA_SCALE = 0.55f
@@ -150,6 +150,10 @@ data class GalleryStyleConfig(
 
         /** Avatar (40dp) + gutter spacing (10dp) inside the Twitter card row. */
         private const val AVATAR_GUTTER_DP = 50f
+        /** Comfortable internal left/right card padding inside the outer screen-edge margin. */
+        private const val INNER_CARD_PADDING_DP = 12f
+        /** Minimum total column width so narrow phones never collapse the content area. */
+        private const val MIN_CARD_WIDTH_DP = 220f
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -195,18 +199,19 @@ data class GalleryStyleConfig(
             val userPad = clean.twitterHorizontalPaddingDp.toFloat()
             val scale = clean.twitterMediaScale
 
-            val adaptiveMaxCardW = if (clean.twitterAdaptiveSize) {
-                // Comfortable centered reading column on high-DPI phones (440-600dp) and tablets
-                val baseCap = if (safeScreenW >= 600f) 540f else 460f
-                min(safeScreenW, (baseCap * scale.coerceAtLeast(1.0f)).coerceAtMost(safeScreenW))
+            // Outer gallery margin from left/right screen edges:
+            // - Always responds monotonically to every dp of the user's side-margin slider.
+            // - When adaptive high-DPI sizing is enabled on wide screens (> 460dp), adds gentle
+            //   base centering margin on top while still letting the slider shift the gallery immediately.
+            val adaptiveExtraMargin = if (clean.twitterAdaptiveSize && safeScreenW > 460f) {
+                ((safeScreenW - 460f) / 2f).coerceAtMost(140f)
             } else {
-                safeScreenW
+                0f
             }
-
-            // Clamp effective side padding so the content column never collapses on narrow screens
-            val maxAllowedPad = ((adaptiveMaxCardW - AVATAR_GUTTER_DP - 150f) / 2f).coerceAtLeast(8f)
-            val effectivePad = userPad.coerceAtMost(maxAllowedPad)
-            val columnWidthDp = (adaptiveMaxCardW - effectivePad * 2f - AVATAR_GUTTER_DP).coerceAtLeast(150f)
+            val maxAllowedOuterMargin = ((safeScreenW - MIN_CARD_WIDTH_DP) / 2f).coerceAtLeast(0f)
+            val effectiveOuterMargin = (adaptiveExtraMargin + userPad).coerceIn(0f, maxAllowedOuterMargin)
+            val effectiveCardWidth = (safeScreenW - effectiveOuterMargin * 2f).coerceAtLeast(MIN_CARD_WIDTH_DP)
+            val columnWidthDp = (effectiveCardWidth - INNER_CARD_PADDING_DP * 2f - AVATAR_GUTTER_DP).coerceAtLeast(140f)
 
             // Base media width follows user scale; when adaptive is on, high-DPI wide columns also cap media width
             val adaptiveMediaWidthCap = if (clean.twitterAdaptiveSize) {
@@ -222,7 +227,6 @@ data class GalleryStyleConfig(
             val pctFraction = clean.twitterMaxMediaHeightPercent / 100f
             val viewportHeightCap = safeScreenH * pctFraction
             val maxMediaH = if (clean.twitterAdaptiveSize) {
-                // On high-DPI screens with huge dp height (e.g. 1050dp+), also keep a sensible absolute dp ceiling
                 min(viewportHeightCap, 480f * scale)
             } else {
                 viewportHeightCap
@@ -234,8 +238,8 @@ data class GalleryStyleConfig(
             }
 
             return TwitterMediaLayout(
-                cardMaxWidthDp = adaptiveMaxCardW,
-                horizontalPaddingDp = effectivePad,
+                cardMaxWidthDp = effectiveCardWidth,
+                horizontalPaddingDp = effectiveOuterMargin,
                 mediaWidthDp = mediaW,
                 mediaHeightDp = mediaH
             )

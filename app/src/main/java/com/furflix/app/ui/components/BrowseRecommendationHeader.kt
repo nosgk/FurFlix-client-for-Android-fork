@@ -7,8 +7,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,22 +21,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.furflix.app.R
 import com.furflix.app.data.model.BrowseFeedMode
 import com.furflix.app.data.model.RecommendationFeedStatus
+import com.furflix.app.data.model.RecommendationTypeFilter
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.liquidGlassChip
 import com.furflix.app.ui.theme.ChipBackground
@@ -41,10 +55,11 @@ import com.furflix.app.ui.theme.ChipBorder
 
 /**
  * Inline header for the Browse tab when on-device personalized recommendations are enabled:
- * toggles between "For you" and standard "All" browsing, displays the local profile status,
- * exposes a one-tap refresh action, and hosts the cache-restored hint so it never overlaps
- * the segmented control.
+ * toggles between "For you", "Following", and "All", displays the local profile status,
+ * exposes a multi-select content-type filter on the right of the local recommendation bar,
+ * and hosts the cache-restored hint.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowseRecommendationHeader(
     mode: BrowseFeedMode,
@@ -53,12 +68,15 @@ fun BrowseRecommendationHeader(
     restoredFromCache: Boolean,
     onModeChange: (BrowseFeedMode) -> Unit,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedTypes: Set<RecommendationTypeFilter> = emptySet(),
+    onSelectedTypesChange: ((Set<RecommendationTypeFilter>) -> Unit)? = null
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val forYouLabel = stringResource(R.string.browse_mode_for_you)
     val followingLabel = stringResource(R.string.browse_mode_following)
     val latestAllLabel = stringResource(R.string.browse_mode_all)
+    var showTypeFilterDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -102,6 +120,7 @@ fun BrowseRecommendationHeader(
                 )
                 else -> stringResource(R.string.browse_rec_active_local)
             }
+            val activeTypeCount = if (selectedTypes.size == RecommendationTypeFilter.entries.size) 0 else selectedTypes.size
             val pillShape = RoundedCornerShape(12.dp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -120,7 +139,7 @@ fun BrowseRecommendationHeader(
                                 .border(1.dp, ChipBorder, pillShape)
                         }
                     )
-                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
@@ -137,20 +156,49 @@ fun BrowseRecommendationHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !isLoading,
-                    modifier = Modifier.size(28.dp)
+                Spacer(modifier = Modifier.width(6.dp))
+                // 作品类型多选筛选按钮（替代原刷新按钮）
+                val filterActive = activeTypeCount > 0
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (filterActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        )
+                        .clickable(enabled = !isLoading) {
+                            if (onSelectedTypesChange != null) {
+                                showTypeFilterDialog = true
+                            } else {
+                                onRefresh()
+                            }
+                        }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = stringResource(R.string.cd_refresh_recommendations),
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = stringResource(R.string.cd_filter_recommendation_types),
                         tint = if (isLoading) {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        } else {
+                        } else if (filterActive) {
                             MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (filterActive) {
+                            stringResource(R.string.browse_rec_type_filter_count, activeTypeCount)
+                        } else {
+                            stringResource(R.string.browse_rec_type_filter_all)
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = if (filterActive) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (filterActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
             }
@@ -190,4 +238,90 @@ fun BrowseRecommendationHeader(
             }
         }
     }
+
+    if (showTypeFilterDialog && onSelectedTypesChange != null) {
+        var draft by remember(selectedTypes) { mutableStateOf(selectedTypes) }
+        AlertDialog(
+            onDismissRequest = { showTypeFilterDialog = false },
+            title = { Text(stringResource(R.string.browse_rec_type_filter_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.browse_rec_type_filter_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isAll = draft.isEmpty() || draft.size == RecommendationTypeFilter.entries.size
+                        FilterChip(
+                            selected = isAll,
+                            onClick = { draft = emptySet() },
+                            label = { Text(stringResource(R.string.browse_rec_type_filter_all)) },
+                            leadingIcon = if (isAll) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                        RecommendationTypeFilter.entries.forEach { type ->
+                            val picked = type in draft && draft.size < RecommendationTypeFilter.entries.size
+                            FilterChip(
+                                selected = picked,
+                                onClick = {
+                                    draft = if (type in draft) {
+                                        draft - type
+                                    } else {
+                                        val next = draft + type
+                                        if (next.size == RecommendationTypeFilter.entries.size) emptySet() else next
+                                    }
+                                },
+                                label = { Text(recommendationTypeLabel(type)) },
+                                leadingIcon = if (picked) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showTypeFilterDialog = false
+                        onSelectedTypesChange(draft)
+                    }
+                ) {
+                    Text(stringResource(R.string.action_apply))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTypeFilterDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun recommendationTypeLabel(type: RecommendationTypeFilter): String = when (type) {
+    RecommendationTypeFilter.ART -> stringResource(R.string.filter_type_art)
+    RecommendationTypeFilter.STORY -> stringResource(R.string.filter_type_story)
+    RecommendationTypeFilter.POETRY -> stringResource(R.string.filter_type_poetry)
+    RecommendationTypeFilter.MUSIC -> stringResource(R.string.filter_type_music)
+    RecommendationTypeFilter.FLASH -> stringResource(R.string.filter_type_flash)
+    RecommendationTypeFilter.PHOTO -> stringResource(R.string.filter_type_photo)
+    RecommendationTypeFilter.VIDEO -> stringResource(R.string.filter_type_video)
 }

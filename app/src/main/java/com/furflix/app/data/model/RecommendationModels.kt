@@ -242,14 +242,46 @@ data class LocalTagProfile(
  */
 data class RecallQueryPlan(
     val query: String,
-    val range: String = "30days",
+    val range: String = "all",
     val mode: String = "extended",
     val usesArtists: Boolean = false,
     val secondaryQuery: String = "",
-    val secondaryRange: String = "90days",
+    val secondaryRange: String = "all",
     val secondaryChannel: String = "",
     val explorationRatio: Double = ExplorationLevel.BALANCED.ratio
 )
+
+/**
+ * Multi-select submission content type filter for the local "For you" recommendation bar.
+ * Empty selection means all types enabled (unrestricted diverse feed).
+ */
+enum class RecommendationTypeFilter(val key: String) {
+    ART("art"),
+    STORY("story"),
+    POETRY("poetry"),
+    MUSIC("music"),
+    FLASH("flash"),
+    PHOTO("photo"),
+    VIDEO("video");
+
+    companion object {
+        fun applyToSearchFilters(
+            base: SearchFilters,
+            selected: Set<RecommendationTypeFilter>
+        ): SearchFilters {
+            val allEnabled = selected.isEmpty() || selected.size == entries.size
+            return base.copy(
+                typeArt = allEnabled || ART in selected,
+                typeStory = allEnabled || STORY in selected,
+                typePoetry = allEnabled || POETRY in selected,
+                typeMusic = allEnabled || MUSIC in selected,
+                typeFlash = allEnabled || FLASH in selected,
+                typePhoto = allEnabled || PHOTO in selected,
+                typeVideo = allEnabled || VIDEO in selected
+            )
+        }
+    }
+}
 
 /**
  * Optional local metadata enrichment (e.g. from cached detail pages or [CardStats])

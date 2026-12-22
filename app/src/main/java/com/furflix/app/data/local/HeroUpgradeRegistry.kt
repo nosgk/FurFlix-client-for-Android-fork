@@ -17,19 +17,11 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 跨视图原图缓存复用登记表（内存 + Room 持久化 + Coil 磁盘缓存探测）：
- *
- * 1. 详情页 / 缩放查看器 / 预取完整加载过的原图（fullUrl）按 postId 登记并落库
- *    (`furflix_history_v1.db` 的 `hero_urls` 表)，跨进程重启后依然有效；
- * 2. 返回画廊/搜索列表时，卡片不仅检查 Coil 内存缓存（原图 Bitmap 易被 30% RAM 上限逐出），
- *    还会异步探测 Coil 磁盘缓存（结果缓存在 [diskPresence]，避免滚动期重复磁盘 I/O）；
- * 3. 卡片侧以 `networkCachePolicy(CachePolicy.DISABLED)` + 卡片专属内存键从磁盘零网络
- *    解码出高清缩略图，既彻底解决"原图已缓存但画廊仍显示糊缩略图"的问题，又不污染原图 RAM 缓存、
- *    不产生任何额外网络请求。
+ * 跨视图原图缓存复用登记表（内存 + v3 Room ROWID 持久化 + Coil 磁盘缓存探测）：
  */
 object HeroUpgradeRegistry {
     private const val MAX_MEM_ENTRIES = 2048
-    private const val MAX_DB_ENTRIES = 4096
+    private const val MAX_DB_ENTRIES = 8192
 
     private val heroes = LruCache<String, String>(MAX_MEM_ENTRIES)
     private val diskPresence = ConcurrentHashMap<String, Boolean>()
@@ -57,10 +49,16 @@ object HeroUpgradeRegistry {
             runCatching {
                 val rows = FurFlixHistoryDatabase.getInstance(app).heroUrlDao().getRecentSync(MAX_MEM_ENTRIES)
                 if (rows.isNotEmpty()) {
-                    rows.asReversed().forEach { row ->
-                        val decodedUrl = CompactBinaryCodec.decodeCompactUrl(row.urlBlob)
-                        if (row.submissionId.isNotBlank() && decodedUrl.isNotBlank()) {
-                            heroes.put(row.submissionId, decodedUrl)
+                    CompactBinaryCodec.withBatchDecoder { decoder ->
+                        rows.asReversed().forEach { row ->
+                            val decodedUrl = CompactBinaryCodec.decodeCompactUrl(
+                                row.urlBlob,
+                                decoder = decoder,
+                                knownPostId = row.submissionId
+                            )
+                            if (row.submissionId > 0L && decodedUrl.isNotBlank()) {
+                                heroes.put(row.submissionId.toString(), decodedUrl)
+                            }
                         }
                     }
                     _version.value++
@@ -82,19 +80,20 @@ object HeroUpgradeRegistry {
         _version.value++
 
         val ctx = appContext ?: return
+        val keyId = CompactBinaryCodec.submissionIdToKey(cleanId)
         ioScope.launch {
             runCatching {
                 val dao = FurFlixHistoryDatabase.getInstance(ctx).heroUrlDao()
                 dao.upsertSync(
                     HeroUrlEntity(
-                        submissionId = cleanId,
-                        urlBlob = CompactBinaryCodec.encodeCompactUrl(cleanUrl),
-                        updatedAt = System.currentTimeMillis()
+                        submissionId = keyId,
+                        urlBlob = CompactBinaryCodec.encodeCompactUrl(cleanUrl, knownPostId = keyId),
+                        updatedSec = CompactBinaryCodec.msToEpochSec(System.currentTimeMillis())
                     )
                 )
                 val count = dao.countSync()
                 if (count > MAX_DB_ENTRIES) {
-                    dao.deleteOldestSync(count - MAX_DB_ENTRIES + 128)
+                    dao.deleteOldestSync(count - MAX_DB_ENTRIES + 256)
                 }
             }
         }
@@ -103,13 +102,6 @@ object HeroUpgradeRegistry {
     fun lookup(postId: String): String? =
         postId.takeIf { it.isNotBlank() }?.let { heroes.get(it) }
 
-    /**
-     * 快速同步查询已知状态：
-     * - 内存缓存命中 -> true
-     * - 已知磁盘缓存命中 -> true
-     * - 已知磁盘未命中 -> false
-     * - 未知（尚未探测磁盘）-> null（调用方可在 LaunchedEffect 中调用 [probeDiskCache]）
-     */
     fun peekCachedAvailability(context: Context, fullUrl: String): Boolean? {
         val clean = fullUrl.substringBefore('#')
         if (clean.isEmpty()) return false
@@ -121,7 +113,6 @@ object HeroUpgradeRegistry {
         return diskPresence[clean]
     }
 
-    /** 在 IO 线程探测 Coil 磁盘缓存是否持有 [fullUrl]；结果记入 [diskPresence] 避免重复 I/O。 */
     suspend fun probeDiskCache(context: Context, fullUrl: String): Boolean {
         val clean = fullUrl.substringBefore('#')
         if (clean.isEmpty()) return false
@@ -136,7 +127,6 @@ object HeroUpgradeRegistry {
         return hit
     }
 
-    /** 若卡片解码该原图时发现磁盘缓存已被逐出，立刻标记未命中并退回缩略图。 */
     fun markDiskMiss(fullUrl: String) {
         val clean = fullUrl.substringBefore('#')
         if (clean.isNotEmpty()) {

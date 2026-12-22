@@ -228,6 +228,7 @@ fun HomeScreen(
     val browseResetEpoch by viewModel.browseResetEpoch.collectAsState()
     val latestResetEpoch by viewModel.latestResetEpoch.collectAsState()
     val searchResetEpoch by viewModel.searchResetEpoch.collectAsState()
+    val recommendationTypeFilters by viewModel.recommendationTypeFilters.collectAsState()
     // 预取用的自适应列数估算；卡片自己还会按实测宽度协商，这里只是把该暖的档位暖对
     val estimatedMasonryLanes = if (gridColumnsPref <= 0) {
         (LocalConfiguration.current.screenWidthDp / 160).coerceIn(2, 5)
@@ -702,6 +703,8 @@ fun HomeScreen(
                                     restoredFromCache = false,
                                     onModeChange = viewModel::setBrowseFeedMode,
                                     onRefresh = { viewModel.loadBrowse() },
+                                    selectedTypes = recommendationTypeFilters,
+                                    onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
                                     modifier = Modifier.padding(
                                         start = gridPadding,
                                         end = gridPadding,
@@ -735,6 +738,8 @@ fun HomeScreen(
                                         restoredFromCache = false,
                                         onModeChange = viewModel::setBrowseFeedMode,
                                         onRefresh = { viewModel.loadBrowse() },
+                                        selectedTypes = recommendationTypeFilters,
+                                        onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(
@@ -768,6 +773,8 @@ fun HomeScreen(
                                         restoredFromCache = false,
                                         onModeChange = viewModel::setBrowseFeedMode,
                                         onRefresh = { viewModel.loadBrowse() },
+                                        selectedTypes = recommendationTypeFilters,
+                                        onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(
@@ -826,6 +833,8 @@ fun HomeScreen(
                                         restoredFromCache = false,
                                         onModeChange = viewModel::setBrowseFeedMode,
                                         onRefresh = { viewModel.loadBrowse() },
+                                        selectedTypes = recommendationTypeFilters,
+                                        onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(
@@ -945,6 +954,8 @@ fun HomeScreen(
                                                 restoredFromCache = tabRestoredFromCache,
                                                 onModeChange = viewModel::setBrowseFeedMode,
                                                 onRefresh = { viewModel.loadBrowse() },
+                                                selectedTypes = recommendationTypeFilters,
+                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                             )
                                         }
@@ -985,7 +996,8 @@ fun HomeScreen(
                                                         selectionActive = pageSelectionActive,
                                                         isSelected = pageSelectionActive && selection.ids.contains(submission.id),
                                                         onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
-                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                        onAuthorClick = { onNavigateToUser(it) },
+                                                        onFavoriteClick = { viewModel.toggleFavorite(submission.id) }
                                                     )
                                                 }
                                             }
@@ -1108,7 +1120,9 @@ fun HomeScreen(
                                                 isLoading = tabIsLoading,
                                                 restoredFromCache = tabRestoredFromCache,
                                                 onModeChange = viewModel::setBrowseFeedMode,
-                                                onRefresh = { viewModel.loadBrowse() }
+                                                onRefresh = { viewModel.loadBrowse() },
+                                                selectedTypes = recommendationTypeFilters,
+                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters
                                             )
                                         }
                                     }
@@ -1293,7 +1307,9 @@ fun HomeScreen(
                                                 isLoading = tabIsLoading,
                                                 restoredFromCache = tabRestoredFromCache,
                                                 onModeChange = viewModel::setBrowseFeedMode,
-                                                onRefresh = { viewModel.loadBrowse() }
+                                                onRefresh = { viewModel.loadBrowse() },
+                                                selectedTypes = recommendationTypeFilters,
+                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters
                                             )
                                         }
                                     }
@@ -1931,7 +1947,8 @@ fun HomeScreen(
                                                         selectionActive = pageSelectionActive,
                                                         isSelected = pageSelectionActive && selection.ids.contains(submission.id),
                                                         onLongClick = { SelectionStore.toggle(pageSource, submission.id) },
-                                                        onAuthorClick = { onNavigateToUser(it) }
+                                                        onAuthorClick = { onNavigateToUser(it) },
+                                                        onFavoriteClick = { viewModel.toggleFavorite(submission.id) }
                                                     )
                                                 }
                                             }

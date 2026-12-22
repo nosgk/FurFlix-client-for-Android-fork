@@ -15,12 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Persistent + in-memory cache of resolved comic/story series link tables.
+ * v3 Persistent + in-memory cache of resolved comic/story series link tables.
  *
- * Keyed via `comic_series_members(post_id -> series_key)` so opening ANY chapter/page
- * belonging to a previously resolved series hits the cached ordered link list instantly
- * without re-crawling FurAffinity. Tapping the reader's Refresh button invalidates the
- * cached series and forces a live re-resolution.
+ * Keyed via integer ROWID `comic_series_members(post_id: Long -> series_id: Long)` so opening
+ * ANY chapter/page belonging to a previously resolved series hits the cached ordered link list
+ * instantly with minimal disk footprint.
  */
 class ComicSeriesCache private constructor(private val appContext: Context) {
 
@@ -28,14 +27,14 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
     private val dao = db.comicSeriesDao()
     private val interner = DbStringInterner.getInstance(appContext)
     private val memLock = Any()
-    private val memBySeriesKey = object : LinkedHashMap<String, CachedSeriesEntry>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSeriesEntry>?): Boolean =
+    private val memBySeriesId = object : LinkedHashMap<Long, CachedSeriesEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedSeriesEntry>?): Boolean =
             size > MAX_MEMORY_ENTRIES
     }
-    private val postToSeriesKey = HashMap<String, String>()
+    private val postToSeriesId = HashMap<Long, Long>()
 
     data class CachedSeriesEntry(
-        val seriesKey: String,
+        val seriesId: Long,
         val state: ComicSeriesResolveState,
         val updatedAtMs: Long
     )
@@ -43,22 +42,24 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
     suspend fun lookupByPostId(postId: String): ComicSeriesResolveState? = withContext(Dispatchers.IO) {
         val cleanId = postId.trim()
         if (cleanId.isEmpty()) return@withContext null
+        val postKey = CompactBinaryCodec.submissionIdToKey(cleanId)
 
         // 1. Hot in-memory check
         synchronized(memLock) {
-            val key = postToSeriesKey[cleanId]
-            val hit = key?.let { memBySeriesKey[it] }
+            val sid = postToSeriesId[postKey]
+            val hit = sid?.let { memBySeriesId[it] }
             if (hit != null && System.currentTimeMillis() - hit.updatedAtMs <= CACHE_TTL_MS) {
                 return@withContext hit.state
             }
         }
 
-        // 2. Room DB lookup (compressed binary blob)
+        // 2. Room v3 DB lookup (integer ROWID + compressed binary blob)
         runCatching {
             interner.ensureLoaded()
-            val seriesKey = dao.findSeriesKeyByPostIdSync(cleanId) ?: return@withContext null
-            val row = dao.getSeriesSync(seriesKey) ?: return@withContext null
-            if (System.currentTimeMillis() - row.updatedAt > CACHE_TTL_MS) {
+            val seriesId = dao.findSeriesIdByPostIdSync(postKey) ?: return@withContext null
+            val row = dao.getSeriesSync(seriesId) ?: return@withContext null
+            val updatedAtMs = CompactBinaryCodec.epochSecToMs(row.updatedSec)
+            if (System.currentTimeMillis() - updatedAtMs > CACHE_TTL_MS) {
                 return@withContext null
             }
             val decoded = CompactBinaryCodec.decodeSeriesCache(row.payload, interner) ?: return@withContext null
@@ -92,8 +93,8 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
                 matchedFolderName = decoded.matchedFolderName
             )
             synchronized(memLock) {
-                memBySeriesKey[seriesKey] = CachedSeriesEntry(seriesKey, resolved, row.updatedAt)
-                pages.forEach { postToSeriesKey[it.id] = seriesKey }
+                memBySeriesId[seriesId] = CachedSeriesEntry(seriesId, resolved, updatedAtMs)
+                pages.forEach { postToSeriesId[CompactBinaryCodec.submissionIdToKey(it.id)] = seriesId }
             }
             resolved
         }.onFailure { e ->
@@ -103,16 +104,18 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
 
     suspend fun save(state: ComicSeriesResolveState) = withContext(Dispatchers.IO) {
         if (state.pages.size < 2) return@withContext
-        val now = System.currentTimeMillis()
+        val nowMs = System.currentTimeMillis()
+        val nowSec = CompactBinaryCodec.msToEpochSec(nowMs)
         val firstId = state.pages.first().id.trim()
         val authorSlug = state.pages.firstNotNullOfOrNull { it.authorUsername.trim().takeIf { u -> u.isNotEmpty() } }
             ?: state.author.trim().lowercase()
         val normTitle = ComicSeriesParser.normalizeSeriesKey(state.seriesTitle)
-        val seriesKey = if (normTitle.isNotEmpty() && authorSlug.isNotEmpty()) {
+        val rawSeriesKey = if (normTitle.isNotEmpty() && authorSlug.isNotEmpty()) {
             "$authorSlug::$normTitle"
         } else {
             "series::$firstId"
         }
+        val seriesId = CompactBinaryCodec.stablePositiveKey(rawSeriesKey)
 
         val pageRecords = state.pages.mapIndexed { idx, sub ->
             val parsed = ComicSeriesParser.parseTitleSeries(sub.title)
@@ -144,19 +147,18 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
             val payload = CompactBinaryCodec.encodeSeriesCache(cachedRecord, interner)
             val members = pageRecords.map { p ->
                 ComicSeriesMemberEntity(
-                    postId = p.id,
-                    seriesKey = seriesKey,
-                    updatedAt = now
+                    postId = CompactBinaryCodec.submissionIdToKey(p.id),
+                    seriesId = seriesId,
+                    updatedSec = nowSec
                 )
             }
             db.runInTransaction {
-                dao.deleteMembersBySeriesSync(seriesKey)
+                dao.deleteMembersBySeriesSync(seriesId)
                 dao.upsertSeriesSync(
                     ComicSeriesCacheEntity(
-                        seriesKey = seriesKey,
-                        updatedAt = now,
-                        pageCount = pageRecords.size,
-                        isStory = if (state.isStorySeries) 1 else 0,
+                        seriesId = seriesId,
+                        updatedSec = nowSec,
+                        metaFlags = ComicSeriesCacheEntity.packMetaFlags(pageRecords.size, state.isStorySeries),
                         payload = payload
                     )
                 )
@@ -164,36 +166,37 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
             }
             val cachedState = state.copy(isResolving = false, resolvedFromCache = true)
             synchronized(memLock) {
-                memBySeriesKey[seriesKey] = CachedSeriesEntry(seriesKey, cachedState, now)
-                pageRecords.forEach { postToSeriesKey[it.id] = seriesKey }
+                memBySeriesId[seriesId] = CachedSeriesEntry(seriesId, cachedState, nowMs)
+                members.forEach { postToSeriesId[it.postId] = seriesId }
             }
             StorageBudgetManager.scheduleBudgetCheck(appContext)
         }.onFailure { e ->
-            AppLog.warning("ComicSeriesCache", "Save failed for $seriesKey: ${e.javaClass.simpleName}")
+            AppLog.warning("ComicSeriesCache", "Save failed for $rawSeriesKey: ${e.javaClass.simpleName}")
         }
     }
 
     suspend fun invalidateByPostId(postId: String) = withContext(Dispatchers.IO) {
         val cleanId = postId.trim()
         if (cleanId.isEmpty()) return@withContext
-        var keyToDrop: String? = null
+        val postKey = CompactBinaryCodec.submissionIdToKey(cleanId)
+        var idToDrop: Long? = null
         synchronized(memLock) {
-            keyToDrop = postToSeriesKey.remove(cleanId)
-            if (keyToDrop != null) {
-                memBySeriesKey.remove(keyToDrop)
-                postToSeriesKey.entries.removeAll { it.value == keyToDrop }
+            idToDrop = postToSeriesId.remove(postKey)
+            if (idToDrop != null) {
+                memBySeriesId.remove(idToDrop)
+                postToSeriesId.entries.removeAll { it.value == idToDrop }
             }
         }
         runCatching {
-            val dbKey = keyToDrop ?: dao.findSeriesKeyByPostIdSync(cleanId)
-            if (dbKey != null) {
+            val dbSeriesId = idToDrop ?: dao.findSeriesIdByPostIdSync(postKey)
+            if (dbSeriesId != null) {
                 db.runInTransaction {
-                    dao.deleteMembersBySeriesSync(dbKey)
-                    dao.deleteSeriesSync(dbKey)
+                    dao.deleteMembersBySeriesSync(dbSeriesId)
+                    dao.deleteSeriesSync(dbSeriesId)
                 }
                 synchronized(memLock) {
-                    memBySeriesKey.remove(dbKey)
-                    postToSeriesKey.entries.removeAll { it.value == dbKey }
+                    memBySeriesId.remove(dbSeriesId)
+                    postToSeriesId.entries.removeAll { it.value == dbSeriesId }
                 }
             }
         }.onFailure { e ->
@@ -203,8 +206,8 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         synchronized(memLock) {
-            memBySeriesKey.clear()
-            postToSeriesKey.clear()
+            memBySeriesId.clear()
+            postToSeriesId.clear()
         }
         runCatching {
             db.runInTransaction {

@@ -152,12 +152,14 @@ data class SettingsBackup(
 
         private val prettyJson = Json {
             ignoreUnknownKeys = true
+            coerceInputValues = true
             encodeDefaults = true
             prettyPrint = true
         }
 
         private val compactJson = Json {
             ignoreUnknownKeys = true
+            coerceInputValues = true
             encodeDefaults = true
             prettyPrint = false
         }

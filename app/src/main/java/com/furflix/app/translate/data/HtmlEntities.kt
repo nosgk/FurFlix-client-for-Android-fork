@@ -25,7 +25,10 @@ object HtmlEntities {
         "amp" to "&",
         "quot" to "\"",
         "apos" to "'",
-        "nbsp" to " ",
+        "nbsp" to " ",
+        "ensp" to " ",
+        "emsp" to " ",
+        "thinsp" to " ",
         // 常见排版符号:翻译结果里高频出现
         "hellip" to "…",
         "mdash" to "—",
@@ -76,10 +79,30 @@ object HtmlEntities {
         }
 
         out = NAMED_ENTITY.replace(out) { m ->
-            NAMED[m.groupValues[1]] ?: m.value
+            NAMED[m.groupValues[1].lowercase()] ?: m.value
         }
 
         return out
+    }
+
+    /**
+     * 解码可能存在双重转义的 HTML 实体（如 FA og:title 中的 `&amp;quot;` -> `&quot;` -> `"`），
+     * 并将 NBSP (`\u00A0`) 等非常规空白归一化为普通空格，供标题/作者/目录名等纯文本展示使用。
+     */
+    fun decodeDisplayText(text: String): String {
+        if (text.isEmpty()) return text
+        var cur = text
+        repeat(2) {
+            val next = decode(cur)
+            if (next == cur) return@repeat
+            cur = next
+        }
+        return cur
+            .replace('\u00A0', ' ')
+            .replace('\u2007', ' ')
+            .replace('\u202F', ' ')
+            .replace("\uFEFF", "")
+            .trim()
     }
 
     /** 合法 Unicode 标量值:0..0x10FFFF,且不在代理区(0xD800..0xDFFF)。 */

@@ -1,6 +1,5 @@
 package com.furflix.app.ui.screens
 
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -61,7 +60,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,24 +80,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.R
 import com.furflix.app.data.local.ComicSeriesCache
-import com.furflix.app.data.local.DocFileCache
 import com.furflix.app.data.local.DownloadedMediaRegistry
 import com.furflix.app.data.model.ComicSeriesParser
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.ComicSeriesResolveState
 import com.furflix.app.data.remote.ComicSeriesResolver
 import com.furflix.app.data.repository.FurRepository
+import com.furflix.app.translate.data.HtmlEntities
+import com.furflix.app.ui.components.DocumentChapterItem
+import com.furflix.app.ui.components.DocumentViewerScreen
 import com.furflix.app.ui.components.HtmlTextView
+import com.furflix.app.ui.components.PdfViewerScreen
 import com.furflix.app.ui.components.ProgressiveImageContent
-import com.furflix.app.ui.components.SplicedStoryChapter
-import com.furflix.app.ui.components.SplicedStoryReaderScreen
 import com.furflix.app.ui.components.ZoomableImageViewer
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.FA_Accent
 import com.furflix.app.utils.DocumentTextExtractor
-import com.furflix.app.utils.PdfTextExtractor
 import com.furflix.app.viewmodel.MainViewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -112,13 +109,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Immersive vertical waterfall comic & spliced Story ("store") series reader.
+ * Immersive vertical waterfall comic & Story ("store") series reader.
  *
  * - Caches resolved series link tables in [ComicSeriesCache] for instant re-opening, with an
  *   in-page Refresh button to invalidate and re-crawl live;
  * - Automatically detects & repairs duplicate/self/swapped/broken description links;
- * - Automatically switches to [SplicedStoryReaderScreen] for Story/Document ("store") series,
- *   downloading & splicing all chapters with ornamental "下面是 xxx" dividers and TOC;
+ * - Automatically routes Story/Document ("store") series into the self-developed ReadEra-style
+ *   [DocumentViewerScreen] with paged/scroll reading, chapter TOC, inline images, and v3 progress;
  * - Provides responsive bottom scrubber navigation and fullscreen pinch-to-zoom for image comics.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -180,97 +177,142 @@ fun ComicWaterfallReaderScreen(
 
     val pages = resolveState.pages
 
-    // ── Story ("store") Series Mode: Download & Splice in Self-Developed Document Reader ──
-    val storyChaptersById = remember(startPostId, refreshEpoch) { mutableStateMapOf<String, SplicedStoryChapter>() }
+    // ── Story ("store") Series Mode: Self-Developed ReadEra-style DocumentViewerScreen ──
+    var activeStoryPostId by remember(startPostId) { mutableStateOf(startPostId) }
+    var loadingChapterPostId by remember(startPostId) { mutableStateOf<String?>(null) }
+    var pdfFallbackTarget by remember(startPostId) { mutableStateOf<Pair<String, String>?>(null) }
 
-    LaunchedEffect(resolveState.isStorySeries, pages.map { it.id }, refreshEpoch) {
-        if (!resolveState.isStorySeries || pages.isEmpty()) return@LaunchedEffect
-        val forceRefresh = refreshEpoch > 0
+    val activeStoryIndex = remember(pages, activeStoryPostId) {
+        val byActive = pages.indexOfFirst { it.id == activeStoryPostId }
+        if (byActive >= 0) byActive
+        else pages.indexOfFirst { it.id == startPostId }.coerceAtLeast(0)
+    }
+    val activeStoryStub = pages.getOrNull(activeStoryIndex)
+    val activeStoryResolved = activeStoryStub?.let { submissionDetails[it.id] ?: it }
 
-        // Download current starting chapter first so reading begins immediately, then the rest in order
-        val startIdx = pages.indexOfFirst { it.id == startPostId }.coerceAtLeast(0)
-        val downloadOrder = buildList {
-            add(startIdx)
-            for (i in pages.indices) if (i != startIdx) add(i)
+    LaunchedEffect(resolveState.isStorySeries, activeStoryStub?.id, refreshEpoch) {
+        if (!resolveState.isStorySeries) return@LaunchedEffect
+        val stub = activeStoryStub ?: return@LaunchedEffect
+        val existing = if (refreshEpoch > 0) null else viewModel.peekSubmission(stub.id)
+        val needsFetch = existing == null ||
+            (existing.fileUrl.isBlank() && existing.storyText.isBlank() && existing.description.isBlank())
+        if (needsFetch) {
+            loadingChapterPostId = stub.id
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching { repository.getSubmission(stub.id, loadStoryText = true) }.getOrNull()
+            }
+            if (fetched != null) {
+                viewModel.cacheResolvedSubmission(fetched)
+            }
+            if (loadingChapterPostId == stub.id) {
+                loadingChapterPostId = null
+            }
         }
-
-        for (idx in downloadOrder) {
-            val stub = pages.getOrNull(idx) ?: continue
-            val existing = storyChaptersById[stub.id]
-            if (existing != null && !existing.isLoading && !existing.failed) continue
-            storyChaptersById[stub.id] = SplicedStoryChapter(
-                postId = stub.id,
-                chapterIndex = idx,
-                title = stub.title,
-                isLoading = true
-            )
-            val loaded = loadSplicedStoryChapter(
-                context = context,
-                repository = repository,
-                viewModel = viewModel,
-                stub = stub,
-                chapterIndex = idx,
-                forceRefresh = forceRefresh
-            )
-            storyChaptersById[stub.id] = loaded
-            delay(90L)
+        // Politely warm metadata for the next chapter so chapter-to-chapter turning is instant
+        val nextStub = pages.getOrNull(activeStoryIndex + 1)
+        if (nextStub != null) {
+            val nextExisting = viewModel.peekSubmission(nextStub.id)
+            if (nextExisting == null || (nextExisting.fileUrl.isBlank() && nextExisting.storyText.isBlank())) {
+                withContext(Dispatchers.IO) {
+                    runCatching { repository.getSubmission(nextStub.id, loadStoryText = true) }
+                        .getOrNull()
+                        ?.let { viewModel.cacheResolvedSubmission(it) }
+                }
+            }
         }
     }
 
-    if (resolveState.isStorySeries && pages.isNotEmpty()) {
-        val orderedChapters = pages.mapIndexed { idx, stub ->
-            val cached = storyChaptersById[stub.id]
-            cached?.copy(chapterIndex = idx) ?: SplicedStoryChapter(
-                postId = stub.id,
-                chapterIndex = idx,
-                title = stub.title,
-                isLoading = true
+    if (resolveState.isStorySeries && pages.isNotEmpty() && activeStoryResolved != null) {
+        val pdfTarget = pdfFallbackTarget
+        if (pdfTarget != null) {
+            PdfViewerScreen(
+                pdfUrl = pdfTarget.first,
+                title = pdfTarget.second,
+                onClose = { pdfFallbackTarget = null }
             )
+            return
         }
-        val downloadedCount = orderedChapters.count { !it.isLoading }
-        val initialChapterIdx = pages.indexOfFirst { it.id == startPostId }.coerceAtLeast(0)
 
-        SplicedStoryReaderScreen(
-            seriesTitle = resolveState.seriesTitle,
-            author = resolveState.author,
-            chapters = orderedChapters,
-            initialChapterIndex = initialChapterIdx,
-            isResolvingSeries = resolveState.isResolving,
-            downloadedCount = downloadedCount,
-            totalToDownload = orderedChapters.size,
-            resolvedFromCache = resolveState.resolvedFromCache,
-            autoCorrectedLinks = resolveState.autoCorrectedLinks,
-            onBack = onBack,
-            onRefresh = {
-                storyChaptersById.clear()
-                refreshEpoch++
-            },
-            onRetryChapter = { postId ->
-                val idx = pages.indexOfFirst { it.id == postId }
-                val stub = pages.getOrNull(idx) ?: return@SplicedStoryReaderScreen
-                scope.launch {
-                    storyChaptersById[postId] = SplicedStoryChapter(
-                        postId = postId,
-                        chapterIndex = idx,
-                        title = stub.title,
-                        isLoading = true
-                    )
-                    storyChaptersById[postId] = loadSplicedStoryChapter(
-                        context = context,
-                        repository = repository,
-                        viewModel = viewModel,
-                        stub = stub,
-                        chapterIndex = idx,
-                        forceRefresh = true
+        val chapterItems = remember(pages, submissionDetails) {
+            pages.map { p ->
+                val rich = submissionDetails[p.id] ?: p
+                DocumentChapterItem(
+                    postId = p.id,
+                    title = HtmlEntities.decodeDisplayText(rich.title.ifBlank { "#${p.id}" }),
+                    fileUrl = rich.fileUrl,
+                    initialText = rich.storyText,
+                    coverUrl = rich.fullImageUrl.ifBlank { rich.thumbnailUrl }.ifBlank { null }
+                )
+            }
+        }
+
+        val activeTitle = HtmlEntities.decodeDisplayText(
+            activeStoryResolved.title.ifBlank { resolveState.seriesTitle.ifBlank { "#${activeStoryResolved.id}" } }
+        )
+        val activeFileUrl = activeStoryResolved.fileUrl
+        val activeExt = activeStoryResolved.fileExt.trim().lowercase(Locale.ROOT).ifEmpty {
+            activeFileUrl.substringBefore('?').substringBefore('#')
+                .substringAfterLast('.', "").lowercase(Locale.ROOT)
+        }
+        val activeInitialText = remember(activeStoryResolved.id, activeStoryResolved.storyText, activeFileUrl, activeStoryResolved.description) {
+            when {
+                activeStoryResolved.storyText.isNotBlank() -> activeStoryResolved.storyText
+                activeFileUrl.isBlank() && activeStoryResolved.description.isNotBlank() ->
+                    DocumentTextExtractor.htmlToParagraphs(activeStoryResolved.description).joinToString("\n\n")
+                else -> ""
+            }
+        }
+        val activeCoverUrl = activeStoryResolved.fullImageUrl
+            .ifBlank { activeStoryResolved.thumbnailUrl }
+            .ifBlank { null }
+        val isFetchingActiveDetail = loadingChapterPostId == activeStoryResolved.id &&
+            activeFileUrl.isBlank() && activeInitialText.isBlank()
+
+        if (isFetchingActiveDetail) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0A0D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = FA_Accent)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = activeTitle,
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 24.dp)
                     )
                 }
-            },
-            onOpenPostDetail = onOpenPostDetail,
-            onNavigateToUser = {
-                val slug = pages.firstOrNull()?.authorUsername?.ifBlank { resolveState.author } ?: resolveState.author
-                if (slug.isNotBlank()) onNavigateToUser(slug)
             }
-        )
+        } else {
+            DocumentViewerScreen(
+                title = activeTitle,
+                fileUrl = activeFileUrl,
+                initialText = activeInitialText,
+                onClose = onBack,
+                sourceLabel = activeExt.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT)
+                    ?: HtmlEntities.decodeDisplayText(resolveState.seriesTitle).takeIf { it.isNotBlank() },
+                coverUrl = activeCoverUrl,
+                chapters = chapterItems,
+                currentChapterIndex = activeStoryIndex,
+                onSelectChapter = { idx ->
+                    pages.getOrNull(idx)?.let { picked ->
+                        activeStoryPostId = picked.id
+                    }
+                },
+                onSwitchToPdfPages = if (activeExt == "pdf" && activeFileUrl.isNotBlank()) {
+                    { pdfFallbackTarget = activeFileUrl to activeTitle }
+                } else {
+                    null
+                },
+                onRefreshSeries = { refreshEpoch++ },
+                isResolvingSeries = resolveState.isResolving
+            )
+        }
         return
     }
 
@@ -430,7 +472,8 @@ fun ComicWaterfallReaderScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = resolveState.seriesTitle.ifBlank { stringResource(R.string.comic_reader_title_fallback) },
+                                text = HtmlEntities.decodeDisplayText(resolveState.seriesTitle)
+                                    .ifBlank { stringResource(R.string.comic_reader_title_fallback) },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
@@ -676,7 +719,7 @@ fun ComicWaterfallReaderScreen(
                                 modifier = Modifier.width(26.dp)
                             )
                             Text(
-                                text = item.title.ifBlank { "#${item.id}" },
+                                text = HtmlEntities.decodeDisplayText(item.title).ifBlank { "#${item.id}" },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (active) Color.White else Color.White.copy(alpha = 0.85f),
                                 maxLines = 1,
@@ -688,129 +731,6 @@ fun ComicWaterfallReaderScreen(
                 }
             }
         }
-    }
-}
-
-/**
- * Downloads and parses a single Story ("store") submission into paragraphs & optional embedded media
- * so [SplicedStoryReaderScreen] can stitch all works seamlessly inside the self-developed reader.
- */
-private suspend fun loadSplicedStoryChapter(
-    context: Context,
-    repository: FurRepository,
-    viewModel: MainViewModel,
-    stub: Submission,
-    chapterIndex: Int,
-    forceRefresh: Boolean
-): SplicedStoryChapter = withContext(Dispatchers.IO) {
-    try {
-        val existing = if (forceRefresh) null else viewModel.peekSubmission(stub.id)
-        val needsFetch = existing == null ||
-            (existing.storyText.isBlank() && existing.fileUrl.isBlank() && existing.description.isBlank())
-        val sub = if (needsFetch) {
-            repository.getSubmission(stub.id, loadStoryText = true)?.also {
-                viewModel.cacheResolvedSubmission(it)
-            } ?: existing ?: stub
-        } else {
-            existing
-        }
-
-        val resolvedTitle = sub.title.ifBlank { stub.title }
-
-        // 1. Direct .txt story text already fetched with submission details
-        if (sub.storyText.isNotBlank()) {
-            val paras = DocumentTextExtractor.textToParagraphs(sub.storyText)
-            if (paras.isNotEmpty()) {
-                return@withContext SplicedStoryChapter(
-                    postId = sub.id,
-                    chapterIndex = chapterIndex,
-                    title = resolvedTitle,
-                    paragraphs = paras,
-                    isLoading = false,
-                    failed = false,
-                    sourceLabel = "TXT"
-                )
-            }
-        }
-
-        // 2. Downloadable document file (txt / docx / odt / rtf / pdf) via DocFileCache
-        val fileUrl = sub.fileUrl
-        val ext = sub.fileExt.trim().lowercase(Locale.ROOT).ifEmpty {
-            fileUrl.substringBefore('?').substringBefore('#')
-                .substringAfterLast('.', "").lowercase(Locale.ROOT)
-        }
-        if (fileUrl.isNotBlank() && (ext == "pdf" || DocumentTextExtractor.isSupported(ext))) {
-            val file = DocFileCache.obtain(context, fileUrl, ext.ifBlank { "bin" }) {
-                repository.fetchSubmissionFile(fileUrl)
-            }
-            if (file != null) {
-                if (ext == "pdf") {
-                    val extracted = PdfTextExtractor.extract(context, file)
-                    if (extracted != null && !extracted.isEmpty) {
-                        val paras = PdfTextExtractor.toParagraphs(extracted.pages)
-                        if (paras.isNotEmpty()) {
-                            return@withContext SplicedStoryChapter(
-                                postId = sub.id,
-                                chapterIndex = chapterIndex,
-                                title = resolvedTitle,
-                                paragraphs = paras,
-                                isLoading = false,
-                                failed = false,
-                                sourceLabel = "PDF"
-                            )
-                        }
-                    }
-                } else {
-                    val parsed = runCatching { DocumentTextExtractor.parse(ext, file.readBytes()) }.getOrNull()
-                    if (parsed != null && (parsed.paragraphs.isNotEmpty() || parsed.media.isNotEmpty())) {
-                        return@withContext SplicedStoryChapter(
-                            postId = sub.id,
-                            chapterIndex = chapterIndex,
-                            title = resolvedTitle,
-                            paragraphs = parsed.paragraphs,
-                            media = parsed.media,
-                            isLoading = false,
-                            failed = false,
-                            sourceLabel = ext.uppercase(Locale.ROOT)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Fallback: story prose written directly inside the submission description HTML
-        if (sub.description.isNotBlank()) {
-            val paras = DocumentTextExtractor.htmlToParagraphs(sub.description)
-            if (paras.isNotEmpty()) {
-                return@withContext SplicedStoryChapter(
-                    postId = sub.id,
-                    chapterIndex = chapterIndex,
-                    title = resolvedTitle,
-                    paragraphs = paras,
-                    isLoading = false,
-                    failed = false,
-                    sourceLabel = "DESC"
-                )
-            }
-        }
-
-        SplicedStoryChapter(
-            postId = sub.id,
-            chapterIndex = chapterIndex,
-            title = resolvedTitle,
-            isLoading = false,
-            failed = true
-        )
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        SplicedStoryChapter(
-            postId = stub.id,
-            chapterIndex = chapterIndex,
-            title = stub.title,
-            isLoading = false,
-            failed = true
-        )
     }
 }
 
@@ -870,7 +790,7 @@ private fun ComicWaterfallPageItem(
                 )
             }
             Text(
-                text = submission.title.ifBlank { "#${submission.id}" },
+                text = HtmlEntities.decodeDisplayText(submission.title).ifBlank { "#${submission.id}" },
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.86f),
                 maxLines = 1,
@@ -906,7 +826,7 @@ private fun ComicWaterfallPageItem(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = submission.title,
+                    text = HtmlEntities.decodeDisplayText(submission.title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White

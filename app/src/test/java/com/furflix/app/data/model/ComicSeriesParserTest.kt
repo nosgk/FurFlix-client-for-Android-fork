@@ -219,4 +219,105 @@ class ComicSeriesParserTest {
         )
         assertFalse(ComicSeriesParser.isStorySeries(artPages))
     }
+
+    @Test
+    fun `sample 1 Another 12 Days of Gutsmas matches Day 7 and Day 8 without generic folder pollution or entity artifacts`() {
+        val genericFolder = GalleryFolder(
+            id = "99",
+            name = "Bellies by Type - Sequences / Comics",
+            href = "/gallery/jakeshepherd502/folder/99/Sequences-Comics/",
+            count = 348
+        )
+        assertTrue(ComicSeriesParser.isGenericCategoryFolder(genericFolder.name))
+        assertFalse(ComicSeriesParser.isGenericCategoryFolder("Foundations of Creation"))
+
+        val day7 = Submission(
+            id = "67397419",
+            title = "&quot;Another\u00A012\u00A0Days\u00A0of\u00A0Gutsmas&quot;\u00A0-\u00A0Day\u00A07\u00A0[Christmas\u00A02026]",
+            author = "Jake Shepherd",
+            authorUsername = "jakeshepherd502",
+            folders = listOf(genericFolder)
+        )
+        val day8 = Submission(
+            id = "67407906",
+            title = "\"Another 12 Days of Gutsmas\" - Day 8 [Christmas 2026]",
+            author = "Jake Shepherd",
+            authorUsername = "jakeshepherd502",
+            folders = listOf(genericFolder)
+        )
+        val day0 = Submission(
+            id = "67300000",
+            title = "\"Another 12 Days of Gutsmas\" - Day 0 [Christmas 2026]",
+            author = "Jake Shepherd",
+            authorUsername = "jakeshepherd502"
+        )
+        val unrelatedOct = Submission(
+            id = "54111111",
+            title = "[Octummber 2023] Day 17: Rainy - &quot;Movie Night&quot;",
+            author = "Jake Shepherd",
+            authorUsername = "jakeshepherd502"
+        )
+        val unrelatedPumpkin = Submission(
+            id = "54222222",
+            title = "Pumpkin Poppers - normal alt",
+            author = "Jake Shepherd",
+            authorUsername = "jakeshepherd502"
+        )
+
+        val hint = ComicSeriesParser.detectSeriesHint(day7)
+        assertNotNull(hint)
+        assertEquals("Another 12 Days of Gutsmas", hint!!.displayTitle)
+        assertEquals(7, hint.titleSeries?.page)
+        assertNull("Generic category folder must NOT be selected as dedicated series folder", hint.matchingFolder)
+
+        assertTrue(ComicSeriesParser.matchesSeriesCandidate(day8, hint.seriesKey, "jakeshepherd502"))
+        assertTrue(ComicSeriesParser.matchesSeriesCandidate(day0, hint.seriesKey, "jakeshepherd502"))
+        assertFalse(ComicSeriesParser.matchesSeriesCandidate(unrelatedOct, hint.seriesKey, "jakeshepherd502"))
+        assertFalse(ComicSeriesParser.matchesSeriesCandidate(unrelatedPumpkin, hint.seriesKey, "jakeshepherd502"))
+
+        val sorted = ComicSeriesParser.sortSeriesSubmissions(listOf(day8, day7, day0))
+        assertEquals(listOf("67300000", "67397419", "67407906"), sorted.map { it.id })
+    }
+
+    @Test
+    fun `sample 2 Belly of the Beast and Belly of the Beast 2 link and sort as a 2-part story series`() {
+        val part1 = Submission(
+            id = "58577355",
+            title = "Belly of the Beast",
+            author = "Vorse",
+            authorUsername = "qazxswedcxswqaz3131",
+            fileType = "Story",
+            fileExt = "pdf",
+            description = """Part 2 - <a href="https://www.furaffinity.net/view/60330661/">https://www.furaffinity.net/view/60330661/</a>"""
+        )
+        val part2 = Submission(
+            id = "60330661",
+            title = "Belly of the Beast 2",
+            author = "Vorse",
+            authorUsername = "qazxswedcxswqaz3131",
+            fileType = "Story",
+            fileExt = "pdf",
+            description = "Part 1 - https://www.furaffinity.net/view/58577355/"
+        )
+
+        val hint1 = ComicSeriesParser.detectSeriesHint(part1)
+        assertNotNull(hint1)
+        assertTrue(hint1!!.isStory)
+        assertTrue(hint1.hasDescriptionLinks)
+        assertEquals(listOf("60330661"), hint1.navLinks.numberedLinks.map { it.postId })
+        assertEquals(2, hint1.navLinks.numberedLinks.first().explicitNumber)
+
+        val hint2 = ComicSeriesParser.detectSeriesHint(part2)
+        assertNotNull(hint2)
+        assertTrue(hint2!!.isStory)
+        assertEquals("Belly of the Beast", hint2.displayTitle)
+        assertEquals(2, hint2.titleSeries?.part)
+        assertTrue(hint2.hasDescriptionLinks)
+        assertEquals(listOf("58577355"), hint2.navLinks.numberedLinks.map { it.postId })
+        assertEquals(1, hint2.navLinks.numberedLinks.first().explicitNumber)
+
+        assertTrue(ComicSeriesParser.matchesSeriesCandidate(part1, hint2.seriesKey, "qazxswedcxswqaz3131"))
+        val sorted = ComicSeriesParser.sortSeriesSubmissions(listOf(part2, part1))
+        assertEquals(listOf("58577355", "60330661"), sorted.map { it.id })
+    }
 }

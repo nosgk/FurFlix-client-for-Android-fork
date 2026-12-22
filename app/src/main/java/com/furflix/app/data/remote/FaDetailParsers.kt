@@ -11,6 +11,7 @@ import com.furflix.app.data.remote.FaHtmlParsers.absoluteFaUrl
 import com.furflix.app.data.remote.FaHtmlParsers.extractDigitsInt
 import com.furflix.app.data.remote.FaHtmlParsers.hasHeaderAncestor
 import com.furflix.app.data.remote.FaHtmlParsers.parseFolderAnchor
+import com.furflix.app.data.remote.FaHtmlParsers.sanitizeDisplayText
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
@@ -147,20 +148,21 @@ internal object FaDetailParsers {
         val authorEl = doc.select(EV_SUB_AUTHOR).firstOrNull { el ->
             el.selectFirst(EV_DISPLAY_NAME_SPAN) != null && !hasHeaderAncestor(el)
         }
-        val author = authorEl?.selectFirst(EV_DISPLAY_NAME_SPAN)?.text()?.trim()
-            ?: authorEl?.text()?.trim().orEmpty()
+        val author = sanitizeDisplayText(
+            authorEl?.selectFirst(EV_DISPLAY_NAME_SPAN)?.text()
+                ?: authorEl?.text().orEmpty()
+        )
 
         val authorUrl = authorEl?.attr("href").orEmpty()
         val authorUsername = if (authorUrl.contains("/user/")) {
             authorUrl.substringAfter("/user/").substringBefore("/")
         } else ""
 
-        val rawTitle = ogTitle.ifEmpty {
-            doc.selectFirst(EV_SUB_TITLE_H2)?.text()?.trim()
-        } ?: "Untitled"
-        val title = if (author.isNotEmpty()) {
-            rawTitle.removeSuffix(" by $author").ifEmpty { rawTitle }.trim()
-        } else rawTitle
+        val h2Title = sanitizeDisplayText(doc.selectFirst(EV_SUB_TITLE_H2)?.text().orEmpty())
+        val fallbackOgTitle = sanitizeDisplayText(ogTitle).let { raw ->
+            if (author.isNotEmpty()) raw.removeSuffix(" by $author").ifEmpty { raw }.trim() else raw
+        }
+        val title = h2Title.ifEmpty { fallbackOgTitle }.ifEmpty { "Untitled" }
 
         val rawAuthorAvatar = doc.selectFirst(EV_SUB_USER_ICON)?.attr("src").orEmpty()
         val canonicalAuthorSlug = FurSession.canonicalFaSlug(authorUsername)

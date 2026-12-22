@@ -5,6 +5,7 @@ import com.furflix.app.data.model.GalleryFolder
 import com.furflix.app.data.model.Journal
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.model.WatchlistUser
+import com.furflix.app.translate.data.HtmlEntities
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.select.Evaluator
@@ -69,6 +70,10 @@ internal object FaHtmlParsers {
     private val EV_LOGGED_IN_AVATAR: Evaluator = QueryParser.parse("a.loggedin_user_avatar, a:has(img.loggedin_user_avatar)")
     private val EV_NAV_USER_LINK: Evaluator = QueryParser.parse(".nav-user-menu a[href^=\"/user/\"], ul.navhideonmobile a[href^=\"/user/\"]")
     private val EV_ANY_USER_LINK: Evaluator = QueryParser.parse("a[href^=\"/user/\"]")
+
+    /** 统一清洗标题/目录/作者等展示文本：解开 FA 双重转义实体并把 NBSP 等归一化为普通空格。 */
+    internal fun sanitizeDisplayText(raw: String): String =
+        HtmlEntities.decodeDisplayText(raw).replace(WHITESPACE_REGEX, " ").trim()
 
     /** 零正则分配的数字抽取：过滤非数字字符并解析为非负 Int。 */
     internal fun extractDigitsInt(raw: String?): Int? {
@@ -266,10 +271,11 @@ internal object FaHtmlParsers {
                 }
             }
 
-            val title = captionViewLink?.text()?.trim()?.ifEmpty { null }
+            val rawTitle = captionViewLink?.text()?.trim()?.ifEmpty { null }
                 ?: firstCaptionPAnchor?.text()?.trim()?.ifEmpty { null }
                 ?: fallbackViewLink?.attr("title")?.trim()?.ifEmpty { null }
                 ?: "Untitled"
+            val title = sanitizeDisplayText(rawTitle).ifEmpty { "Untitled" }
 
             val authorLink = captionAuthorLink
                 ?: secondCaptionPAnchor?.takeIf { it.attr("href").contains("/user/") }
@@ -378,11 +384,13 @@ internal object FaHtmlParsers {
             ?.takeIf { it.isNotEmpty() } ?: fallbackGroup
         val rawName = a.getElementsByTag("span").firstOrNull()?.text()?.trim()?.takeIf { it.isNotEmpty() }
             ?: a.text().trim()
-        val name = if (rawName.isEmpty() || rawName.startsWith("/") || rawName.contains("://")) {
-            runCatching {
-                URLDecoder.decode(slug.replace('-', ' ').replace('_', ' '), "UTF-8")
-            }.getOrDefault(slug)
-        } else rawName
+        val name = sanitizeDisplayText(
+            if (rawName.isEmpty() || rawName.startsWith("/") || rawName.contains("://")) {
+                runCatching {
+                    URLDecoder.decode(slug.replace('-', ' ').replace('_', ' '), "UTF-8")
+                }.getOrDefault(slug)
+            } else rawName
+        )
         val titleAttr = a.attr("title")
         val count = FOLDER_TITLE_COUNT_REGEX.find(titleAttr)?.groupValues?.get(1)?.let(::extractDigitsInt)
             ?: FOLDER_TEXT_COUNT_REGEX.find(a.text())?.groupValues?.get(1)?.let(::extractDigitsInt)
@@ -414,7 +422,7 @@ internal object FaHtmlParsers {
             if (!section.id().startsWith("jid:")) continue
             val id = section.id().removePrefix("jid:").trim()
             if (id.isEmpty()) continue
-            val title = section.selectFirst(EV_JOURNAL_HEADER_H2)?.text()?.trim() ?: continue
+            val title = sanitizeDisplayText(section.selectFirst(EV_JOURNAL_HEADER_H2)?.text()?.trim() ?: continue)
             val dateEl = section.selectFirst(EV_POPUP_DATE)
             val date = dateEl?.attr("title")?.trim() ?: ""
             val timestamp = dateEl?.attr("data-time")?.toLongOrNull() ?: 0L

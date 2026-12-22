@@ -1,5 +1,6 @@
 package com.furflix.app.data.model
 
+import com.furflix.app.translate.data.HtmlEntities
 import java.util.Locale
 
 /**
@@ -47,7 +48,7 @@ object ComicSeriesParser {
             get() = firstId != null || prevId != null || nextId != null || lastId != null
 
         val hasSeriesLinks: Boolean
-            get() = hasChainLinks || numberedLinks.size >= 2
+            get() = hasChainLinks || numberedLinks.isNotEmpty()
 
         val hasAnomalies: Boolean
             get() = hadSelfLink || hadDuplicatePrevNext || hadSwappedPrevNext || needsLinkRecovery
@@ -116,18 +117,24 @@ object ComicSeriesParser {
         val needsTitleSearch: Boolean get() = (!navLinks.hasChainLinks || navLinks.hasAnomalies) && titleSeries != null
     }
 
-    private val STORY_FILE_EXTS = setOf("txt", "docx", "odt", "rtf", "pdf", "doc")
+    private val STORY_FILE_EXTS = setOf("txt", "docx", "odt", "rtf", "pdf", "doc", "md", "markdown", "html", "htm", "epub", "fb2")
 
     // Matches both /view/{id} and /full/{id} FA submission anchors
     private val ANCHOR_REGEX = Regex(
         """<a\b[^>]*href\s*=\s*["']([^"']*?/(?:view|full)/(\d+)/?[^"']*)["'][^>]*>(.*?)</a>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
+    // Fallback for bare FA submission URLs in plain text descriptions (e.g. `Part 1 - https://www.furaffinity.net/view/58577355/`)
+    private val BARE_FA_LINK_REGEX = Regex(
+        """https?://(?:www\.)?furaffinity\.net/(?:view|full)/(\d+)/?""",
+        RegexOption.IGNORE_CASE
+    )
     private val HTML_TAG_REGEX = Regex("<[^>]+>")
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val NON_ALNUM_KEY_REGEX = Regex("""[^\p{L}\p{N}]+""")
     private val TRAILING_SEP_REGEX = Regex("""[\s\-–—|:;,·•/\\(\[\{【（]+$""")
     private val LEADING_SEP_REGEX = Regex("""^[\s\-–—|:;,·•/\\)\]\}】）]+""")
+    private val WRAPPING_QUOTES_REGEX = Regex("""^["“”'‘’「」『』]+|["“”'‘’「」『』]+$""")
 
     // Description link classifiers (anchor text or adjacent label context)
     private val LINK_FIRST_REGEX = Regex(
@@ -173,6 +180,10 @@ object ComicSeriesParser {
     )
     private val CONTEXT_LAST_TAIL_REGEX = Regex(
         """(?:last|latest|newest|final|末页|最新)\s*[:：\-–—|]*\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CONTEXT_NUMBERED_TAIL_REGEX = Regex(
+        """(?:page|pg\.?|p\.?|part|pt\.?|chapter|ch\.?|ep(?:isode)?\.?|vol(?:ume)?\.?|book|issue|scene|day|#|第)\s*(\d{1,4})(?:\s*[页頁话話章回篇部])?\s*[:：\-–—|]*\s*$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -230,6 +241,11 @@ object ComicSeriesParser {
         """^(.*?)\s*[\-–—|:·,(\[【（]*\s*(?:page|pg\.?|p\.?)\s*#?\s*(\d{1,4})(?:[.\-](\d{1,2})|([a-e]))?(?:\s*[\)\]】）])?(?:\s*[\-–—|:].*)?$""",
         RegexOption.IGNORE_CASE
     )
+    // 11b. Explicit Day series: `"Another 12 Days of Gutsmas" - Day 7 [Christmas 2026]`, `Title Day 0`
+    private val TITLE_DAY_REGEX = Regex(
+        """^(.*?)\s*[\-–—|:·,(\[【（]*\s*day\s*#?\s*(\d{1,3})(?:[.\-](\d{1,2})|([a-e]))?(?:\s*[\)\]】）])?(?:\s*[\-–—|:·\[(\{【（].*)?$""",
+        RegexOption.IGNORE_CASE
+    )
     // 12. Roman numeral episode: "Title - Part IV", "Title Chapter III", "Title Vol. II"
     private val TITLE_ROMAN_REGEX = Regex(
         """^(.*?)\s*[\-–—|:·,(\[【（]*\s*(chapter|ch\.?|part|pt\.?|vol(?:ume)?\.?|book|act|episode|ep\.?)\s+([IVXL]{1,6})(?:\s*[\)\]】）])?(?:\s*[\-–—|:].*)?$""",
@@ -257,6 +273,17 @@ object ComicSeriesParser {
         """^(.{3,}?)\s*(?:[\-–—|:]\s*|page\s+|pg\s+)(\d{1,3})(?:[.\-](\d{1,2})|([a-e]))?\s*$""",
         RegexOption.IGNORE_CASE
     )
+    // 17b. Space-separated sequel number: "Belly of the Beast 2", "The Midnight Wolf 3"
+    private val TITLE_SPACE_NUM_REGEX = Regex(
+        """^(.{4,}?)\s+(\d{1,2})\s*$"""
+    )
+    private val SPACE_NUM_BLOCKED_LAST_WORDS = setOf(
+        "in", "at", "on", "of", "to", "for", "from", "by", "with", "no", "number",
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+        "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+        "v", "ver", "version", "age", "level", "lv", "lvl", "size", "tier", "grade", "slot", "slots",
+        "hour", "hours", "min", "mins", "minute", "minutes", "year", "years", "month", "months", "week", "weeks"
+    )
     // 18. Cover / Prologue / Interlude / Epilogue / Afterword companion pages
     private val TITLE_SPECIAL_REGEX = Regex(
         """^(.{3,}?)\s*[\-–—|:·(\[【（]+\s*(cover|title\s*page|prologue|intro(?:duction)?|epilogue|finale|afterword|fin|the\s*end|bonus|extra|interlude|封面|序章|序幕|引子|楔子|尾声|终章|最终章|完结篇?|番外)\s*[\)\]】）]?$""",
@@ -264,9 +291,38 @@ object ComicSeriesParser {
     )
 
     private val COMIC_FOLDER_HINT_REGEX = Regex(
-        """\b(comic|comics|series|manga|story|stories|chapter|chapters|sequence|novel|fiction|book|saga|arc)\b|漫画|本子|连载|系列|合集|小说|故事|文集""",
+        """\b(comic|comics|series|manga|story|stories|chapter|chapters|sequence|sequences|novel|fiction|book|saga|arc)\b|漫画|本子|连载|系列|合集|小说|故事|文集""",
         RegexOption.IGNORE_CASE
     )
+
+    private val GENERIC_CATEGORY_FOLDER_PHRASES = Regex(
+        """\b(by\s+type|by\s+theme|by\s+species|by\s+character|misc(?:ellaneous)?|archive|general|commissions?|sketches?|sfw|nsfw|all\s+comics|all\s+stories|all\s+art|main\s+gallery)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val GENERIC_FOLDER_STOP_WORDS = setOf(
+        "comic", "comics", "sequence", "sequences", "series", "manga", "story", "stories",
+        "chapter", "chapters", "novel", "fiction", "book", "books", "art", "artwork", "gallery",
+        "folder", "misc", "other", "main", "featured", "all", "my", "the", "a", "an", "and", "or",
+        "by", "type", "theme", "bellies", "stuff", "works", "work", "writing", "writings",
+        "漫画", "本子", "连载", "系列", "合集", "小说", "故事", "文集", "其他", "杂项"
+    )
+
+    /**
+     * Returns true when a gallery folder name represents a broad catch-all category
+     * (e.g. "Bellies by Type - Sequences / Comics", "Comics & Sequences", "Stories / Fiction")
+     * rather than a single specific comic or story series.
+     */
+    fun isGenericCategoryFolder(folderName: String): Boolean {
+        val clean = HtmlEntities.decodeDisplayText(folderName).trim()
+        if (clean.isEmpty()) return true
+        if (GENERIC_CATEGORY_FOLDER_PHRASES.containsMatchIn(clean)) return true
+        if (clean.contains('/') && COMIC_FOLDER_HINT_REGEX.containsMatchIn(clean)) return true
+        val tokens = normalizeSeriesKey(clean).split(' ').filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+        val distinctive = tokens.filterNot { it in GENERIC_FOLDER_STOP_WORDS }
+        return distinctive.isEmpty()
+    }
 
     fun isStorySubmission(sub: Submission): Boolean {
         if (sub.fileType.equals("Story", ignoreCase = true)) return true
@@ -297,28 +353,26 @@ object ComicSeriesParser {
     }
 
     fun normalizeSeriesKey(raw: String): String =
-        raw.lowercase(Locale.ROOT)
+        HtmlEntities.decodeDisplayText(raw)
+            .lowercase(Locale.ROOT)
             .replace(NON_ALNUM_KEY_REGEX, " ")
             .trim()
             .replace(WHITESPACE_REGEX, " ")
 
-    private fun cleanSeriesTitle(raw: String): String =
-        raw.trim()
+    private fun cleanSeriesTitle(raw: String): String {
+        var s = HtmlEntities.decodeDisplayText(raw)
+            .trim()
             .replace(TRAILING_SEP_REGEX, "")
             .replace(LEADING_SEP_REGEX, "")
             .replace(WHITESPACE_REGEX, " ")
             .trim()
+        val unquoted = s.replace(WRAPPING_QUOTES_REGEX, "").trim()
+        if (unquoted.length >= 2) s = unquoted
+        return s
+    }
 
     private fun stripHtml(html: String): String =
-        html.replace(HTML_TAG_REGEX, " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-            .replace("&nbsp;", " ")
-            .replace("&laquo;", "«")
-            .replace("&raquo;", "»")
-            .replace("&larr;", "←")
-            .replace("&rarr;", "→")
+        HtmlEntities.decodeDisplayText(html.replace(HTML_TAG_REGEX, " "))
             .replace(WHITESPACE_REGEX, " ")
             .trim()
 
@@ -370,13 +424,9 @@ object ComicSeriesParser {
         val seenNumberedIds = HashSet<String>()
         val rawLinkedIds = LinkedHashSet<String>()
 
-        for (m in ANCHOR_REGEX.findAll(descriptionHtml)) {
-            val postId = m.groupValues[2].trim()
-            if (postId.isEmpty()) continue
-            val text = stripHtml(m.groupValues[3])
-            val preStart = (m.range.first - 64).coerceAtLeast(0)
-            val beforeCtx = stripHtml(descriptionHtml.substring(preStart, m.range.first))
+        val anchorMatchedRanges = ArrayList<IntRange>()
 
+        fun processFoundLink(postId: String, text: String, beforeCtx: String) {
             val isSelf = currentPostId.isNotEmpty() && postId == currentPostId
             if (!isSelf) rawLinkedIds.add(postId)
 
@@ -387,7 +437,7 @@ object ComicSeriesParser {
                     needsLinkRecovery = true
                     autoCorrected++
                 }
-                continue
+                return
             }
 
             when (role) {
@@ -395,20 +445,46 @@ object ComicSeriesParser {
                 LinkRole.NEXT -> if (nextId == null) nextId = postId
                 LinkRole.FIRST -> if (firstId == null) firstId = postId
                 LinkRole.LAST -> if (lastId == null) lastId = postId
-                LinkRole.NUMBERED, null -> {
-                    val num = extractNumberedLinkOrdinal(text)
-                    if (num != null && seenNumberedIds.add(postId)) {
-                        numbered.add(
-                            DescriptionNavLink(
-                                postId = postId,
-                                role = LinkRole.NUMBERED,
-                                label = text.ifEmpty { "#$num" },
-                                explicitNumber = num
-                            )
-                        )
-                    }
-                }
+                else -> {}
             }
+
+            // Extract numbered TOC/Part links independently from FIRST/LAST roles so
+            // `Part 1 - https://.../view/58577355/` is ALWAYS captured in numberedLinks too.
+            val num = extractNumberedLinkOrdinal(text, beforeCtx)
+            if (num != null && seenNumberedIds.add(postId)) {
+                val cleanLabel = when {
+                    text.isNotEmpty() && !GENERIC_ANCHOR_TEXT_REGEX.matches(text) -> text
+                    else -> "Part $num"
+                }
+                numbered.add(
+                    DescriptionNavLink(
+                        postId = postId,
+                        role = LinkRole.NUMBERED,
+                        label = cleanLabel,
+                        explicitNumber = num
+                    )
+                )
+            }
+        }
+
+        for (m in ANCHOR_REGEX.findAll(descriptionHtml)) {
+            anchorMatchedRanges.add(m.range)
+            val postId = m.groupValues[2].trim()
+            if (postId.isEmpty()) continue
+            val text = stripHtml(m.groupValues[3])
+            val preStart = (m.range.first - 64).coerceAtLeast(0)
+            val beforeCtx = stripHtml(descriptionHtml.substring(preStart, m.range.first))
+            processFoundLink(postId, text, beforeCtx)
+        }
+
+        // Also scan bare FA submission URLs that were not wrapped in an <a> tag
+        for (m in BARE_FA_LINK_REGEX.findAll(descriptionHtml)) {
+            if (anchorMatchedRanges.any { m.range.first >= it.first && m.range.last <= it.last }) continue
+            val postId = m.groupValues[1].trim()
+            if (postId.isEmpty()) continue
+            val preStart = (m.range.first - 64).coerceAtLeast(0)
+            val beforeCtx = stripHtml(descriptionHtml.substring(preStart, m.range.first))
+            processFoundLink(postId, m.value, beforeCtx)
         }
 
         val currentNum = currentPostId.toLongOrNull()
@@ -509,25 +585,31 @@ object ComicSeriesParser {
         return null
     }
 
-    private fun extractNumberedLinkOrdinal(text: String): Int? {
-        if (text.isEmpty() || GENERIC_ANCHOR_TEXT_REGEX.matches(text)) return null
-        LINK_NUMBERED_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        LINK_BARE_NUM_REGEX.matchEntire(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
-            if (n in 1..500) return n
+    private fun extractNumberedLinkOrdinal(text: String, beforeCtx: String = ""): Int? {
+        if (text.isNotEmpty() && !GENERIC_ANCHOR_TEXT_REGEX.matches(text)) {
+            LINK_NUMBERED_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+            LINK_BARE_NUM_REGEX.matchEntire(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
+                if (n in 1..500) return n
+            }
+            LINK_ROMAN_REGEX.matchEntire(text)?.groupValues?.getOrNull(1)?.let { roman ->
+                parseRomanNumeral(roman)?.let { return it }
+            }
+            parseTitleSeries(text)?.let { parsed ->
+                val n = parsed.primaryNumber
+                if (n > 0) return n
+            }
         }
-        LINK_ROMAN_REGEX.matchEntire(text)?.groupValues?.getOrNull(1)?.let { roman ->
-            parseRomanNumeral(roman)?.let { return it }
-        }
-        parseTitleSeries(text)?.let { parsed ->
-            val n = parsed.primaryNumber
-            if (n > 0) return n
+        if (beforeCtx.isNotEmpty()) {
+            CONTEXT_NUMBERED_TAIL_REGEX.find(beforeCtx)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
+                if (n in 1..500) return n
+            }
         }
         return null
     }
 
     /** Parses series title + volume/chapter/part/page/sub-page numbers from a submission title. */
     fun parseTitleSeries(rawTitle: String): ParsedTitleSeries? {
-        val title = rawTitle.replace(WHITESPACE_REGEX, " ").trim()
+        val title = HtmlEntities.decodeDisplayText(rawTitle).replace(WHITESPACE_REGEX, " ").trim()
         if (title.length < 3) return null
 
         TITLE_VOL_CH_REGEX.matchEntire(title)?.let { m ->
@@ -704,6 +786,22 @@ object ComicSeriesParser {
             }
         }
 
+        TITLE_DAY_REGEX.matchEntire(title)?.let { m ->
+            val base = cleanSeriesTitle(m.groupValues[1])
+            val day = m.groupValues[2].toIntOrNull() ?: return@let
+            val sub = parseSubOrder(m.groupValues.getOrNull(3), m.groupValues.getOrNull(4))
+            if (base.length >= 2 && day in 0..366) {
+                return ParsedTitleSeries(
+                    seriesTitle = base,
+                    seriesKey = normalizeSeriesKey(base),
+                    page = day,
+                    subOrder = sub,
+                    isCover = day == 0,
+                    rawEpisodeLabel = "Day $day"
+                )
+            }
+        }
+
         TITLE_ROMAN_REGEX.matchEntire(title)?.let { m ->
             val base = cleanSeriesTitle(m.groupValues[1])
             val kw = m.groupValues[2].lowercase(Locale.ROOT)
@@ -801,6 +899,21 @@ object ComicSeriesParser {
             }
         }
 
+        TITLE_SPACE_NUM_REGEX.matchEntire(title)?.let { m ->
+            val base = cleanSeriesTitle(m.groupValues[1])
+            val n = m.groupValues[2].toIntOrNull() ?: return@let
+            val words = normalizeSeriesKey(base).split(' ').filter { it.isNotEmpty() }
+            val lastWord = words.lastOrNull().orEmpty()
+            if (words.size >= 2 && n in 2..50 && lastWord !in SPACE_NUM_BLOCKED_LAST_WORDS) {
+                return ParsedTitleSeries(
+                    seriesTitle = base,
+                    seriesKey = normalizeSeriesKey(base),
+                    part = n,
+                    rawEpisodeLabel = "Part $n"
+                )
+            }
+        }
+
         TITLE_SPECIAL_REGEX.matchEntire(title)?.let { m ->
             val base = cleanSeriesTitle(m.groupValues[1])
             val kw = m.groupValues[2].lowercase(Locale.ROOT)
@@ -832,16 +945,36 @@ object ComicSeriesParser {
         val titleSeries = parseTitleSeries(submission.title)
         val titleKey = titleSeries?.seriesKey.orEmpty()
 
-        val matchingFolder = submission.folders.firstOrNull { folder ->
-            val fk = normalizeSeriesKey(folder.name)
-            (titleKey.isNotEmpty() && (fk == titleKey || fk.contains(titleKey) || titleKey.contains(fk))) ||
-                (folder.count >= 2 && COMIC_FOLDER_HINT_REGEX.containsMatchIn(folder.name))
+        // Prefer a folder that actually matches this specific series title (never a broad catch-all
+        // category like "Bellies by Type - Sequences / Comics" which mixes unrelated series together).
+        val titleMatchedFolder = if (titleKey.isNotEmpty()) {
+            submission.folders.firstOrNull { folder ->
+                if (isGenericCategoryFolder(folder.name)) return@firstOrNull false
+                val fk = normalizeSeriesKey(folder.name)
+                keysMatch(fk, titleKey) || (titleKey.length >= 6 && fk.contains(titleKey))
+            }
+        } else {
+            null
+        }
+        val dedicatedSeriesFolder = titleMatchedFolder ?: if (titleSeries == null) {
+            submission.folders.firstOrNull { folder ->
+                folder.count >= 2 &&
+                    !isGenericCategoryFolder(folder.name) &&
+                    COMIC_FOLDER_HINT_REGEX.containsMatchIn(folder.name)
+            }
+        } else {
+            null
         }
 
-        val relatedFromFeed = if (titleKey.isNotEmpty()) {
+        val effectiveKey = titleKey.ifEmpty {
+            dedicatedSeriesFolder?.name?.let { normalizeSeriesKey(it) }.orEmpty()
+        }
+        val baseTitleKey = normalizeSeriesKey(submission.title)
+        val relatedFromFeed = if (effectiveKey.isNotEmpty() || baseTitleKey.length >= 6) {
+            val lookupKey = effectiveKey.ifEmpty { baseTitleKey }
             authorFeedItems.count { candidate ->
                 candidate.id != submission.id &&
-                    matchesSeriesCandidate(candidate, titleKey, submission.authorUsername)
+                    matchesSeriesCandidate(candidate, lookupKey, submission.authorUsername)
             }
         } else {
             0
@@ -850,21 +983,20 @@ object ComicSeriesParser {
         val isSeries = navLinks.hasSeriesLinks ||
             titleSeries != null ||
             relatedFromFeed >= 1 ||
-            (matchingFolder != null && matchingFolder.count >= 2 &&
-                (titleKey.isNotEmpty() || COMIC_FOLDER_HINT_REGEX.containsMatchIn(matchingFolder.name)))
+            (dedicatedSeriesFolder != null && dedicatedSeriesFolder.count >= 2)
 
         if (!isSeries) return null
 
         val displayTitle = titleSeries?.seriesTitle
-            ?: matchingFolder?.name?.let { cleanSeriesTitle(it) }?.takeIf { it.isNotEmpty() }
+            ?: dedicatedSeriesFolder?.name?.let { cleanSeriesTitle(it) }?.takeIf { it.isNotEmpty() }
             ?: cleanSeriesTitle(submission.title)
 
         return SeriesHint(
-            displayTitle = displayTitle.ifEmpty { submission.title },
+            displayTitle = displayTitle.ifEmpty { HtmlEntities.decodeDisplayText(submission.title) },
             seriesKey = titleKey.ifEmpty { normalizeSeriesKey(displayTitle) },
             navLinks = navLinks,
             titleSeries = titleSeries,
-            matchingFolder = matchingFolder,
+            matchingFolder = dedicatedSeriesFolder,
             knownRelatedCount = relatedFromFeed,
             isStory = isStorySubmission(submission)
         )
@@ -939,8 +1071,22 @@ object ComicSeriesParser {
                         val cmp = pa.compareTo(pb)
                         if (cmp != 0) cmp else comparePostIds(a.id, b.id)
                     }
-                    pa != null && pa.isCover -> -1
-                    pb != null && pb.isCover -> 1
+                    pa == null && pb != null -> {
+                        val keyA = normalizeSeriesKey(a.title)
+                        when {
+                            pb.isCover -> 1
+                            keyA == pb.seriesKey && pb.primaryNumber >= 2 -> -1
+                            else -> comparePostIds(a.id, b.id)
+                        }
+                    }
+                    pa != null && pb == null -> {
+                        val keyB = normalizeSeriesKey(b.title)
+                        when {
+                            pa.isCover -> -1
+                            keyB == pa.seriesKey && pa.primaryNumber >= 2 -> 1
+                            else -> comparePostIds(a.id, b.id)
+                        }
+                    }
                     else -> comparePostIds(a.id, b.id)
                 }
             }

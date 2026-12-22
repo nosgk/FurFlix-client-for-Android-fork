@@ -675,14 +675,38 @@ class FurRepository(private val context: Context) {
         storeState: com.furflix.app.data.model.RecommendationStoreState = com.furflix.app.data.model.RecommendationStoreState(),
         sessionSalt: Int = 0,
         excludeIds: Set<String> = emptySet(),
-        remotePageOverride: Int? = null
+        remotePageOverride: Int? = null,
+        selectedTypes: Set<com.furflix.app.data.model.RecommendationTypeFilter> = emptySet()
     ): RecommendedBrowsePage {
         val (mutedWords, blockedArtists) = loadDenylist()
         val effectivePage = (remotePageOverride ?: page).coerceAtLeast(1)
         val exploration = com.furflix.app.data.model.ExplorationLevel.fromKey(storeState.explorationLevel)
+        val typedBaseFilters = com.furflix.app.data.model.RecommendationTypeFilter.applyToSearchFilters(
+            base = filters,
+            selected = selectedTypes
+        )
+        val isAllTypesSelected = selectedTypes.isEmpty() ||
+            selectedTypes.size == com.furflix.app.data.model.RecommendationTypeFilter.entries.size
 
         if (profile.isColdStart || forceFallbackBrowse) {
-            val fallback = getBrowseWithPagination(effectivePage, filters)
+            val fallback = if (isAllTypesSelected) {
+                getBrowseWithPagination(effectivePage, typedBaseFilters)
+            } else {
+                // When user explicitly selected content types during cold start, query all-era search with those types
+                val coldFilters = typedBaseFilters.copy(
+                    orderBy = if (sessionSalt % 2 == 1) "popularity" else "date",
+                    orderDirection = "desc",
+                    range = "all",
+                    rangeFrom = "",
+                    rangeTo = ""
+                ).normalized()
+                val searched = FurAffinityScraper.searchWithPagination("*", effectivePage, coldFilters)
+                if (searched.submissions.isNotEmpty()) {
+                    searched.copy(submissions = filterSubmissions(searched.submissions))
+                } else {
+                    getBrowseWithPagination(effectivePage, typedBaseFilters)
+                }
+            }
             val freshFallback = if (excludeIds.isEmpty()) {
                 fallback.submissions
             } else {
@@ -690,8 +714,8 @@ class FurRepository(private val context: Context) {
             }
             return RecommendedBrowsePage(
                 payload = fallback.copy(page = page.coerceAtLeast(1), submissions = freshFallback),
-                usedFallbackBrowse = true,
-                effectiveRange = preferredRange ?: "30days",
+                usedFallbackBrowse = isAllTypesSelected,
+                effectiveRange = preferredRange ?: "all",
                 recallQuery = ""
             )
         }
@@ -700,14 +724,14 @@ class FurRepository(private val context: Context) {
             profile = profile,
             mutedWords = mutedWords,
             blockedArtists = blockedArtists,
-            defaultRange = preferredRange ?: "30days",
+            defaultRange = preferredRange ?: "all",
             suppressedTags = storeState.suppressedTags,
             suppressedArtists = storeState.suppressedArtists,
             sessionSalt = sessionSalt,
             explorationLevel = exploration
         )
         if (plan.query.isBlank()) {
-            val fallback = getBrowseWithPagination(effectivePage, filters)
+            val fallback = getBrowseWithPagination(effectivePage, typedBaseFilters)
             val freshFallback = if (excludeIds.isEmpty()) {
                 fallback.submissions
             } else {
@@ -716,20 +740,20 @@ class FurRepository(private val context: Context) {
             return RecommendedBrowsePage(
                 payload = fallback.copy(page = page.coerceAtLeast(1), submissions = freshFallback),
                 usedFallbackBrowse = true,
-                effectiveRange = plan.range,
+                effectiveRange = "all",
                 recallQuery = ""
             )
         }
 
-        var activeRange = preferredRange ?: plan.range
+        var activeRange = preferredRange ?: plan.range.ifBlank { "all" }
         var usedFallback = false
-        // Rotate sort criteria gently on refreshes so pulling to refresh surfaces genuinely fresh slices
+        // Rotate sort criteria gently on refreshes so pulling to refresh surfaces genuinely fresh slices across all eras
         val recallOrderBy = when {
             sessionSalt > 0 && sessionSalt % 3 == 1 -> "date"
             sessionSalt > 0 && sessionSalt % 3 == 2 -> "relevancy"
             else -> "popularity"
         }
-        val recallFilters = filters.copy(
+        val recallFilters = typedBaseFilters.copy(
             orderBy = recallOrderBy,
             orderDirection = "desc",
             range = activeRange,
@@ -806,19 +830,44 @@ class FurRepository(private val context: Context) {
             ranked = rank(filtered, excludeSeen = false)
         }
 
-        // 第 1 页命中（或刷新排重后不足整页）时最多追加 1 路副通道/探索池，保证刷新直接产出满屏新鲜内容
-        val needSupplement = page == 1 && !usedFallback && (ranked.size < 36 || (ranked.size >= 4 && plan.explorationRatio > 0.0))
+        // 第 1 页命中（或刷新排重后不足整页）时追加 1 路副通道/跨类型多样化探索池（全时段，含非画作类型）
+        val needSupplement = page == 1 && !usedFallback && (ranked.size < 36 || (ranked.size >= 4 && (plan.explorationRatio > 0.0 || isAllTypesSelected)))
         if (needSupplement) {
             val secPage = ((sessionSalt / 2) % 4) + 1
             val secondaryRaw = try {
-                if (plan.secondaryQuery.isNotBlank()) {
-                    FurAffinityScraper.searchWithPagination(
-                        plan.secondaryQuery,
-                        secPage,
-                        recallFilters.copy(range = plan.secondaryRange)
-                    ).submissions
-                } else {
-                    FurAffinityScraper.getBrowsePageWithPagination(secPage, filters).submissions
+                when {
+                    isAllTypesSelected && sessionSalt % 2 == 0 -> {
+                        // Cross-type all-era slice (Story / Poetry / Music / Flash / Photo / Video) matching user's tastes
+                        val nonArtFilters = recallFilters.copy(
+                            range = "all",
+                            typeArt = false,
+                            typeStory = true,
+                            typePoetry = true,
+                            typeMusic = true,
+                            typeFlash = true,
+                            typePhoto = true,
+                            typeVideo = true
+                        ).normalized()
+                        FurAffinityScraper.searchWithPagination(
+                            plan.secondaryQuery.ifBlank { plan.query },
+                            secPage,
+                            nonArtFilters
+                        ).submissions
+                    }
+                    plan.secondaryQuery.isNotBlank() -> {
+                        FurAffinityScraper.searchWithPagination(
+                            plan.secondaryQuery,
+                            secPage,
+                            recallFilters.copy(range = "all")
+                        ).submissions
+                    }
+                    else -> {
+                        FurAffinityScraper.searchWithPagination(
+                            plan.query,
+                            secPage + 1,
+                            recallFilters.copy(range = "all", orderBy = "relevancy")
+                        ).submissions
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -833,13 +882,18 @@ class FurRepository(private val context: Context) {
                 val explorationPool = rank(secFiltered, excludeSeen = true).ifEmpty {
                     rank(secFiltered, excludeSeen = false)
                 }
+                val mixRatio = when {
+                    ranked.size < 36 -> 0.5
+                    isAllTypesSelected -> maxOf(plan.explorationRatio, 0.25)
+                    else -> plan.explorationRatio
+                }
                 ranked = if (ranked.size < 4) {
                     (ranked + explorationPool).distinctBy { it.id }
                 } else {
                     com.furflix.app.data.model.LocalRecommendationEngine.interleaveExploration(
                         primary = ranked,
                         explorationPool = explorationPool,
-                        ratio = if (ranked.size < 36) 0.5 else plan.explorationRatio
+                        ratio = mixRatio
                     )
                 }
             }
