@@ -1533,4 +1533,36 @@
     <!-- ctx: 拼接阅读器顶栏副标题，%1$d 为当前篇序，%2$d 为总篇数 -->
     <string name="comic_story_spliced_subtitle">第 %1$d / %2$d 篇 · 拼接阅读</string>
 
+    <!-- 通用操作与收藏无障碍 -->
+    <string name="action_apply">应用</string>
+    <string name="cd_favorite">收藏</string>
+    <string name="cd_unfavorite">取消收藏</string>
+
+    <!-- 本地推荐作品类型多选筛选 -->
+    <string name="cd_filter_recommendation_types">筛选推荐作品类型</string>
+    <string name="browse_rec_type_filter_all">全部类型</string>
+    <!-- ctx: %1$d 为当前已勾选的作品类型数量 -->
+    <string name="browse_rec_type_filter_count">已选 %1$d 类</string>
+    <string name="browse_rec_type_filter_title">筛选推荐作品类型</string>
+    <string name="browse_rec_type_filter_desc">可多选推荐流的作品类型；选择「全部类型」则全时段、全类型均衡推荐。</string>
+
+    <!-- 自研文档阅读器（翻页 / 护眼主题 / 章节） -->
+    <string name="doc_theme_night">夜间</string>
+    <string name="doc_theme_twilight">柔灰</string>
+    <string name="doc_theme_sepia">护眼</string>
+    <string name="doc_theme_day">日间</string>
+    <string name="doc_mode_paged">翻页</string>
+    <string name="doc_mode_scroll">滚动</string>
+    <string name="doc_appearance">外观</string>
+    <string name="doc_font_family">字体</string>
+    <string name="doc_font_sans">无衬线</string>
+    <string name="doc_font_serif">衬线书体</string>
+    <string name="doc_font_size">字号</string>
+    <string name="doc_line_spacing">行距</string>
+    <string name="doc_toc">目录</string>
+    <!-- ctx: %1$d 为当前章节序号，%2$d 为总章节数 -->
+    <string name="doc_chapter_progress">第 %1$d / %2$d 章</string>
+    <string name="doc_prev_chapter">上一章</string>
+    <string name="doc_next_chapter">下一章</string>
+
 </resources>
