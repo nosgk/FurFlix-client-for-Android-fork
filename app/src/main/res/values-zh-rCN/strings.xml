@@ -203,6 +203,9 @@
     <string name="storage_clear_hint">图片缓存与翻译缓存可安全清理;标签数据库为内置只读词库。</string>
     <string name="storage_history_cleared">搜索历史已清空</string>
     <string name="storage_browse_data_cleared">浏览历史与统计已清空</string>
+    <string name="storage_open_downloads">下载与离线缓存</string>
+    <string name="storage_open_downloads_desc">查看本地已下载作品及图库、书库、音频、Flash 离线缓存</string>
+    <string name="downloads_open_storage">存储管理</string>
     <string name="settings_downloads_folder">下载文件夹</string>
     <!-- 下载方式:复制详情页已载入文件 / 下载原图原件 -->
     <string name="settings_download_method">下载方式</string>
@@ -370,7 +373,46 @@
     <string name="post_folders">文件夹</string>
     <!-- 小说阅读器与 Flash/GIF 查看器 -->
     <string name="flash_play">播放 Flash</string>
-    <string name="flash_ruffle_hint">由 Ruffle 模拟运行 · 播放失败可在浏览器打开</string>
+    <string name="flash_ruffle_hint">由 Ruffle 0.8.0 模拟运行 · 播放失败可在浏览器打开</string>
+    <string name="flash_loading_engine">正在加载 Ruffle 0.8.0…</string>
+    <string name="flash_engine_error">Ruffle 引擎加载失败，可尝试重载或在浏览器打开。</string>
+    <string name="flash_offline_ready">离线</string>
+    <!-- ctx: %d 为实时渲染帧率 -->
+    <string name="flash_fps_badge">%d FPS</string>
+    <string name="flash_gamepad_toggle">虚拟手柄</string>
+    <string name="flash_settings_title">Flash 性能与触控设置</string>
+    <string name="flash_render_scale">渲染分辨率</string>
+    <string name="flash_scale_perf">0.75× 极速</string>
+    <string name="flash_scale_balanced">1.0× 均衡</string>
+    <string name="flash_scale_native">原生高清</string>
+    <string name="flash_quality">画质等级</string>
+    <string name="flash_quality_low">低 (高帧率)</string>
+    <string name="flash_quality_medium">中 (推荐)</string>
+    <string name="flash_quality_high">高</string>
+    <string name="flash_renderer">渲染后端</string>
+    <string name="flash_renderer_webgl">WebGL 加速</string>
+    <string name="flash_renderer_auto">自动</string>
+    <string name="flash_renderer_canvas">Canvas 兼容</string>
+    <string name="flash_dpad_mode">方向键映射</string>
+    <string name="flash_dpad_arrows">方向键</string>
+    <string name="flash_dpad_wasd">WASD</string>
+    <!-- ctx: %d 为虚拟手柄透明度百分比 -->
+    <string name="flash_gamepad_opacity">手柄透明度（%d%%）</string>
+    <string name="flash_cd_pause">暂停</string>
+    <string name="flash_cd_resume">继续</string>
+    <string name="flash_cd_mute">静音</string>
+    <string name="flash_cd_unmute">取消静音</string>
+    <string name="flash_cd_rotate">切换横竖屏</string>
+    <string name="flash_cd_keyboard">呼出软键盘</string>
+    <string name="flash_cd_reload">重新加载 Flash</string>
+    <string name="flash_cd_settings">性能与手柄设置</string>
+    <string name="flash_cd_hide_toolbar">收起工具栏</string>
+    <string name="flash_cd_show_toolbar">展开工具栏</string>
+    <string name="flash_key_space">空格</string>
+    <string name="flash_key_enter">回车</string>
+    <string name="flash_key_shift">SHIFT</string>
+    <string name="flash_key_ctrl">CTRL</string>
+    <string name="flash_key_esc">ESC</string>
     <!-- 外链嵌入视频作品（YouTube / Vimeo / Google Drive / Backblaze） -->
     <string name="video_embed_play">播放视频</string>
     <string name="video_embed_tap_to_play">点击播放视频</string>
@@ -394,6 +436,7 @@
     <!-- %1$d = 已完成, %2$d = 总单元数 -->
     <string name="story_translating_progress">翻译中 %1$d/%2$d</string>
     <string name="story_hide_translations">隐藏译文</string>
+    <string name="story_show_translations">显示译文</string>
     <!-- 全屏文档查看器(txt/docx/odt/rtf 文档类作品) -->
     <string name="doc_open_viewer">阅读文档</string>
     <string name="cd_document_find">查找文档文字</string>
@@ -740,6 +783,8 @@
     <string name="translation_title">翻译</string>
     <string name="translation_enabled">启用翻译</string>
     <string name="translation_enabled_desc">显示翻译按钮</string>
+    <string name="translation_show_provider_label">显示翻译提供商标识</string>
+    <string name="translation_show_provider_label_desc">在译文下方显示“由 … 翻译”来源小尾巴</string>
     <!-- Per-category auto-translate switches (split from the former global toggle) -->
     <string name="translation_auto_section">自动翻译</string>
     <string name="translation_auto_cat_subtitle">启用翻译后,该类内容自动翻译</string>
@@ -1540,13 +1585,24 @@
     <string name="cd_favorite">收藏</string>
     <string name="cd_unfavorite">取消收藏</string>
 
-    <!-- 本地推荐作品类型多选筛选 -->
+    <!-- 本地推荐作品类型与日期范围筛选 -->
     <string name="cd_filter_recommendation_types">筛选推荐作品类型</string>
     <string name="browse_rec_type_filter_all">全部类型</string>
     <!-- ctx: %1$d 为当前已勾选的作品类型数量 -->
     <string name="browse_rec_type_filter_count">已选 %1$d 类</string>
     <string name="browse_rec_type_filter_title">筛选推荐作品类型</string>
     <string name="browse_rec_type_filter_desc">可多选推荐流的作品类型；选择「全部类型」则全时段、全类型均衡推荐。</string>
+    <string name="cd_filter_recommendation_date">筛选推荐日期范围</string>
+    <string name="browse_rec_date_filter_label">日期范围</string>
+    <string name="browse_rec_date_filter_title">筛选推荐日期范围</string>
+    <string name="browse_rec_date_filter_desc">按发布时间范围筛选「猜你喜欢」推荐作品。</string>
+    <string name="browse_rec_date_all">无限制</string>
+    <string name="browse_rec_date_3d">3日</string>
+    <string name="browse_rec_date_15d">15日</string>
+    <string name="browse_rec_date_31d">31日</string>
+    <string name="browse_rec_date_1y">1年</string>
+    <string name="browse_rec_date_custom">自定义</string>
+    <string name="browse_rec_date_pick_hint">选择日期</string>
 
     <!-- 自研文档阅读器（Apple Books 风格 / 双页 / 自定义字体 / 段落模式 / 快读模式） -->
     <string name="doc_theme_night">夜间</string>
@@ -1568,6 +1624,8 @@
     <string name="doc_mode_line_guide">逐行</string>
     <string name="doc_mode_fast_read">快读</string>
     <string name="doc_reading_mode">阅读模式</string>
+    <string name="doc_assist_double_page">快读/逐行/段落启用双页排版</string>
+    <string name="doc_rsvp_context_page">同步上下文</string>
     <string name="doc_appearance">外观</string>
     <string name="doc_themes_and_settings">主题与设置</string>
     <string name="doc_bold_text">粗体</string>
@@ -1650,17 +1708,18 @@
     <string name="user_profile_import_favs_login_required">请先登录 FurAffinity 账号后再从收藏夹导入。</string>
     <string name="user_profile_import_favs_empty">收藏夹中暂无可导入的作品。</string>
 
-    <!-- 已下载页「已缓存」子页面（图库 / 书库 / 音频列表） -->
+    <!-- 已下载页「已缓存」子页面（图库 / 书库 / 音频 / Flash） -->
     <string name="downloads_subpage_downloaded">已下载</string>
     <string name="downloads_subpage_cached">已缓存</string>
     <string name="cached_tab_gallery">图库</string>
     <string name="cached_tab_books">书库</string>
-    <string name="cached_tab_audio">音频列表</string>
+    <string name="cached_tab_audio">音频</string>
+    <string name="cached_tab_flash">Flash</string>
     <!-- ctx: %1$d 为条目数，%2$s 为格式化占用体积 -->
     <string name="cached_summary_format">共 %1$d 项 · %2$s</string>
     <string name="cached_refresh">刷新缓存</string>
     <string name="cached_clear_tab">清空当前栏目缓存</string>
-    <!-- ctx: %s 为当前栏目名称（图库/书库/音频列表） -->
+    <!-- ctx: %s 为当前栏目名称（图库/书库/音频/Flash） -->
     <string name="cached_clear_confirm_title">清空%s缓存？</string>
     <string name="cached_clear_confirm_desc">将删除本栏目的本地缓存文件，不影响已下载到系统目录的文件。</string>
     <string name="cached_badge_full_res">原图</string>
@@ -1672,5 +1731,8 @@
     <string name="cached_books_empty_desc">在文档阅读器中打开过的小说与 PDF 会自动保存在此处，支持离线阅读。</string>
     <string name="cached_audio_empty_title">暂无已缓存音频</string>
     <string name="cached_audio_empty_desc">播放过的音频会自动缓存在此处，随时离线畅听。</string>
+    <string name="cached_flash_empty_title">暂无已缓存的 Flash 作品</string>
+    <string name="cached_flash_empty_desc">游玩或播放过的 Flash 作品会自动缓存在此处，支持离线直接运行。</string>
+    <string name="cached_flash_play">离线游玩</string>
 
 </resources>

@@ -196,6 +196,9 @@
     <string name="storage_clear_hint">Image and translation caches are safe to clear. The tag database is a bundled read-only lexicon.</string>
     <string name="storage_history_cleared">Search history cleared</string>
     <string name="storage_browse_data_cleared">Viewing history &amp; stats cleared</string>
+    <string name="storage_open_downloads">Downloads &amp; Cache</string>
+    <string name="storage_open_downloads_desc">Browse downloaded files and offline cached gallery, books, audio &amp; Flash</string>
+    <string name="downloads_open_storage">Storage Management</string>
     <string name="settings_downloads_folder">Downloads Folder</string>
     <!-- Download method: copy the displayed file vs fetch the d.furaffinity.net original -->
     <string name="settings_download_method">Download Method</string>
@@ -361,7 +364,44 @@
     <string name="post_folders">Folders</string>
     <!-- Story reader & Flash/GIF viewers -->
     <string name="flash_play">Play Flash</string>
-    <string name="flash_ruffle_hint">Emulated by Ruffle · open in browser if playback fails</string>
+    <string name="flash_ruffle_hint">Emulated by Ruffle 0.8.0 · open in browser if playback fails</string>
+    <string name="flash_loading_engine">Loading Ruffle 0.8.0…</string>
+    <string name="flash_engine_error">Unable to load Ruffle engine. Try reloading or opening in browser.</string>
+    <string name="flash_offline_ready">Offline</string>
+    <string name="flash_fps_badge">%d FPS</string>
+    <string name="flash_gamepad_toggle">Virtual gamepad</string>
+    <string name="flash_settings_title">Flash Performance &amp; Controls</string>
+    <string name="flash_render_scale">Render scale</string>
+    <string name="flash_scale_perf">0.75× Fast</string>
+    <string name="flash_scale_balanced">1.0× Balanced</string>
+    <string name="flash_scale_native">Native HD</string>
+    <string name="flash_quality">Graphics quality</string>
+    <string name="flash_quality_low">Low (Max FPS)</string>
+    <string name="flash_quality_medium">Medium</string>
+    <string name="flash_quality_high">High</string>
+    <string name="flash_renderer">Renderer</string>
+    <string name="flash_renderer_webgl">WebGL</string>
+    <string name="flash_renderer_auto">Auto</string>
+    <string name="flash_renderer_canvas">Canvas</string>
+    <string name="flash_dpad_mode">D-Pad mapping</string>
+    <string name="flash_dpad_arrows">Arrows</string>
+    <string name="flash_dpad_wasd">WASD</string>
+    <string name="flash_gamepad_opacity">Gamepad opacity (%d%%)</string>
+    <string name="flash_cd_pause">Pause</string>
+    <string name="flash_cd_resume">Resume</string>
+    <string name="flash_cd_mute">Mute</string>
+    <string name="flash_cd_unmute">Unmute</string>
+    <string name="flash_cd_rotate">Toggle screen orientation</string>
+    <string name="flash_cd_keyboard">Open soft keyboard</string>
+    <string name="flash_cd_reload">Reload Flash</string>
+    <string name="flash_cd_settings">Performance &amp; gamepad settings</string>
+    <string name="flash_cd_hide_toolbar">Collapse toolbar</string>
+    <string name="flash_cd_show_toolbar">Expand toolbar</string>
+    <string name="flash_key_space">SPACE</string>
+    <string name="flash_key_enter">ENTER</string>
+    <string name="flash_key_shift">SHIFT</string>
+    <string name="flash_key_ctrl">CTRL</string>
+    <string name="flash_key_esc">ESC</string>
     <!-- Embedded video submissions (YouTube / Vimeo / Google Drive / Backblaze) -->
     <string name="video_embed_play">Play video</string>
     <string name="video_embed_tap_to_play">Tap to play video</string>
@@ -385,6 +425,7 @@
     <!-- %1$d = done count, %2$d = total units -->
     <string name="story_translating_progress">Translating %1$d/%2$d</string>
     <string name="story_hide_translations">Hide translations</string>
+    <string name="story_show_translations">Show translations</string>
     <!-- Full-screen document viewer (txt/docx/odt/rtf "store" submissions) -->
     <string name="doc_open_viewer">Read document</string>
     <string name="cd_document_find">Find in document</string>
@@ -726,6 +767,8 @@
     <string name="translation_title">Translation</string>
     <string name="translation_enabled">Enable translation</string>
     <string name="translation_enabled_desc">Show translate buttons</string>
+    <string name="translation_show_provider_label">Show translation provider</string>
+    <string name="translation_show_provider_label_desc">Show \"Translated by …\" attribution footer below translations</string>
     <!-- Per-category auto-translate switches (split from the former global toggle) -->
     <string name="translation_auto_section">Auto-translate</string>
     <string name="translation_auto_cat_subtitle">Translate automatically when translation is enabled</string>
@@ -1475,12 +1518,23 @@
     <string name="cd_favorite">Favorite</string>
     <string name="cd_unfavorite">Remove favorite</string>
 
-    <!-- Local Recommendation Content Type Filter -->
+    <!-- Local Recommendation Content Type & Date Range Filters -->
     <string name="cd_filter_recommendation_types">Filter recommendation types</string>
     <string name="browse_rec_type_filter_all">All types</string>
     <string name="browse_rec_type_filter_count">%1$d types</string>
     <string name="browse_rec_type_filter_title">Filter Recommended Types</string>
     <string name="browse_rec_type_filter_desc">Choose one or more submission types for local recommendations, or select All types for a diverse mix across all eras.</string>
+    <string name="cd_filter_recommendation_date">Filter by date range</string>
+    <string name="browse_rec_date_filter_label">Date range</string>
+    <string name="browse_rec_date_filter_title">Recommendation Date Range</string>
+    <string name="browse_rec_date_filter_desc">Limit recommended works to a specific publish window.</string>
+    <string name="browse_rec_date_all">Unlimited</string>
+    <string name="browse_rec_date_3d">3 days</string>
+    <string name="browse_rec_date_15d">15 days</string>
+    <string name="browse_rec_date_31d">31 days</string>
+    <string name="browse_rec_date_1y">1 year</string>
+    <string name="browse_rec_date_custom">Custom</string>
+    <string name="browse_rec_date_pick_hint">Select date</string>
 
     <!-- Enhanced Document Reader (Apple Books UI, Double Page, Custom Fonts, Paragraph & Fast Read) -->
     <string name="doc_theme_night">Night</string>
@@ -1501,6 +1555,8 @@
     <string name="doc_mode_line_guide">Line Focus</string>
     <string name="doc_mode_fast_read">Fast Read</string>
     <string name="doc_reading_mode">Reading Mode</string>
+    <string name="doc_assist_double_page">Double-page spread in assist modes</string>
+    <string name="doc_rsvp_context_page">Live Context</string>
     <string name="doc_appearance">Display</string>
     <string name="doc_themes_and_settings">Themes &amp; Settings</string>
     <string name="doc_bold_text">Bold</string>
@@ -1571,12 +1627,13 @@
     <string name="user_profile_import_favs_login_required">Please log in to FurAffinity first to import your favorites.</string>
     <string name="user_profile_import_favs_empty">No favorites found to import.</string>
 
-    <!-- Downloads Cached Sub-page (Gallery / Library / Audio) -->
+    <!-- Downloads Cached Sub-page (Gallery / Library / Audio / Flash) -->
     <string name="downloads_subpage_downloaded">Downloaded</string>
     <string name="downloads_subpage_cached">Cached</string>
     <string name="cached_tab_gallery">Gallery</string>
     <string name="cached_tab_books">Library</string>
     <string name="cached_tab_audio">Audio</string>
+    <string name="cached_tab_flash">Flash</string>
     <string name="cached_summary_format">%1$d items · %2$s</string>
     <string name="cached_refresh">Refresh cache</string>
     <string name="cached_clear_tab">Clear section cache</string>
@@ -1591,5 +1648,8 @@
     <string name="cached_books_empty_desc">Stories and PDFs opened in the reader are saved here for offline reading.</string>
     <string name="cached_audio_empty_title">No cached audio</string>
     <string name="cached_audio_empty_desc">Tracks you play are cached locally here for instant offline playback.</string>
+    <string name="cached_flash_empty_title">No cached Flash works</string>
+    <string name="cached_flash_empty_desc">Flash games and animations you play are cached locally here for offline playback.</string>
+    <string name="cached_flash_play">Play Flash</string>
 
 </resources>
