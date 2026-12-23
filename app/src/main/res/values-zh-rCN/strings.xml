@@ -19,6 +19,8 @@
     <string name="action_go_my_page">回到“我的”页</string>
     <string name="action_favorite">收藏</string>
     <string name="action_retry">重试</string>
+    <string name="action_delete">删除</string>
+    <string name="action_clear">清空</string>
 
     <!-- Content descriptions -->
     <string name="cd_download">下载</string>
@@ -1563,6 +1565,7 @@
     <string name="doc_mode_double">双页</string>
     <string name="doc_mode_scroll">滚动</string>
     <string name="doc_mode_paragraph">段落</string>
+    <string name="doc_mode_line_guide">逐行</string>
     <string name="doc_mode_fast_read">快读</string>
     <string name="doc_reading_mode">阅读模式</string>
     <string name="doc_appearance">外观</string>
@@ -1604,6 +1607,16 @@
     <string name="doc_fast_read_play">开始快读</string>
     <string name="doc_fast_read_pause">暂停</string>
     <string name="doc_fast_read_reset">从头开始</string>
+    <string name="doc_line_guide_prev">上一行</string>
+    <string name="doc_line_guide_next">下一行</string>
+    <string name="doc_line_guide_auto">自动逐行导读</string>
+    <!-- ctx: %d 为逐行导读同时高亮的行数 -->
+    <string name="doc_line_guide_window_chip">%d 行</string>
+    <string name="doc_highlight_and_focus">标注与聚焦</string>
+    <string name="doc_highlight_color">标注颜色</string>
+    <string name="doc_surrounding_blur">周围字体虚化</string>
+    <string name="doc_surrounding_blur_short">虚化</string>
+    <string name="doc_surrounding_blur_desc">导读与快读时柔和虚化并弱化非焦点段落</string>
     <!-- ctx: %1$d 为当前页码，%2$d 为总页数 -->
     <string name="doc_page_single_counter">第 %1$d / %2$d 页</string>
     <string name="doc_font_size">字号</string>
@@ -1636,5 +1649,28 @@
     <string name="user_profile_import_favs_done">已成功导入 %d 条收藏数据到用户画像！</string>
     <string name="user_profile_import_favs_login_required">请先登录 FurAffinity 账号后再从收藏夹导入。</string>
     <string name="user_profile_import_favs_empty">收藏夹中暂无可导入的作品。</string>
+
+    <!-- 已下载页「已缓存」子页面（图库 / 书库 / 音频列表） -->
+    <string name="downloads_subpage_downloaded">已下载</string>
+    <string name="downloads_subpage_cached">已缓存</string>
+    <string name="cached_tab_gallery">图库</string>
+    <string name="cached_tab_books">书库</string>
+    <string name="cached_tab_audio">音频列表</string>
+    <!-- ctx: %1$d 为条目数，%2$s 为格式化占用体积 -->
+    <string name="cached_summary_format">共 %1$d 项 · %2$s</string>
+    <string name="cached_refresh">刷新缓存</string>
+    <string name="cached_clear_tab">清空当前栏目缓存</string>
+    <!-- ctx: %s 为当前栏目名称（图库/书库/音频列表） -->
+    <string name="cached_clear_confirm_title">清空%s缓存？</string>
+    <string name="cached_clear_confirm_desc">将删除本栏目的本地缓存文件，不影响已下载到系统目录的文件。</string>
+    <string name="cached_badge_full_res">原图</string>
+    <string name="cached_badge_thumb">缩略图</string>
+    <string name="cached_view_detail">查看作品详情</string>
+    <string name="cached_gallery_empty_title">暂无已缓存图片</string>
+    <string name="cached_gallery_empty_desc">浏览过的画廊原图与缩略图会自动缓存在此处，支持离线查看。</string>
+    <string name="cached_books_empty_title">暂无已缓存书籍</string>
+    <string name="cached_books_empty_desc">在文档阅读器中打开过的小说与 PDF 会自动保存在此处，支持离线阅读。</string>
+    <string name="cached_audio_empty_title">暂无已缓存音频</string>
+    <string name="cached_audio_empty_desc">播放过的音频会自动缓存在此处，随时离线畅听。</string>
 
 </resources>

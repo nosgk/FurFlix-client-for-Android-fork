@@ -15,6 +15,8 @@
     <string name="action_go_my_page">Go to Profile</string>
     <string name="action_favorite">Favorite</string>
     <string name="action_retry">Retry</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_clear">Clear</string>
 
     <!-- Content descriptions -->
     <string name="cd_download">Download</string>
@@ -1496,6 +1498,7 @@
     <string name="doc_mode_double">Double</string>
     <string name="doc_mode_scroll">Scroll</string>
     <string name="doc_mode_paragraph">Paragraph</string>
+    <string name="doc_mode_line_guide">Line Focus</string>
     <string name="doc_mode_fast_read">Fast Read</string>
     <string name="doc_reading_mode">Reading Mode</string>
     <string name="doc_appearance">Display</string>
@@ -1532,6 +1535,15 @@
     <string name="doc_fast_read_play">Play</string>
     <string name="doc_fast_read_pause">Pause</string>
     <string name="doc_fast_read_reset">Restart</string>
+    <string name="doc_line_guide_prev">Previous line</string>
+    <string name="doc_line_guide_next">Next line</string>
+    <string name="doc_line_guide_auto">Auto-glide lines</string>
+    <string name="doc_line_guide_window_chip">%dL</string>
+    <string name="doc_highlight_and_focus">Highlight &amp; Focus</string>
+    <string name="doc_highlight_color">Highlight color</string>
+    <string name="doc_surrounding_blur">Blur surrounding text</string>
+    <string name="doc_surrounding_blur_short">Blur</string>
+    <string name="doc_surrounding_blur_desc">Softly blur and dim non-active paragraphs while pacing</string>
     <string name="doc_page_single_counter">Page %1$d of %2$d</string>
     <string name="doc_font_size">Font size</string>
     <string name="doc_line_spacing">Line spacing</string>
@@ -1558,5 +1570,26 @@
     <string name="user_profile_import_favs_done">Imported %d favorites into your profile!</string>
     <string name="user_profile_import_favs_login_required">Please log in to FurAffinity first to import your favorites.</string>
     <string name="user_profile_import_favs_empty">No favorites found to import.</string>
+
+    <!-- Downloads Cached Sub-page (Gallery / Library / Audio) -->
+    <string name="downloads_subpage_downloaded">Downloaded</string>
+    <string name="downloads_subpage_cached">Cached</string>
+    <string name="cached_tab_gallery">Gallery</string>
+    <string name="cached_tab_books">Library</string>
+    <string name="cached_tab_audio">Audio</string>
+    <string name="cached_summary_format">%1$d items · %2$s</string>
+    <string name="cached_refresh">Refresh cache</string>
+    <string name="cached_clear_tab">Clear section cache</string>
+    <string name="cached_clear_confirm_title">Clear %s cache?</string>
+    <string name="cached_clear_confirm_desc">Removes locally cached files in this section. Downloaded files will not be affected.</string>
+    <string name="cached_badge_full_res">Full</string>
+    <string name="cached_badge_thumb">Thumb</string>
+    <string name="cached_view_detail">View post</string>
+    <string name="cached_gallery_empty_title">No cached images</string>
+    <string name="cached_gallery_empty_desc">Images you browse are cached here automatically for fast offline viewing.</string>
+    <string name="cached_books_empty_title">No cached books</string>
+    <string name="cached_books_empty_desc">Stories and PDFs opened in the reader are saved here for offline reading.</string>
+    <string name="cached_audio_empty_title">No cached audio</string>
+    <string name="cached_audio_empty_desc">Tracks you play are cached locally here for instant offline playback.</string>
 
 </resources>
