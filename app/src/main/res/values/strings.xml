@@ -1480,22 +1480,83 @@
     <string name="browse_rec_type_filter_title">Filter Recommended Types</string>
     <string name="browse_rec_type_filter_desc">Choose one or more submission types for local recommendations, or select All types for a diverse mix across all eras.</string>
 
-    <!-- Enhanced Document Reader -->
+    <!-- Enhanced Document Reader (Apple Books UI, Double Page, Custom Fonts, Paragraph & Fast Read) -->
     <string name="doc_theme_night">Night</string>
     <string name="doc_theme_twilight">Twilight</string>
     <string name="doc_theme_sepia">Sepia</string>
     <string name="doc_theme_day">Day</string>
+    <string name="doc_theme_original">Original</string>
+    <string name="doc_theme_quiet">Quiet</string>
+    <string name="doc_theme_paper">Paper</string>
+    <string name="doc_theme_bold">Bold</string>
+    <string name="doc_theme_calm">Calm</string>
+    <string name="doc_theme_focus">Focus</string>
     <string name="doc_mode_paged">Paged</string>
+    <string name="doc_mode_single">Single</string>
+    <string name="doc_mode_double">Double</string>
     <string name="doc_mode_scroll">Scroll</string>
+    <string name="doc_mode_paragraph">Paragraph</string>
+    <string name="doc_mode_fast_read">Fast Read</string>
+    <string name="doc_reading_mode">Reading Mode</string>
     <string name="doc_appearance">Display</string>
+    <string name="doc_themes_and_settings">Themes &amp; Settings</string>
+    <string name="doc_bold_text">Bold</string>
+    <string name="doc_margins">Margins</string>
+    <string name="doc_alignment">Alignment</string>
+    <string name="doc_align_left">Left</string>
+    <string name="doc_align_justify">Justify</string>
     <string name="doc_font_family">Font</string>
+    <string name="doc_font_lxgw">LXGW WenKai</string>
     <string name="doc_font_sans">Sans</string>
     <string name="doc_font_serif">Serif</string>
+    <string name="doc_font_mono">Monospace</string>
+    <string name="doc_font_import">Import TTF/OTF</string>
+    <string name="doc_font_imported_toast">Imported font: %s</string>
+    <string name="doc_font_import_failed">Invalid or unsupported font file</string>
+    <string name="doc_font_deleted_toast">Custom font removed</string>
+    <string name="doc_font_delete_cd">Remove custom font</string>
+    <string name="doc_translation_display">Translation Display</string>
+    <string name="doc_trans_original_only">Original</string>
+    <string name="doc_trans_bilingual">Bilingual</string>
+    <string name="doc_trans_only">Translation</string>
+    <string name="doc_paragraph_prev">Previous paragraph</string>
+    <string name="doc_paragraph_next">Next paragraph</string>
+    <string name="doc_paragraph_counter">Paragraph %1$d / %2$d</string>
+    <string name="doc_fast_read_rsvp">Spotlight RSVP</string>
+    <string name="doc_fast_read_bionic">Guided Pacer</string>
+    <string name="doc_fast_read_wpm_unit">%d WPM</string>
+    <string name="doc_fast_read_remaining_min">~%d min left</string>
+    <string name="doc_fast_read_remaining_sec">~%d sec left</string>
+    <string name="doc_fast_read_prev_sentence">Previous sentence</string>
+    <string name="doc_fast_read_next_sentence">Next sentence</string>
+    <string name="doc_fast_read_play">Play</string>
+    <string name="doc_fast_read_pause">Pause</string>
+    <string name="doc_fast_read_reset">Restart</string>
+    <string name="doc_page_single_counter">Page %1$d of %2$d</string>
     <string name="doc_font_size">Font size</string>
     <string name="doc_line_spacing">Line spacing</string>
     <string name="doc_toc">Contents</string>
     <string name="doc_chapter_progress">Chapter %1$d / %2$d</string>
     <string name="doc_prev_chapter">Previous chapter</string>
     <string name="doc_next_chapter">Next chapter</string>
+    <string name="cd_translate">Translate</string>
+
+    <!-- Post Detail Download Stat & User Profile Favorites Import -->
+    <string name="post_downloaded_short">Saved</string>
+    <string name="user_profile_tool_import_favs">Import Favorites</string>
+    <string name="user_profile_tool_import_favs_sub">Sync FA favorites to taste profile</string>
+    <string name="user_profile_import_favs_title">Import from Favorites</string>
+    <string name="user_profile_import_favs_desc">Reads your FurAffinity favorites to enrich favorite artists, tags, and local recommendations without altering today\'s activity metrics.</string>
+    <string name="user_profile_import_favs_pages_label">Pages to import (~48 works/page)</string>
+    <string name="user_profile_import_favs_page_single">1 page</string>
+    <string name="user_profile_import_favs_page_option">%d pages</string>
+    <string name="user_profile_import_favs_enrich_tags">Also fetch artwork tags</string>
+    <string name="user_profile_import_favs_enrich_tags_desc">Fetches missing tags &amp; species metadata for sharper recommendations (slower)</string>
+    <string name="user_profile_import_favs_start">Start Import</string>
+    <string name="user_profile_import_favs_scanning">Scanning favorites page %1$d / %2$d (%3$d works)…</string>
+    <string name="user_profile_import_favs_enriching">Enriching tags %1$d / %2$d…</string>
+    <string name="user_profile_import_favs_done">Imported %d favorites into your profile!</string>
+    <string name="user_profile_import_favs_login_required">Please log in to FurAffinity first to import your favorites.</string>
+    <string name="user_profile_import_favs_empty">No favorites found to import.</string>
 
 </resources>

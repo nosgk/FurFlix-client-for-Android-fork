@@ -1546,17 +1546,66 @@
     <string name="browse_rec_type_filter_title">筛选推荐作品类型</string>
     <string name="browse_rec_type_filter_desc">可多选推荐流的作品类型；选择「全部类型」则全时段、全类型均衡推荐。</string>
 
-    <!-- 自研文档阅读器（翻页 / 护眼主题 / 章节） -->
+    <!-- 自研文档阅读器（Apple Books 风格 / 双页 / 自定义字体 / 段落模式 / 快读模式） -->
     <string name="doc_theme_night">夜间</string>
     <string name="doc_theme_twilight">柔灰</string>
     <string name="doc_theme_sepia">护眼</string>
     <string name="doc_theme_day">日间</string>
+    <!-- ctx: Apple Books 六套阅读主题名 -->
+    <string name="doc_theme_original">原始</string>
+    <string name="doc_theme_quiet">安静</string>
+    <string name="doc_theme_paper">纸张</string>
+    <string name="doc_theme_bold">醒目</string>
+    <string name="doc_theme_calm">平静</string>
+    <string name="doc_theme_focus">专注</string>
     <string name="doc_mode_paged">翻页</string>
+    <string name="doc_mode_single">单页</string>
+    <string name="doc_mode_double">双页</string>
     <string name="doc_mode_scroll">滚动</string>
+    <string name="doc_mode_paragraph">段落</string>
+    <string name="doc_mode_fast_read">快读</string>
+    <string name="doc_reading_mode">阅读模式</string>
     <string name="doc_appearance">外观</string>
+    <string name="doc_themes_and_settings">主题与设置</string>
+    <string name="doc_bold_text">粗体</string>
+    <string name="doc_margins">页边距</string>
+    <string name="doc_alignment">对齐方式</string>
+    <string name="doc_align_left">左对齐</string>
+    <string name="doc_align_justify">两端对齐</string>
     <string name="doc_font_family">字体</string>
+    <string name="doc_font_lxgw">霞鹜文楷</string>
     <string name="doc_font_sans">无衬线</string>
     <string name="doc_font_serif">衬线书体</string>
+    <string name="doc_font_mono">等宽体</string>
+    <string name="doc_font_import">导入 TTF 字体</string>
+    <!-- ctx: %s 为导入的自定义字体名 -->
+    <string name="doc_font_imported_toast">已导入字体：%s</string>
+    <string name="doc_font_import_failed">字体文件无效或不受支持</string>
+    <string name="doc_font_deleted_toast">已移除自定义字体</string>
+    <string name="doc_font_delete_cd">移除自定义字体</string>
+    <string name="doc_translation_display">译文显示</string>
+    <string name="doc_trans_original_only">仅原文</string>
+    <string name="doc_trans_bilingual">双语对照</string>
+    <string name="doc_trans_only">仅译文</string>
+    <string name="doc_paragraph_prev">上一段</string>
+    <string name="doc_paragraph_next">下一段</string>
+    <!-- ctx: %1$d 为当前段落序号，%2$d 为总段落数 -->
+    <string name="doc_paragraph_counter">第 %1$d / %2$d 段</string>
+    <string name="doc_fast_read_rsvp">聚焦快读</string>
+    <string name="doc_fast_read_bionic">引导快读</string>
+    <!-- ctx: %d 为每分钟词/语块数 -->
+    <string name="doc_fast_read_wpm_unit">%d 词/分</string>
+    <!-- ctx: %d 为预计剩余分钟数 -->
+    <string name="doc_fast_read_remaining_min">约剩 %d 分钟</string>
+    <!-- ctx: %d 为预计剩余秒数 -->
+    <string name="doc_fast_read_remaining_sec">约剩 %d 秒</string>
+    <string name="doc_fast_read_prev_sentence">上一句</string>
+    <string name="doc_fast_read_next_sentence">下一句</string>
+    <string name="doc_fast_read_play">开始快读</string>
+    <string name="doc_fast_read_pause">暂停</string>
+    <string name="doc_fast_read_reset">从头开始</string>
+    <!-- ctx: %1$d 为当前页码，%2$d 为总页数 -->
+    <string name="doc_page_single_counter">第 %1$d / %2$d 页</string>
     <string name="doc_font_size">字号</string>
     <string name="doc_line_spacing">行距</string>
     <string name="doc_toc">目录</string>
@@ -1564,5 +1613,28 @@
     <string name="doc_chapter_progress">第 %1$d / %2$d 章</string>
     <string name="doc_prev_chapter">上一章</string>
     <string name="doc_next_chapter">下一章</string>
+    <string name="cd_translate">翻译</string>
+
+    <!-- 详情页下载统计项与用户画像收藏夹导入 -->
+    <string name="post_downloaded_short">已下载</string>
+    <string name="user_profile_tool_import_favs">从收藏夹导入</string>
+    <string name="user_profile_tool_import_favs_sub">将收藏夹作品导入画像偏好</string>
+    <string name="user_profile_import_favs_title">从收藏夹导入画像数据</string>
+    <string name="user_profile_import_favs_desc">读取你的 FurAffinity 收藏夹作品，补全偏好画师、标签与本地推荐权重（不会产生虚假的今日活跃记录）。</string>
+    <string name="user_profile_import_favs_pages_label">导入页数（约 48 作品/页）</string>
+    <string name="user_profile_import_favs_page_single">1 页</string>
+    <!-- ctx: %d 为收藏夹导入页数 -->
+    <string name="user_profile_import_favs_page_option">%d 页</string>
+    <string name="user_profile_import_favs_enrich_tags">同步抓取作品标签</string>
+    <string name="user_profile_import_favs_enrich_tags_desc">为缺少标签的收藏补全标签与物种信息，推荐更精准（耗时稍长）</string>
+    <string name="user_profile_import_favs_start">开始导入</string>
+    <!-- ctx: %1$d 当前页，%2$d 总目标页，%3$d 已发现作品数 -->
+    <string name="user_profile_import_favs_scanning">正在扫描第 %1$d / %2$d 页收藏（已发现 %3$d 项）…</string>
+    <!-- ctx: %1$d 已解析数，%2$d 总待解析数 -->
+    <string name="user_profile_import_favs_enriching">正在解析标签详情 %1$d / %2$d…</string>
+    <!-- ctx: %d 为成功导入的收藏作品条数 -->
+    <string name="user_profile_import_favs_done">已成功导入 %d 条收藏数据到用户画像！</string>
+    <string name="user_profile_import_favs_login_required">请先登录 FurAffinity 账号后再从收藏夹导入。</string>
+    <string name="user_profile_import_favs_empty">收藏夹中暂无可导入的作品。</string>
 
 </resources>
