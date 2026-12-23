@@ -235,7 +235,7 @@ fun TranslatableText(
                         com.furflix.app.translate.data.HtmlEntities.decode(s.translated)
                     }
                     Text(text = decoded, style = style)
-                    TranslationCaption(entry, s, mode)
+                    TranslationCaption(entry, s, mode, showProviderLabel = prefs.showProviderLabel)
                 }
             }
             is TranslationUiState.Failed -> {
@@ -270,6 +270,7 @@ fun TranslationCaption(
     entry: TranslationEntry,
     success: TranslationUiState.Success,
     mode: TranslationDisplayMode,
+    showProviderLabel: Boolean = rememberTranslationPrefs().showProviderLabel,
 ) {
     androidx.compose.foundation.text.selection.DisableSelection {
         Row(
@@ -278,13 +279,15 @@ fun TranslationCaption(
                 .padding(top = 4.dp)
                 .clickable { entry.translate() }, // Success 态：切换显示
         ) {
-            Text(
-                text = stringResource(R.string.translated_by, success.providerLabel),
-                fontSize = 10.sp,
-                fontStyle = FontStyle.Italic,
-                color = MutedText,
-            )
-            Spacer(Modifier.width(6.dp))
+            if (showProviderLabel) {
+                Text(
+                    text = stringResource(R.string.translated_by, success.providerLabel),
+                    fontSize = 10.sp,
+                    fontStyle = FontStyle.Italic,
+                    color = MutedText,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
                 text = when {
                     !success.showing -> stringResource(R.string.translation_show_translation)

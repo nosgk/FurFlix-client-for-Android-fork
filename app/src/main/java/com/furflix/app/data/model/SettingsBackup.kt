@@ -396,6 +396,7 @@ data class TranslationSettingsBackup(
     val journalAuto: Boolean = false,
     val tagsAuto: Boolean = true,
     val displayModes: Map<String, String> = emptyMap(),
+    val showProviderLabel: Boolean = true,
     val storyGranularity: String = "paragraph",
     val targetLanguage: String = "zh-CN",
     val provider: String = "edge",

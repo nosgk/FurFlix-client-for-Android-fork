@@ -461,17 +461,29 @@ fun DocumentViewerScreen(
             val density = LocalDensity.current
             val textMeasurer = rememberTextMeasurer()
             val isDoublePage = layoutMode == ReaderLayoutMode.DOUBLE_PAGE
+            val isAssistMode = layoutMode == ReaderLayoutMode.PARAGRAPH ||
+                layoutMode == ReaderLayoutMode.LINE_GUIDE ||
+                layoutMode == ReaderLayoutMode.FAST_READ
+            val isSpreadLayout = isDoublePage || (isAssistMode && readerPrefs.assistDoublePage)
             val effectiveDoubleOuter = horizontalMarginDp.coerceIn(10.dp, 26.dp)
             val columnWidthPx = with(density) {
-                if (isDoublePage) {
+                if (isSpreadLayout) {
                     // Two columns + left/right outer margins + 12dp spine + 2*12dp inner gutters
                     ((maxWidth - effectiveDoubleOuter * 2 - 36.dp) / 2f).coerceAtLeast(116.dp).roundToPx()
                 } else {
                     (maxWidth - horizontalMarginDp * 2).coerceAtLeast(200.dp).roundToPx()
                 }
             }
-            val viewportHeightPx = with(density) { (maxHeight - 156.dp).coerceAtLeast(220.dp).roundToPx() }
-            val effectivePageFontSp = if (isDoublePage && maxWidth < 520.dp) {
+            val extraAssistReserve = when {
+                !isSpreadLayout || isDoublePage -> 0.dp
+                layoutMode == ReaderLayoutMode.FAST_READ -> 190.dp
+                layoutMode == ReaderLayoutMode.LINE_GUIDE -> 110.dp
+                else -> 70.dp
+            }
+            val viewportHeightPx = with(density) {
+                (maxHeight - 156.dp - extraAssistReserve).coerceAtLeast(180.dp).roundToPx()
+            }
+            val effectivePageFontSp = if (isSpreadLayout && maxWidth < 520.dp) {
                 (fontSizeSp * 0.84f).coerceAtLeast(12f)
             } else {
                 fontSizeSp
@@ -487,7 +499,8 @@ fun DocumentViewerScreen(
                 readerPrefs.fontId,
                 boldText,
                 translationViewMode,
-                translationEpoch
+                translationEpoch,
+                isSpreadLayout
             ) {
                 paginateBlocksMeasured(
                     blocks = renderBlocks,
@@ -499,7 +512,7 @@ fun DocumentViewerScreen(
                     fontFamily = readerFontFamily,
                     boldText = boldText,
                     translationMode = translationViewMode,
-                    blockGapPx = with(density) { (if (isDoublePage) 10.dp else 12.dp).roundToPx() }
+                    blockGapPx = with(density) { (if (isSpreadLayout) 10.dp else 12.dp).roundToPx() }
                 )
             }
             val spreadCount = remember(pages.size, isDoublePage) {
@@ -1076,7 +1089,16 @@ fun DocumentViewerScreen(
                                             horizontalMarginDp = horizontalMarginDp,
                                             onFocusedParagraphChanged = { activeParagraphIndex = it },
                                             onToggleControls = { controlsVisible = !controlsVisible },
-                                            onTapImage = { previewImageBlock = it }
+                                            onTapImage = { previewImageBlock = it },
+                                            pages = pages,
+                                            doublePageSpread = readerPrefs.assistDoublePage,
+                                            onDoublePageSpreadChange = {
+                                                updateReaderPrefs(readerPrefs.copy(assistDoublePage = it))
+                                            },
+                                            bookTitle = decodedTitle,
+                                            chapterSubtitle = chapterSubtitle,
+                                            outerMarginDp = effectiveDoubleOuter,
+                                            spreadFontSizeSp = effectivePageFontSp
                                         )
                                     }
                                     ReaderLayoutMode.LINE_GUIDE -> {
@@ -1102,7 +1124,16 @@ fun DocumentViewerScreen(
                                             onBlurSurroundingChange = { updateReaderPrefs(readerPrefs.copy(fastReadBlurSurrounding = it)) },
                                             onFocusedParagraphChanged = { activeParagraphIndex = it },
                                             onToggleControls = { controlsVisible = !controlsVisible },
-                                            onTapImage = { previewImageBlock = it }
+                                            onTapImage = { previewImageBlock = it },
+                                            pages = pages,
+                                            doublePageSpread = readerPrefs.assistDoublePage,
+                                            onDoublePageSpreadChange = {
+                                                updateReaderPrefs(readerPrefs.copy(assistDoublePage = it))
+                                            },
+                                            bookTitle = decodedTitle,
+                                            chapterSubtitle = chapterSubtitle,
+                                            outerMarginDp = effectiveDoubleOuter,
+                                            spreadFontSizeSp = effectivePageFontSp
                                         )
                                     }
                                     ReaderLayoutMode.FAST_READ -> {
@@ -1124,7 +1155,16 @@ fun DocumentViewerScreen(
                                             onHighlightColorChange = { updateReaderPrefs(readerPrefs.copy(fastReadHighlightColorArgb = it)) },
                                             onBlurSurroundingChange = { updateReaderPrefs(readerPrefs.copy(fastReadBlurSurrounding = it)) },
                                             onActiveParagraphChanged = { activeParagraphIndex = it },
-                                            onToggleControls = { controlsVisible = !controlsVisible }
+                                            onToggleControls = { controlsVisible = !controlsVisible },
+                                            pages = pages,
+                                            doublePageSpread = readerPrefs.assistDoublePage,
+                                            onDoublePageSpreadChange = {
+                                                updateReaderPrefs(readerPrefs.copy(assistDoublePage = it))
+                                            },
+                                            bookTitle = decodedTitle,
+                                            chapterSubtitle = chapterSubtitle,
+                                            outerMarginDp = effectiveDoubleOuter,
+                                            spreadFontSizeSp = effectivePageFontSp
                                         )
                                     }
                                     ReaderLayoutMode.SCROLL -> {
@@ -1242,23 +1282,37 @@ fun DocumentViewerScreen(
                                 }
                             }
 
-                            // 排版切换：单页 → 双页 → 滚动
+                            // 排版切换：单页 → 双页 → 滚动（在辅助模式下可直接切换单/双页）
                             val pageLayoutActive = layoutMode == ReaderLayoutMode.PAGED ||
                                 layoutMode == ReaderLayoutMode.DOUBLE_PAGE ||
                                 layoutMode == ReaderLayoutMode.SCROLL
-                            val layoutButtonMode = if (pageLayoutActive) layoutMode else ReaderLayoutMode.PAGED
+                            val layoutButtonMode = when {
+                                pageLayoutActive -> layoutMode
+                                readerPrefs.assistDoublePage -> ReaderLayoutMode.DOUBLE_PAGE
+                                else -> ReaderLayoutMode.PAGED
+                            }
                             ReaderBottomToolButton(
                                 icon = layoutButtonMode.icon,
                                 label = stringResource(layoutButtonMode.labelRes),
-                                tint = if (pageLayoutActive) readerTheme.accent else readerTheme.text,
-                                active = pageLayoutActive,
+                                tint = if (pageLayoutActive || readerPrefs.assistDoublePage) readerTheme.accent else readerTheme.text,
+                                active = pageLayoutActive || readerPrefs.assistDoublePage,
                                 onClick = {
-                                    val next = when (layoutMode) {
-                                        ReaderLayoutMode.PAGED -> ReaderLayoutMode.DOUBLE_PAGE
-                                        ReaderLayoutMode.DOUBLE_PAGE -> ReaderLayoutMode.SCROLL
-                                        else -> ReaderLayoutMode.PAGED
+                                    if (!pageLayoutActive) {
+                                        // 在快读/逐行/段落模式下，点击单页/双页按钮直接原地切换双页排版！
+                                        updateReaderPrefs(readerPrefs.copy(assistDoublePage = !readerPrefs.assistDoublePage))
+                                    } else {
+                                        val next = when (layoutMode) {
+                                            ReaderLayoutMode.PAGED -> ReaderLayoutMode.DOUBLE_PAGE
+                                            ReaderLayoutMode.DOUBLE_PAGE -> ReaderLayoutMode.SCROLL
+                                            else -> ReaderLayoutMode.PAGED
+                                        }
+                                        updateReaderPrefs(
+                                            readerPrefs.copy(
+                                                layoutModeName = next.name,
+                                                assistDoublePage = if (next == ReaderLayoutMode.DOUBLE_PAGE) true else readerPrefs.assistDoublePage
+                                            )
+                                        )
                                     }
-                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
                                 }
                             )
 
@@ -1270,8 +1324,22 @@ fun DocumentViewerScreen(
                                 tint = if (isParagraphMode) readerTheme.accent else readerTheme.text,
                                 active = isParagraphMode,
                                 onClick = {
-                                    val next = if (isParagraphMode) ReaderLayoutMode.PAGED else ReaderLayoutMode.PARAGRAPH
-                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
+                                    val next = if (isParagraphMode) {
+                                        if (readerPrefs.assistDoublePage) ReaderLayoutMode.DOUBLE_PAGE else ReaderLayoutMode.PAGED
+                                    } else {
+                                        ReaderLayoutMode.PARAGRAPH
+                                    }
+                                    val nextAssistDouble = if (!isParagraphMode && layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
+                                        true
+                                    } else {
+                                        readerPrefs.assistDoublePage
+                                    }
+                                    updateReaderPrefs(
+                                        readerPrefs.copy(
+                                            layoutModeName = next.name,
+                                            assistDoublePage = nextAssistDouble
+                                        )
+                                    )
                                 }
                             )
 
@@ -1283,8 +1351,22 @@ fun DocumentViewerScreen(
                                 tint = if (isLineGuideMode) readerTheme.accent else readerTheme.text,
                                 active = isLineGuideMode,
                                 onClick = {
-                                    val next = if (isLineGuideMode) ReaderLayoutMode.PAGED else ReaderLayoutMode.LINE_GUIDE
-                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
+                                    val next = if (isLineGuideMode) {
+                                        if (readerPrefs.assistDoublePage) ReaderLayoutMode.DOUBLE_PAGE else ReaderLayoutMode.PAGED
+                                    } else {
+                                        ReaderLayoutMode.LINE_GUIDE
+                                    }
+                                    val nextAssistDouble = if (!isLineGuideMode && layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
+                                        true
+                                    } else {
+                                        readerPrefs.assistDoublePage
+                                    }
+                                    updateReaderPrefs(
+                                        readerPrefs.copy(
+                                            layoutModeName = next.name,
+                                            assistDoublePage = nextAssistDouble
+                                        )
+                                    )
                                 }
                             )
 
@@ -1296,8 +1378,22 @@ fun DocumentViewerScreen(
                                 tint = if (isFastReadMode) readerTheme.accent else readerTheme.text,
                                 active = isFastReadMode,
                                 onClick = {
-                                    val next = if (isFastReadMode) ReaderLayoutMode.PAGED else ReaderLayoutMode.FAST_READ
-                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
+                                    val next = if (isFastReadMode) {
+                                        if (readerPrefs.assistDoublePage) ReaderLayoutMode.DOUBLE_PAGE else ReaderLayoutMode.PAGED
+                                    } else {
+                                        ReaderLayoutMode.FAST_READ
+                                    }
+                                    val nextAssistDouble = if (!isFastReadMode && layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
+                                        true
+                                    } else {
+                                        readerPrefs.assistDoublePage
+                                    }
+                                    updateReaderPrefs(
+                                        readerPrefs.copy(
+                                            layoutModeName = next.name,
+                                            assistDoublePage = nextAssistDouble
+                                        )
+                                    )
                                 }
                             )
 

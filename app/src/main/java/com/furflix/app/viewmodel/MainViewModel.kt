@@ -204,6 +204,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 「猜你喜欢 → 本地推荐」日期范围筛选；默认为无限制（全时段）。 */
+    private val _recommendationDateRange =
+        MutableStateFlow(com.furflix.app.data.model.RecommendationDateRange.ALL)
+    val recommendationDateRange: StateFlow<com.furflix.app.data.model.RecommendationDateRange> =
+        _recommendationDateRange.asStateFlow()
+
+    fun setRecommendationDateRange(range: com.furflix.app.data.model.RecommendationDateRange) {
+        val normalized = range.normalized()
+        if (_recommendationDateRange.value == normalized) return
+        _recommendationDateRange.value = normalized
+        if (_browseFeedMode.value == BrowseFeedMode.FOR_YOU) {
+            loadBrowse(allowCacheRestore = false, shiftOnForYouRefresh = false)
+        }
+    }
+
     private val _downloadFolder = MutableStateFlow("")
     val downloadFolder: StateFlow<String> = _downloadFolder.asStateFlow()
 
@@ -1424,13 +1439,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nsfw = _nsfwEnabled.value
         val isForYou = _browseFeedMode.value == BrowseFeedMode.FOR_YOU
         val selectedRecTypes = if (isForYou) _recommendationTypeFilters.value else emptySet()
+        val selectedRecDateRange = if (isForYou) _recommendationDateRange.value else com.furflix.app.data.model.RecommendationDateRange.ALL
         val effectiveContextFilters = if (isForYou) {
-            com.furflix.app.data.model.RecommendationTypeFilter.applyToSearchFilters(activeFilters, selectedRecTypes)
+            selectedRecDateRange.applyToSearchFilters(
+                com.furflix.app.data.model.RecommendationTypeFilter.applyToSearchFilters(activeFilters, selectedRecTypes)
+            )
         } else {
             activeFilters
         }
+        val extraForYouKey = if (isForYou) {
+            val typeToken = selectedRecTypes.map { it.key }.sorted().joinToString(",")
+            "types=$typeToken|date=${selectedRecDateRange.contextKeyToken()}"
+        } else {
+            ""
+        }
         browseContextIsForYou = isForYou
-        val ctxKey = GalleryPaginationController.browseContextKey(effectiveContextFilters, nsfw, forYou = isForYou)
+        val ctxKey = GalleryPaginationController.browseContextKey(
+            filters = effectiveContextFilters,
+            nsfw = nsfw,
+            forYou = isForYou,
+            extraForYouKey = extraForYouKey
+        )
         val cacheKey = if (isForYou) ListCacheStore.KEY_BROWSE_FOR_YOU else ListCacheStore.KEY_BROWSE
 
         if (isForYou) {
@@ -1468,7 +1497,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     storeState = activeCtx.storeState,
                     sessionSalt = sessionSalt,
                     remotePageOverride = remotePage,
-                    selectedTypes = selectedRecTypes
+                    selectedTypes = selectedRecTypes,
+                    dateRange = selectedRecDateRange
                 )
                 if (page == 1) {
                     sessionRange = result.effectiveRange
@@ -1510,7 +1540,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             sessionSalt = sessionSalt,
                             excludeIds = alreadyServedIds,
                             remotePageOverride = freshRemotePage,
-                            selectedTypes = selectedRecTypes
+                            selectedTypes = selectedRecTypes,
+                            dateRange = selectedRecDateRange
                         )
                         sessionRange = result.effectiveRange
                         sessionFallback = result.usedFallbackBrowse

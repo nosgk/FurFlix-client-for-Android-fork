@@ -47,7 +47,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +92,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.furflix.app.R
 import com.furflix.app.data.local.CachedBookItem
+import com.furflix.app.data.local.CachedDocEntry
 import com.furflix.app.data.local.CachedGalleryItem
 import com.furflix.app.data.local.CachedMediaScanner
 import com.furflix.app.player.CachedAudioEntry
@@ -99,37 +100,45 @@ import com.furflix.app.player.PlaybackController
 import com.furflix.app.translate.data.HtmlEntities
 import com.furflix.app.ui.components.ImageLoaderFactory
 import com.furflix.app.ui.components.galleryGridCells
+import com.furflix.app.ui.glass.LiquidGlassAlertDialog
+import com.furflix.app.ui.glass.LiquidGlassSegmentedControl
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.LocalLiquidGlassStyle
 import com.furflix.app.ui.glass.liquidGlassCard
-import com.furflix.app.ui.theme.DarkSurface
 import com.furflix.app.ui.theme.DarkSurfaceVariant
 import com.furflix.app.ui.theme.DividerDark
-import com.furflix.app.ui.theme.FA_Accent
-import com.furflix.app.ui.theme.SubtleGray
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 internal enum class CachedMediaTab(val labelRes: Int, val icon: ImageVector) {
     GALLERY(R.string.cached_tab_gallery, Icons.Default.PhotoLibrary),
     BOOKS(R.string.cached_tab_books, Icons.Default.AutoStories),
-    AUDIO(R.string.cached_tab_audio, Icons.Default.LibraryMusic)
+    AUDIO(R.string.cached_tab_audio, Icons.Default.LibraryMusic),
+    FLASH(R.string.cached_tab_flash, Icons.Default.SportsEsports)
 }
 
 /**
  * 「已下载」页的「已缓存」子页面：
- * 内置「图库」「书库」「音频列表」三个栏目，直接读取本地磁盘缓存（Coil / DocFileCache /
- * Media3 SimpleCache），支持零网络浏览、离线阅读、离线听歌、单条清理与按栏清空。
+ * 内置「图库」「书库」「音频」「Flash」四个栏目，直接读取本地磁盘缓存（Coil / DocFileCache /
+ * Media3 SimpleCache），支持零网络浏览、离线阅读、离线听歌、离线游玩 Flash、单条清理与按栏清空。
  */
 @Composable
 internal fun CachedMediaSubPage(
     gridColumnsPref: Int,
     onNavigateToPost: (String) -> Unit,
     onOpenBook: (CachedBookItem) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenFlash: (CachedDocEntry) -> Unit,
+    modifier: Modifier = Modifier,
+    topContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val accent = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+
     var activeTab by rememberSaveable { mutableStateOf(CachedMediaTab.GALLERY) }
     var refreshNonce by remember { mutableIntStateOf(0) }
 
@@ -141,6 +150,9 @@ internal fun CachedMediaSubPage(
 
     var audioItems by remember { mutableStateOf<List<CachedAudioEntry>>(emptyList()) }
     var audioLoading by remember { mutableStateOf(true) }
+
+    var flashItems by remember { mutableStateOf<List<CachedDocEntry>>(emptyList()) }
+    var flashLoading by remember { mutableStateOf(true) }
 
     var previewGalleryItem by remember { mutableStateOf<CachedGalleryItem?>(null) }
     var clearConfirmTab by remember { mutableStateOf<CachedMediaTab?>(null) }
@@ -162,56 +174,77 @@ internal fun CachedMediaSubPage(
                 audioItems = CachedMediaScanner.loadCachedAudios(context)
                 audioLoading = false
             }
+            CachedMediaTab.FLASH -> {
+                flashLoading = true
+                flashItems = CachedMediaScanner.loadCachedFlashes(context)
+                flashLoading = false
+            }
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // 3 栏目切换条：图库 / 书库 / 音频列表
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CachedMediaTab.entries.forEach { tab ->
-                val selected = tab == activeTab
-                val bgColor by animateColorAsState(
-                    targetValue = if (selected) FA_Accent.copy(alpha = 0.18f) else DarkSurface,
-                    animationSpec = tween(220),
-                    label = "cachedTabBg"
-                )
-                val borderColor by animateColorAsState(
-                    targetValue = if (selected) FA_Accent else DividerDark,
-                    animationSpec = tween(220),
-                    label = "cachedTabBorder"
-                )
-                Surface(
-                    onClick = { activeTab = tab },
-                    shape = RoundedCornerShape(12.dp),
-                    color = bgColor,
-                    border = BorderStroke(if (selected) 1.25.dp else 0.75.dp, borderColor),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(top = topContentPadding, bottom = bottomContentPadding)
+    ) {
+        // 4 栏目切换条：图库 / 书库 / 音频 / Flash（液态玻璃开启时使用原生折射分段胶囊）
+        val tabLabels = CachedMediaTab.entries.map { stringResource(it.labelRes) }
+        if (glassEnabled) {
+            LiquidGlassSegmentedControl(
+                labels = tabLabels,
+                selectedIndex = activeTab.ordinal,
+                onSelect = { idx -> activeTab = CachedMediaTab.entries[idx] },
+                compactText = true,
+                height = 38.dp,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CachedMediaTab.entries.forEach { tab ->
+                    val selected = tab == activeTab
+                    val bgColor by animateColorAsState(
+                        targetValue = if (selected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                        animationSpec = tween(220),
+                        label = "cachedTabBg"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
+                        animationSpec = tween(220),
+                        label = "cachedTabBorder"
+                    )
+                    Surface(
+                        onClick = { activeTab = tab },
+                        shape = RoundedCornerShape(12.dp),
+                        color = bgColor,
+                        border = BorderStroke(if (selected) 1.25.dp else 0.75.dp, borderColor),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = null,
-                            tint = if (selected) FA_Accent else SubtleGray,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(tab.labelRes),
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) FA_Accent else Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = null,
+                                tint = if (selected) accent else onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(tab.labelRes),
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) accent else onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -222,6 +255,7 @@ internal fun CachedMediaSubPage(
             CachedMediaTab.GALLERY -> Triple(galleryItems.size, galleryItems.sumOf { it.sizeBytes }, galleryLoading)
             CachedMediaTab.BOOKS -> Triple(bookItems.size, bookItems.sumOf { it.entry.sizeBytes }, booksLoading)
             CachedMediaTab.AUDIO -> Triple(audioItems.size, audioItems.sumOf { it.cachedBytes }, audioLoading)
+            CachedMediaTab.FLASH -> Triple(flashItems.size, flashItems.sumOf { it.sizeBytes }, flashLoading)
         }
         Row(
             modifier = Modifier
@@ -237,7 +271,7 @@ internal fun CachedMediaSubPage(
                     Formatter.formatFileSize(context, totalBytes)
                 ),
                 fontSize = 12.sp,
-                color = SubtleGray
+                color = onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
@@ -248,7 +282,7 @@ internal fun CachedMediaSubPage(
                     Icon(
                         Icons.Default.Refresh,
                         contentDescription = stringResource(R.string.cached_refresh),
-                        tint = SubtleGray,
+                        tint = onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -268,7 +302,7 @@ internal fun CachedMediaSubPage(
             }
         }
 
-        // 三栏目主内容区
+        // 四栏目主内容区
         AnimatedContent(
             targetState = activeTab,
             transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(150))) },
@@ -313,6 +347,18 @@ internal fun CachedMediaSubPage(
                         }
                     }
                 )
+                CachedMediaTab.FLASH -> CachedFlashSection(
+                    items = flashItems,
+                    loading = flashLoading,
+                    onOpenFlash = onOpenFlash,
+                    onOpenPost = onNavigateToPost,
+                    onDeleteFlash = { entry ->
+                        scope.launch {
+                            CachedMediaScanner.deleteCachedFlash(context, entry)
+                            flashItems = flashItems.filterNot { it.fileName == entry.fileName }
+                        }
+                    }
+                )
             }
         }
     }
@@ -336,22 +382,19 @@ internal fun CachedMediaSubPage(
         )
     }
 
-    // 清空当前栏目缓存确认弹窗
+    // 清空当前栏目缓存确认弹窗（自动适配液态玻璃）
     clearConfirmTab?.let { targetTab ->
-        AlertDialog(
+        LiquidGlassAlertDialog(
             onDismissRequest = { clearConfirmTab = null },
-            containerColor = DarkSurface,
             title = {
                 Text(
                     text = stringResource(R.string.cached_clear_confirm_title, stringResource(targetTab.labelRes)),
-                    color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
                     text = stringResource(R.string.cached_clear_confirm_desc),
-                    color = SubtleGray,
                     fontSize = 13.5.sp
                 )
             },
@@ -373,6 +416,10 @@ internal fun CachedMediaSubPage(
                                     CachedMediaScanner.clearCachedAudios(context)
                                     audioItems = emptyList()
                                 }
+                                CachedMediaTab.FLASH -> {
+                                    CachedMediaScanner.clearCachedFlashes(context)
+                                    flashItems = emptyList()
+                                }
                             }
                         }
                     }
@@ -382,7 +429,7 @@ internal fun CachedMediaSubPage(
             },
             dismissButton = {
                 TextButton(onClick = { clearConfirmTab = null }) {
-                    Text(stringResource(R.string.action_cancel), color = SubtleGray)
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )
@@ -400,10 +447,11 @@ private fun CachedGallerySection(
     val context = LocalContext.current
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val glassStyle = LocalLiquidGlassStyle.current
+    val accent = MaterialTheme.colorScheme.primary
 
     when {
         loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = FA_Accent)
+            CircularProgressIndicator(color = accent)
         }
         items.isEmpty() -> CachedEmptyState(
             icon = Icons.Default.PhotoLibrary,
@@ -427,7 +475,9 @@ private fun CachedGallerySection(
                         .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 14.dp) else Modifier)
                         .clickable { onClickItem(item) },
                     shape = RoundedCornerShape(cardCorner),
-                    colors = CardDefaults.cardColors(containerColor = if (glassEnabled) Color.Transparent else DarkSurface),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface
+                    ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Box(
@@ -449,7 +499,7 @@ private fun CachedGallerySection(
                         // 左上角：原图/缩略图 徽标
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = if (item.isFullRes) FA_Accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.62f),
+                            color = if (item.isFullRes) accent.copy(alpha = 0.88f) else Color.Black.copy(alpha = 0.62f),
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(6.dp)
@@ -460,7 +510,7 @@ private fun CachedGallerySection(
                                 ),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
+                                color = if (item.isFullRes) MaterialTheme.colorScheme.onPrimary else Color.White,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -541,10 +591,13 @@ private fun CachedBooksSection(
     val context = LocalContext.current
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val glassStyle = LocalLiquidGlassStyle.current
+    val accent = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
 
     when {
         loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = FA_Accent)
+            CircularProgressIndicator(color = accent)
         }
         items.isEmpty() -> CachedEmptyState(
             icon = Icons.Default.AutoStories,
@@ -569,7 +622,9 @@ private fun CachedBooksSection(
                         .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 16.dp) else Modifier)
                         .clickable { onOpenBook(book) },
                     shape = RoundedCornerShape(cardCorner),
-                    colors = CardDefaults.cardColors(containerColor = if (glassEnabled) Color.Transparent else DarkSurface),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface
+                    ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Row(
@@ -578,14 +633,13 @@ private fun CachedBooksSection(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 书籍封面或书脊格式徽章
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(width = 52.dp, height = 68.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isPdf) Color(0xFF442228) else FA_Accent.copy(alpha = 0.16f)
+                                    if (isPdf) Color(0xFF442228) else accent.copy(alpha = 0.16f)
                                 )
                         ) {
                             if (entry.coverUrl.isNotBlank()) {
@@ -604,7 +658,7 @@ private fun CachedBooksSection(
                                     Icon(
                                         imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.Description,
                                         contentDescription = null,
-                                        tint = if (isPdf) Color(0xFFFF6B6B) else FA_Accent,
+                                        tint = if (isPdf) Color(0xFFFF6B6B) else accent,
                                         modifier = Modifier.size(24.dp)
                                     )
                                     Spacer(Modifier.height(3.dp))
@@ -612,7 +666,7 @@ private fun CachedBooksSection(
                                         text = entry.ext.uppercase().take(5),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isPdf) Color(0xFFFF9A9A) else FA_Accent
+                                        color = if (isPdf) Color(0xFFFF9A9A) else accent
                                     )
                                 }
                             }
@@ -625,7 +679,7 @@ private fun CachedBooksSection(
                                 text = decodedTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
+                                color = onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -637,7 +691,7 @@ private fun CachedBooksSection(
                             Text(
                                 text = subtitle,
                                 fontSize = 11.5.sp,
-                                color = SubtleGray,
+                                color = onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -648,7 +702,7 @@ private fun CachedBooksSection(
                                 ) {
                                     LinearProgressIndicator(
                                         progress = { book.progressFraction },
-                                        color = FA_Accent,
+                                        color = accent,
                                         trackColor = DividerDark,
                                         modifier = Modifier
                                             .weight(1f)
@@ -658,7 +712,7 @@ private fun CachedBooksSection(
                                     Text(
                                         text = "${(book.progressFraction * 100f).roundToInt()}%",
                                         fontSize = 10.5.sp,
-                                        color = FA_Accent,
+                                        color = accent,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -673,7 +727,7 @@ private fun CachedBooksSection(
                                 Icon(
                                     Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = stringResource(R.string.cached_view_detail),
-                                    tint = SubtleGray,
+                                    tint = onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -685,7 +739,7 @@ private fun CachedBooksSection(
                             Icon(
                                 Icons.Default.Delete,
                                 contentDescription = stringResource(R.string.action_delete),
-                                tint = SubtleGray,
+                                tint = onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -707,10 +761,13 @@ private fun CachedAudioSection(
     val playbackState by PlaybackController.state.collectAsState()
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val glassStyle = LocalLiquidGlassStyle.current
+    val accent = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
 
     when {
         loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = FA_Accent)
+            CircularProgressIndicator(color = accent)
         }
         items.isEmpty() -> CachedEmptyState(
             icon = Icons.Default.LibraryMusic,
@@ -746,8 +803,10 @@ private fun CachedAudioSection(
                                 }
                             },
                         shape = RoundedCornerShape(cardCorner),
-                        border = if (isCurrent) BorderStroke(1.25.dp, FA_Accent.copy(alpha = 0.7f)) else null,
-                        colors = CardDefaults.cardColors(containerColor = if (glassEnabled) Color.Transparent else DarkSurface),
+                        border = if (isCurrent) BorderStroke(1.25.dp, accent.copy(alpha = 0.7f)) else null,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface
+                        ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                     ) {
                         Row(
@@ -756,13 +815,12 @@ private fun CachedAudioSection(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 音频封面 + 播放/暂停按钮叠层
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isCurrent) FA_Accent.copy(alpha = 0.22f) else DarkSurfaceVariant)
+                                    .background(if (isCurrent) accent.copy(alpha = 0.22f) else DarkSurfaceVariant)
                             ) {
                                 if (!entry.coverUrl.isNullOrBlank()) {
                                     AsyncImage(
@@ -779,7 +837,7 @@ private fun CachedAudioSection(
                                     Icon(
                                         Icons.Default.MusicNote,
                                         contentDescription = null,
-                                        tint = if (isCurrent) FA_Accent else SubtleGray,
+                                        tint = if (isCurrent) accent else onSurfaceVariant,
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -789,13 +847,13 @@ private fun CachedAudioSection(
                                         .size(28.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isCurrent) FA_Accent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.58f)
+                                            if (isCurrent) accent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.58f)
                                         )
                                 ) {
                                     Icon(
                                         imageVector = if (isPlayingThis) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = if (isCurrent) MaterialTheme.colorScheme.onPrimary else Color.White,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -808,7 +866,7 @@ private fun CachedAudioSection(
                                     text = decodedTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = if (isCurrent) FA_Accent else Color.White,
+                                    color = if (isCurrent) accent else onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -824,7 +882,7 @@ private fun CachedAudioSection(
                                 Text(
                                     text = metaLine,
                                     fontSize = 11.5.sp,
-                                    color = SubtleGray,
+                                    color = onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -838,7 +896,7 @@ private fun CachedAudioSection(
                                     Icon(
                                         Icons.AutoMirrored.Filled.OpenInNew,
                                         contentDescription = stringResource(R.string.cached_view_detail),
-                                        tint = SubtleGray,
+                                        tint = onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -850,10 +908,167 @@ private fun CachedAudioSection(
                                 Icon(
                                     Icons.Default.Delete,
                                     contentDescription = stringResource(R.string.action_delete),
-                                    tint = SubtleGray,
+                                    tint = onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CachedFlashSection(
+    items: List<CachedDocEntry>,
+    loading: Boolean,
+    onOpenFlash: (CachedDocEntry) -> Unit,
+    onOpenPost: (String) -> Unit,
+    onDeleteFlash: (CachedDocEntry) -> Unit
+) {
+    val context = LocalContext.current
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val glassStyle = LocalLiquidGlassStyle.current
+    val accent = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+
+    when {
+        loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = accent)
+        }
+        items.isEmpty() -> CachedEmptyState(
+            icon = Icons.Default.SportsEsports,
+            title = stringResource(R.string.cached_flash_empty_title),
+            desc = stringResource(R.string.cached_flash_empty_desc)
+        )
+        else -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(items, key = { it.fileName }) { entry ->
+                val decodedTitle = remember(entry.title) { HtmlEntities.decodeDisplayText(entry.title) }
+                val cardCorner = if (glassEnabled) glassStyle.scaledCorner(16.dp) else 14.dp
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem()
+                        .then(if (glassEnabled) Modifier.liquidGlassCard(baseCorner = 16.dp) else Modifier)
+                        .clickable { onOpenFlash(entry) },
+                    shape = RoundedCornerShape(cardCorner),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.16f))
+                        ) {
+                            if (entry.coverUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(entry.coverUrl)
+                                        .networkCachePolicy(CachePolicy.DISABLED)
+                                        .build(),
+                                    imageLoader = ImageLoaderFactory.getInstance(context),
+                                    contentDescription = decodedTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.62f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = stringResource(R.string.cached_flash_play),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = Icons.Default.SportsEsports,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = "SWF",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accent
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = decodedTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val subtitle = buildList {
+                                if (entry.author.isNotBlank()) add("@${entry.author}")
+                                add("SWF")
+                                add(Formatter.formatShortFileSize(context, entry.sizeBytes))
+                            }.joinToString(" · ")
+                            Text(
+                                text = subtitle,
+                                fontSize = 11.5.sp,
+                                color = onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (entry.postId.isNotBlank()) {
+                            IconButton(
+                                onClick = { onOpenPost(entry.postId) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = stringResource(R.string.cached_view_detail),
+                                    tint = onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onDeleteFlash(entry) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -868,6 +1083,7 @@ private fun CachedEmptyState(
     title: String,
     desc: String
 ) {
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -875,14 +1091,14 @@ private fun CachedEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(64.dp), tint = DividerDark)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(64.dp), tint = onSurfaceVariant.copy(alpha = 0.45f))
         Spacer(Modifier.height(16.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, color = SubtleGray)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         Text(
             desc,
             style = MaterialTheme.typography.bodySmall,
-            color = SubtleGray.copy(alpha = 0.7f)
+            color = onSurfaceVariant.copy(alpha = 0.72f)
         )
     }
 }
@@ -895,6 +1111,7 @@ private fun CachedGalleryFullscreenPreview(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     val decodedTitle = remember(item.title) { HtmlEntities.decodeDisplayText(item.title) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -983,7 +1200,7 @@ private fun CachedGalleryFullscreenPreview(
                         Icon(
                             Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = stringResource(R.string.cached_view_detail),
-                            tint = FA_Accent
+                            tint = accent
                         )
                     }
                 }
@@ -996,7 +1213,6 @@ private fun CachedGalleryFullscreenPreview(
                 }
             }
 
-            // 底部提示栏
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

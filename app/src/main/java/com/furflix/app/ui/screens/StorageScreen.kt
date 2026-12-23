@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.*
@@ -51,6 +52,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun StorageScreen(
     onBack: () -> Unit,
+    onNavigateToDownloads: () -> Unit = {},
     viewModel: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -111,6 +113,15 @@ fun StorageScreen(
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                         }
+                    },
+                    actions = {
+                        IconButton(onClick = onNavigateToDownloads) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = stringResource(R.string.storage_open_downloads),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 )
             }
@@ -126,6 +137,15 @@ fun StorageScreen(
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onNavigateToDownloads) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = stringResource(R.string.storage_open_downloads),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 )
@@ -158,6 +178,14 @@ fun StorageScreen(
         ) {
             SettingsSectionHeader(stringResource(R.string.settings_storage))
             SettingsGroupCard {
+                SettingsRow(
+                    icon = Icons.Default.Download,
+                    iconColor = MaterialTheme.colorScheme.primary,
+                    title = stringResource(R.string.storage_open_downloads),
+                    subtitle = stringResource(R.string.storage_open_downloads_desc),
+                    onClick = onNavigateToDownloads
+                )
+                SettingsDivider()
                 SettingsRow(
                     icon = Icons.Default.DataUsage,
                     iconColor = Color(0xFF8BC34A),

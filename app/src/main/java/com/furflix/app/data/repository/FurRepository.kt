@@ -676,32 +676,34 @@ class FurRepository(private val context: Context) {
         sessionSalt: Int = 0,
         excludeIds: Set<String> = emptySet(),
         remotePageOverride: Int? = null,
-        selectedTypes: Set<com.furflix.app.data.model.RecommendationTypeFilter> = emptySet()
+        selectedTypes: Set<com.furflix.app.data.model.RecommendationTypeFilter> = emptySet(),
+        dateRange: com.furflix.app.data.model.RecommendationDateRange = com.furflix.app.data.model.RecommendationDateRange.ALL
     ): RecommendedBrowsePage {
         val (mutedWords, blockedArtists) = loadDenylist()
         val effectivePage = (remotePageOverride ?: page).coerceAtLeast(1)
         val exploration = com.furflix.app.data.model.ExplorationLevel.fromKey(storeState.explorationLevel)
-        val typedBaseFilters = com.furflix.app.data.model.RecommendationTypeFilter.applyToSearchFilters(
-            base = filters,
-            selected = selectedTypes
+        val normalizedDateRange = dateRange.normalized()
+        val hasExplicitDateRange = normalizedDateRange.isActive
+        val typedBaseFilters = normalizedDateRange.applyToSearchFilters(
+            com.furflix.app.data.model.RecommendationTypeFilter.applyToSearchFilters(
+                base = filters,
+                selected = selectedTypes
+            )
         )
         val isAllTypesSelected = selectedTypes.isEmpty() ||
             selectedTypes.size == com.furflix.app.data.model.RecommendationTypeFilter.entries.size
 
         if (profile.isColdStart || forceFallbackBrowse) {
-            val fallback = if (isAllTypesSelected) {
+            val fallback = if (isAllTypesSelected && !hasExplicitDateRange) {
                 getBrowseWithPagination(effectivePage, typedBaseFilters)
             } else {
-                // When user explicitly selected content types during cold start, query all-era search with those types
+                // When user explicitly selected content types or a date range during cold start, query search with those filters
                 val coldFilters = typedBaseFilters.copy(
                     orderBy = if (sessionSalt % 2 == 1) "popularity" else "date",
-                    orderDirection = "desc",
-                    range = "all",
-                    rangeFrom = "",
-                    rangeTo = ""
+                    orderDirection = "desc"
                 ).normalized()
                 val searched = FurAffinityScraper.searchWithPagination("*", effectivePage, coldFilters)
-                if (searched.submissions.isNotEmpty()) {
+                if (searched.submissions.isNotEmpty() || hasExplicitDateRange) {
                     searched.copy(submissions = filterSubmissions(searched.submissions))
                 } else {
                     getBrowseWithPagination(effectivePage, typedBaseFilters)
@@ -714,8 +716,8 @@ class FurRepository(private val context: Context) {
             }
             return RecommendedBrowsePage(
                 payload = fallback.copy(page = page.coerceAtLeast(1), submissions = freshFallback),
-                usedFallbackBrowse = isAllTypesSelected,
-                effectiveRange = preferredRange ?: "all",
+                usedFallbackBrowse = isAllTypesSelected && !hasExplicitDateRange,
+                effectiveRange = if (hasExplicitDateRange) typedBaseFilters.range else (preferredRange ?: "all"),
                 recallQuery = ""
             )
         }
@@ -724,14 +726,23 @@ class FurRepository(private val context: Context) {
             profile = profile,
             mutedWords = mutedWords,
             blockedArtists = blockedArtists,
-            defaultRange = preferredRange ?: "all",
+            defaultRange = if (hasExplicitDateRange) typedBaseFilters.range else (preferredRange ?: "all"),
             suppressedTags = storeState.suppressedTags,
             suppressedArtists = storeState.suppressedArtists,
             sessionSalt = sessionSalt,
             explorationLevel = exploration
         )
         if (plan.query.isBlank()) {
-            val fallback = getBrowseWithPagination(effectivePage, typedBaseFilters)
+            val fallback = if (hasExplicitDateRange) {
+                val coldFilters = typedBaseFilters.copy(
+                    orderBy = "date",
+                    orderDirection = "desc"
+                ).normalized()
+                val searched = FurAffinityScraper.searchWithPagination("*", effectivePage, coldFilters)
+                searched.copy(submissions = filterSubmissions(searched.submissions))
+            } else {
+                getBrowseWithPagination(effectivePage, typedBaseFilters)
+            }
             val freshFallback = if (excludeIds.isEmpty()) {
                 fallback.submissions
             } else {
@@ -739,13 +750,13 @@ class FurRepository(private val context: Context) {
             }
             return RecommendedBrowsePage(
                 payload = fallback.copy(page = page.coerceAtLeast(1), submissions = freshFallback),
-                usedFallbackBrowse = true,
-                effectiveRange = "all",
+                usedFallbackBrowse = !hasExplicitDateRange,
+                effectiveRange = if (hasExplicitDateRange) typedBaseFilters.range else "all",
                 recallQuery = ""
             )
         }
 
-        var activeRange = preferredRange ?: plan.range.ifBlank { "all" }
+        var activeRange = if (hasExplicitDateRange) typedBaseFilters.range else (preferredRange ?: plan.range.ifBlank { "all" })
         var usedFallback = false
         // Rotate sort criteria gently on refreshes so pulling to refresh surfaces genuinely fresh slices across all eras
         val recallOrderBy = when {
@@ -757,8 +768,8 @@ class FurRepository(private val context: Context) {
             orderBy = recallOrderBy,
             orderDirection = "desc",
             range = activeRange,
-            rangeFrom = "",
-            rangeTo = "",
+            rangeFrom = if (hasExplicitDateRange) typedBaseFilters.rangeFrom else "",
+            rangeTo = if (hasExplicitDateRange) typedBaseFilters.rangeTo else "",
             mode = plan.mode,
             keywords = emptyList(),
             genders = emptyList()
@@ -766,25 +777,43 @@ class FurRepository(private val context: Context) {
 
         var raw = FurAffinityScraper.searchWithPagination(plan.query, effectivePage, recallFilters)
         if (raw.submissions.isEmpty() && effectivePage > 1) {
-            // Remote page ran past search results; wrap to page 1 with wider range
-            activeRange = "all"
-            raw = FurAffinityScraper.searchWithPagination(
-                plan.query,
-                1,
-                recallFilters.copy(range = "all", orderBy = "date")
-            )
+            if (hasExplicitDateRange) {
+                // Keep user's explicit date range intact; wrap to page 1 with date ordering
+                raw = FurAffinityScraper.searchWithPagination(
+                    plan.query,
+                    1,
+                    recallFilters.copy(orderBy = "date")
+                )
+            } else {
+                // Remote page ran past search results; wrap to page 1 with wider range
+                activeRange = "all"
+                raw = FurAffinityScraper.searchWithPagination(
+                    plan.query,
+                    1,
+                    recallFilters.copy(range = "all", rangeFrom = "", rangeTo = "", orderBy = "date")
+                )
+            }
         }
-        if (page == 1 && raw.submissions.isEmpty() && recallFilters.range != "all") {
+        if (page == 1 && raw.submissions.isEmpty() && !hasExplicitDateRange && recallFilters.range != "all") {
             activeRange = "all"
             raw = FurAffinityScraper.searchWithPagination(
                 plan.query,
                 1,
-                recallFilters.copy(range = "all")
+                recallFilters.copy(range = "all", rangeFrom = "", rangeTo = "")
             )
         }
         if (page == 1 && raw.submissions.isEmpty()) {
-            usedFallback = true
-            raw = FurAffinityScraper.getBrowsePageWithPagination(effectivePage, filters)
+            if (hasExplicitDateRange) {
+                // Date range pinned by user: fall back to wildcard search within the exact selected date range
+                raw = FurAffinityScraper.searchWithPagination(
+                    "*",
+                    effectivePage,
+                    recallFilters.copy(orderBy = "date")
+                )
+            } else {
+                usedFallback = true
+                raw = FurAffinityScraper.getBrowsePageWithPagination(effectivePage, filters)
+            }
         }
 
         val filteredAll = filterSubmissions(raw.submissions)
@@ -830,16 +859,20 @@ class FurRepository(private val context: Context) {
             ranked = rank(filtered, excludeSeen = false)
         }
 
-        // 第 1 页命中（或刷新排重后不足整页）时追加 1 路副通道/跨类型多样化探索池（全时段，含非画作类型）
+        // 第 1 页命中（或刷新排重后不足整页）时追加 1 路副通道/跨类型多样化探索池（遵循用户显式日期范围）
         val needSupplement = page == 1 && !usedFallback && (ranked.size < 36 || (ranked.size >= 4 && (plan.explorationRatio > 0.0 || isAllTypesSelected)))
         if (needSupplement) {
             val secPage = ((sessionSalt / 2) % 4) + 1
+            val supplementBaseFilters = if (hasExplicitDateRange) {
+                recallFilters
+            } else {
+                recallFilters.copy(range = "all", rangeFrom = "", rangeTo = "")
+            }
             val secondaryRaw = try {
                 when {
                     isAllTypesSelected && sessionSalt % 2 == 0 -> {
-                        // Cross-type all-era slice (Story / Poetry / Music / Flash / Photo / Video) matching user's tastes
-                        val nonArtFilters = recallFilters.copy(
-                            range = "all",
+                        // Cross-type slice (Story / Poetry / Music / Flash / Photo / Video) matching user's tastes
+                        val nonArtFilters = supplementBaseFilters.copy(
                             typeArt = false,
                             typeStory = true,
                             typePoetry = true,
@@ -858,14 +891,14 @@ class FurRepository(private val context: Context) {
                         FurAffinityScraper.searchWithPagination(
                             plan.secondaryQuery,
                             secPage,
-                            recallFilters.copy(range = "all")
+                            supplementBaseFilters
                         ).submissions
                     }
                     else -> {
                         FurAffinityScraper.searchWithPagination(
                             plan.query,
                             secPage + 1,
-                            recallFilters.copy(range = "all", orderBy = "relevancy")
+                            supplementBaseFilters.copy(orderBy = "relevancy")
                         ).submissions
                     }
                 }

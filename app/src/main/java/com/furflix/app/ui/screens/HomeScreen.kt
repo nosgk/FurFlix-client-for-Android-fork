@@ -229,6 +229,7 @@ fun HomeScreen(
     val latestResetEpoch by viewModel.latestResetEpoch.collectAsState()
     val searchResetEpoch by viewModel.searchResetEpoch.collectAsState()
     val recommendationTypeFilters by viewModel.recommendationTypeFilters.collectAsState()
+    val recommendationDateRange by viewModel.recommendationDateRange.collectAsState()
     // 预取用的自适应列数估算；卡片自己还会按实测宽度协商，这里只是把该暖的档位暖对
     val estimatedMasonryLanes = if (gridColumnsPref <= 0) {
         (LocalConfiguration.current.screenWidthDp / 160).coerceIn(2, 5)
@@ -714,6 +715,8 @@ fun HomeScreen(
                                     onRefresh = { viewModel.loadBrowse() },
                                     selectedTypes = recommendationTypeFilters,
                                     onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                    dateRange = recommendationDateRange,
+                                    onDateRangeChange = viewModel::setRecommendationDateRange,
                                     modifier = Modifier.padding(
                                         start = gridPadding,
                                         end = gridPadding,
@@ -749,6 +752,8 @@ fun HomeScreen(
                                         onRefresh = { viewModel.loadBrowse() },
                                         selectedTypes = recommendationTypeFilters,
                                         onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                        dateRange = recommendationDateRange,
+                                        onDateRangeChange = viewModel::setRecommendationDateRange,
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(
@@ -784,6 +789,8 @@ fun HomeScreen(
                                         onRefresh = { viewModel.loadBrowse() },
                                         selectedTypes = recommendationTypeFilters,
                                         onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                        dateRange = recommendationDateRange,
+                                        onDateRangeChange = viewModel::setRecommendationDateRange,
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(
@@ -844,6 +851,8 @@ fun HomeScreen(
                                         onRefresh = { viewModel.loadBrowse() },
                                         selectedTypes = recommendationTypeFilters,
                                         onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                        dateRange = recommendationDateRange,
+                                        onDateRangeChange = viewModel::setRecommendationDateRange,
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(
@@ -965,6 +974,8 @@ fun HomeScreen(
                                                 onRefresh = { viewModel.loadBrowse() },
                                                 selectedTypes = recommendationTypeFilters,
                                                 onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                                dateRange = recommendationDateRange,
+                                                onDateRangeChange = viewModel::setRecommendationDateRange,
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                             )
                                         }
@@ -1132,7 +1143,9 @@ fun HomeScreen(
                                                 onModeChange = viewModel::setBrowseFeedMode,
                                                 onRefresh = { viewModel.loadBrowse() },
                                                 selectedTypes = recommendationTypeFilters,
-                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters
+                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                                dateRange = recommendationDateRange,
+                                                onDateRangeChange = viewModel::setRecommendationDateRange
                                             )
                                         }
                                     }
@@ -1320,7 +1333,9 @@ fun HomeScreen(
                                                 onModeChange = viewModel::setBrowseFeedMode,
                                                 onRefresh = { viewModel.loadBrowse() },
                                                 selectedTypes = recommendationTypeFilters,
-                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters
+                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                                dateRange = recommendationDateRange,
+                                                onDateRangeChange = viewModel::setRecommendationDateRange
                                             )
                                         }
                                     }

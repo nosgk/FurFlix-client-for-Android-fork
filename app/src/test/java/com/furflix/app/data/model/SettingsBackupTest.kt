@@ -81,6 +81,7 @@ class SettingsBackupTest {
                 provider = "openai",
                 model = "gpt-4o-mini",
                 displayModes = mapOf("description" to "translationOnly"),
+                showProviderLabel = false,
                 apiKey = null
             ),
             recommendation = RecommendationSettingsBackup(
@@ -142,6 +143,7 @@ class SettingsBackupTest {
         assertEquals("DEBUG", restored.behavior?.logLevelName)
         assertEquals(false, restored.behavior?.predictiveBackEnabled)
         assertNull(restored.translation?.apiKey)
+        assertEquals(false, restored.translation?.showProviderLabel)
         assertEquals("explore", restored.recommendation?.explorationLevel)
         assertEquals(ReserveStatsMode.BURST.key, restored.recommendation?.reserveStatsMode)
         assertEquals(1, restored.recommendation?.customTags?.size)

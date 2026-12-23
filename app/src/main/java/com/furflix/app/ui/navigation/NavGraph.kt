@@ -473,6 +473,11 @@ fun FurFlixNavGraph(
             NonPredictiveBackFallback(enabled = !predictiveBackEnabled) { navController.popBackStack() }
             StorageScreen(
                 onBack = { navController.popBackStack() },
+                onNavigateToDownloads = {
+                    if (!navController.popBackStack(Routes.DOWNLOADS, inclusive = false)) {
+                        navController.navigate(Routes.DOWNLOADS) { launchSingleTop = true }
+                    }
+                },
                 viewModel = mainViewModel
             )
         }
@@ -506,7 +511,12 @@ fun FurFlixNavGraph(
             com.furflix.app.ui.screens.DownloadsScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToPost = { postId -> navController.navigate(Routes.postDetail(postId, "main")) },
-                onNavigateToUser = { username -> navController.navigate(Routes.userProfile(username)) }
+                onNavigateToUser = { username -> navController.navigate(Routes.userProfile(username)) },
+                onNavigateToStorage = {
+                    if (!navController.popBackStack(Routes.STORAGE_SETTINGS, inclusive = false)) {
+                        navController.navigate(Routes.STORAGE_SETTINGS) { launchSingleTop = true }
+                    }
+                }
             )
         }
 

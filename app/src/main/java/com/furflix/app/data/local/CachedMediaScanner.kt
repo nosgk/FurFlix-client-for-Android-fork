@@ -10,6 +10,7 @@ import com.furflix.app.ui.components.ImageLoaderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 data class CachedGalleryItem(
     val postId: String,
@@ -35,12 +36,65 @@ data class CachedBookItem(
 
 /**
  * 本地离线缓存媒体扫描与管理器：
- * 为「已下载 → 已缓存」子页的「图库」「书库」「音频列表」三个栏目提供真实磁盘缓存聚合、
- * 元数据关联、单条清理与整栏清理能力。
+ * 为「已下载 → 已缓存」子页的「图库」「书库」「音频列表」「Flash」四个栏目提供真实磁盘缓存聚合、
+ * 元数据关联、严格类型隔离、单条清理与整栏清理能力。
  */
 object CachedMediaScanner {
 
-    /** 扫描真实 Coil 磁盘缓存中的画廊图片（原图优先，未命中原图则补充已落盘缩略图），零网络请求。 */
+    private val NON_IMAGE_EXTENSIONS = setOf(
+        "swf",
+        "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "mid", "midi", "wma",
+        "pdf", "doc", "docx", "txt", "rtf", "odt", "epub", "fb2", "md", "html", "htm",
+        "mp4", "webm", "mov", "avi", "mkv", "m4v",
+        "zip", "rar", "7z"
+    )
+
+    private val NON_IMAGE_TYPE_KEYWORDS = listOf(
+        "story", "store", "poetry", "writing", "text", "fiction", "literature", "document", "book",
+        "flash", "swf",
+        "music", "audio", "sound", "song", "podcast",
+        "video", "movie"
+    )
+
+    private val NON_IMAGE_URL_SEGMENTS = listOf(
+        "/stories/", "/music/", "/flash/", "/poetry/", "/themes/beta/img/banners/"
+    )
+
+    internal fun isFlashExtension(ext: String): Boolean =
+        ext.trim().equals("swf", ignoreCase = true)
+
+    /**
+     * 判断一条缓存图片记录是否属于真正的图库作品（排除 Story/Store/Poetry/Writing/Document、
+     * Flash/SWF、Music/Audio、Video 类型的封面图与占位图，以及已归类到书库/Flash/音频缓存的作品）。
+     */
+    internal fun isGalleryImageCandidate(
+        fileType: String,
+        fileExt: String,
+        url: String,
+        postId: String,
+        nonImagePostIds: Set<String>
+    ): Boolean {
+        if (postId.isNotBlank() && postId in nonImagePostIds) return false
+
+        val cleanExt = fileExt.trim().lowercase(Locale.ROOT).removePrefix(".")
+        if (cleanExt.isNotEmpty() && cleanExt in NON_IMAGE_EXTENSIONS) return false
+
+        val cleanType = fileType.trim().lowercase(Locale.ROOT)
+        if (cleanType.isNotEmpty() && NON_IMAGE_TYPE_KEYWORDS.any { cleanType.contains(it) }) {
+            return false
+        }
+
+        val cleanUrl = url.substringBefore('?').substringBefore('#').trim().lowercase(Locale.ROOT)
+        if (cleanUrl.isEmpty()) return false
+        if (NON_IMAGE_URL_SEGMENTS.any { cleanUrl.contains(it) }) return false
+
+        val urlExt = cleanUrl.substringAfterLast('/', "").substringAfterLast('.', "")
+        if (urlExt.isNotEmpty() && urlExt in NON_IMAGE_EXTENSIONS) return false
+
+        return true
+    }
+
+    /** 扫描真实 Coil 磁盘缓存中的画廊图片（原图优先，未命中原图则补充已落盘缩略图），严格过滤非图库类型，零网络请求。 */
     @OptIn(coil3.annotation.ExperimentalCoilApi::class)
     suspend fun loadCachedGallery(context: Context): List<CachedGalleryItem> = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -50,6 +104,27 @@ object CachedMediaScanner {
         val heroRows = runCatching {
             FurFlixHistoryDatabase.getInstance(app).heroUrlDao().getRecentSync(1500)
         }.getOrDefault(emptyList())
+
+        // 收集已缓存在书库/Flash/音频中的作品 ID，防止其封面图混入“图库”
+        val nonImagePostIds = HashSet<String>().apply {
+            runCatching { DocFileCache.listCachedDocs(app) }.getOrDefault(emptyList()).forEach {
+                if (it.postId.isNotBlank()) add(it.postId)
+            }
+            runCatching { AudioCache.listCachedAudios(app) }.getOrDefault(emptyList()).forEach {
+                if (it.postId.isNotBlank()) add(it.postId)
+            }
+            // 同步参考本地推荐信号库里记录过的非图库类型（如仅看过列表/详情尚未写满 CardStats）
+            runCatching { RecommendationSignalStore.getInstance(app).snapshot() }
+                .getOrDefault(emptyList())
+                .forEach { seed ->
+                    val sid = seed.submissionId.orEmpty()
+                    if (sid.isNotBlank() && seed.fileType.isNotBlank() &&
+                        NON_IMAGE_TYPE_KEYWORDS.any { seed.fileType.lowercase(Locale.ROOT).contains(it) }
+                    ) {
+                        add(sid)
+                    }
+                }
+        }
 
         val seenPostIds = HashSet<String>(heroRows.size + 128)
         val seenUrls = HashSet<String>(heroRows.size + 128)
@@ -66,11 +141,22 @@ object CachedMediaScanner {
                 ).substringBefore('#').trim()
                 if (url.isBlank() || !seenUrls.add(url)) continue
 
+                val stats = statsMap[postId]
+                if (!isGalleryImageCandidate(
+                        fileType = stats?.fileType.orEmpty(),
+                        fileExt = stats?.fileExt.orEmpty(),
+                        url = url,
+                        postId = postId,
+                        nonImagePostIds = nonImagePostIds
+                    )
+                ) {
+                    continue
+                }
+
                 val snapshot = runCatching { diskCache.openSnapshot(url) }.getOrNull() ?: continue
                 snapshot.use { snap ->
                     val dataFile = snap.data.toFile()
                     if (!dataFile.isFile || dataFile.length() <= 0L) return@use
-                    val stats = statsMap[postId]
                     val fallbackTitle = url.substringBefore('?').substringAfterLast('/')
                         .substringBeforeLast('.')
                         .replace('_', ' ')
@@ -93,11 +179,19 @@ object CachedMediaScanner {
             }
         }
 
-        // 2) 补充已缓存在 Coil 磁盘中的作品缩略图（跳过已有原图的作品，限制最近 600 条避免 IO 过重）
+        // 2) 补充已缓存在 Coil 磁盘中的作品缩略图（跳过已有原图及非图库作品，限制最近 600 条避免 IO 过重）
         val sortedStats = statsMap.entries
             .asSequence()
             .filter { (postId, stats) ->
-                postId !in seenPostIds && stats.thumbnailUrl.isNotBlank()
+                postId !in seenPostIds &&
+                    stats.thumbnailUrl.isNotBlank() &&
+                    isGalleryImageCandidate(
+                        fileType = stats.fileType,
+                        fileExt = stats.fileExt,
+                        url = stats.thumbnailUrl,
+                        postId = postId,
+                        nonImagePostIds = nonImagePostIds
+                    )
             }
             .sortedByDescending { it.value.fetchedAt }
             .take(600)
@@ -146,10 +240,10 @@ object CachedMediaScanner {
         runCatching { loader.diskCache?.clear() }
     }
 
-    /** 扫描 DocFileCache 中的全部缓存文档并关联 v3 数据库阅读进度与卡片元数据。 */
+    /** 扫描 DocFileCache 中的文档书籍（排除 .swf Flash 文件）并关联 v3 数据库阅读进度与卡片元数据。 */
     suspend fun loadCachedBooks(context: Context): List<CachedBookItem> = withContext(Dispatchers.IO) {
         val app = context.applicationContext
-        val docs = DocFileCache.listCachedDocs(app)
+        val docs = DocFileCache.listCachedDocs(app).filterNot { isFlashExtension(it.ext) }
         if (docs.isEmpty()) return@withContext emptyList()
         val statsMap = runCatching { CardStatsCache.getInstance(app).snapshot() }.getOrDefault(emptyMap())
         val progressDao = runCatching { FurFlixHistoryDatabase.getInstance(app).docReadingProgressDao() }.getOrNull()
@@ -178,7 +272,37 @@ object CachedMediaScanner {
     }
 
     suspend fun clearCachedBooks(context: Context) = withContext(Dispatchers.IO) {
-        DocFileCache.clearAll(context.applicationContext)
+        val app = context.applicationContext
+        DocFileCache.listCachedDocs(app)
+            .filterNot { isFlashExtension(it.ext) }
+            .forEach { DocFileCache.deleteCachedDoc(app, it.fileName) }
+    }
+
+    /** 扫描 DocFileCache 中的全部已缓存 Flash (.swf) 作品并补充卡片元数据。 */
+    suspend fun loadCachedFlashes(context: Context): List<CachedDocEntry> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val flashes = DocFileCache.listCachedDocs(app).filter { isFlashExtension(it.ext) }
+        if (flashes.isEmpty()) return@withContext emptyList()
+        val statsMap = runCatching { CardStatsCache.getInstance(app).snapshot() }.getOrDefault(emptyMap())
+        flashes.map { raw ->
+            val stats = raw.postId.takeIf { it.isNotBlank() }?.let { statsMap[it] }
+            raw.copy(
+                title = raw.title.ifBlank { stats?.title.orEmpty() },
+                author = raw.author.ifBlank { stats?.author.orEmpty() },
+                coverUrl = raw.coverUrl.ifBlank { stats?.thumbnailUrl.orEmpty() }
+            )
+        }
+    }
+
+    suspend fun deleteCachedFlash(context: Context, entry: CachedDocEntry) = withContext(Dispatchers.IO) {
+        DocFileCache.deleteCachedDoc(context.applicationContext, entry.fileName)
+    }
+
+    suspend fun clearCachedFlashes(context: Context) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        DocFileCache.listCachedDocs(app)
+            .filter { isFlashExtension(it.ext) }
+            .forEach { DocFileCache.deleteCachedDoc(app, it.fileName) }
     }
 
     /** 扫描 Media3 SimpleCache 中的全部缓存音频流并补充作品卡片元数据。 */

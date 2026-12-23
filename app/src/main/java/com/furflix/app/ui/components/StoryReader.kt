@@ -155,6 +155,7 @@ fun StoryReaderHeader(
     val successCount = states.count { it is TranslationUiState.Success }
     val loading = states.any { it is TranslationUiState.Loading }
     val hasPending = states.any { it is TranslationUiState.Idle || it is TranslationUiState.Failed }
+    val anyShowing = states.any { it is TranslationUiState.Success && it.showing }
     var batchJob by remember(entries) { mutableStateOf<Job?>(null) }
     val translationActive = LocalTranslationActive.current
 
@@ -187,7 +188,7 @@ fun StoryReaderHeader(
             color = SubtleGray
         )
         Spacer(Modifier.weight(1f))
-        if (prefs.enabled) {
+        if (prefs.enabled && entries.isNotEmpty()) {
             // 粒度快切：整段 ↔ 整句（写入全局设置，下次进页保持）
             TextButton(
                 onClick = {
@@ -213,7 +214,7 @@ fun StoryReaderHeader(
                 )
             }
             Spacer(Modifier.width(4.dp))
-            // 全文翻译：加载中再次点击立即取消；有未译单元按当前视口最近优先+受限并发推进，绝不一次性轰炸全篇
+            // 全文翻译：加载中再次点击立即取消；有未译单元按当前视口最近优先+受限并发推进；全部译完后在隐藏/显示译文之间统一切换
             TextButton(
                 onClick = {
                     if (loading || batchJob?.isActive == true) {
@@ -223,7 +224,8 @@ fun StoryReaderHeader(
                         return@TextButton
                     }
                     if (!hasPending) {
-                        entries.forEach { it.translate() } // Success 态 = 切换显示
+                        val targetShow = !anyShowing
+                        entries.forEach { it.setShowing(targetShow) }
                     } else {
                         val blocks = blockEntries ?: entries.map { listOf(it) }
                         val indexedItems = blocks.flatMapIndexed { blockIdx, blockList ->
@@ -294,7 +296,8 @@ fun StoryReaderHeader(
                     text = when {
                         loading -> stringResource(R.string.story_translating_progress, successCount, entries.size)
                         hasPending -> stringResource(R.string.story_translate_all)
-                        else -> stringResource(R.string.story_hide_translations)
+                        anyShowing -> stringResource(R.string.story_hide_translations)
+                        else -> stringResource(R.string.story_show_translations)
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

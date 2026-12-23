@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,14 +24,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,17 +54,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.R
 import com.furflix.app.data.model.BrowseFeedMode
+import com.furflix.app.data.model.RecommendationDateRange
+import com.furflix.app.data.model.RecommendationDateRangePreset
 import com.furflix.app.data.model.RecommendationFeedStatus
 import com.furflix.app.data.model.RecommendationTypeFilter
+import com.furflix.app.ui.glass.LiquidGlassAlertDialog
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.glass.liquidGlassChip
+import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.ChipBackground
 import com.furflix.app.ui.theme.ChipBorder
+import com.furflix.app.ui.theme.MutedText
 
 /**
  * Inline header for the Browse tab when on-device personalized recommendations are enabled:
  * toggles between "For you", "Following", and "All", displays the local profile status,
- * exposes a multi-select content-type filter on the right of the local recommendation bar,
+ * exposes multi-select content-type and date-range filters on the local recommendation bar,
  * and hosts the cache-restored hint.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -70,13 +83,16 @@ fun BrowseRecommendationHeader(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     selectedTypes: Set<RecommendationTypeFilter> = emptySet(),
-    onSelectedTypesChange: ((Set<RecommendationTypeFilter>) -> Unit)? = null
+    onSelectedTypesChange: ((Set<RecommendationTypeFilter>) -> Unit)? = null,
+    dateRange: RecommendationDateRange = RecommendationDateRange.ALL,
+    onDateRangeChange: ((RecommendationDateRange) -> Unit)? = null
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val forYouLabel = stringResource(R.string.browse_mode_for_you)
     val followingLabel = stringResource(R.string.browse_mode_following)
     val latestAllLabel = stringResource(R.string.browse_mode_all)
     var showTypeFilterDialog by remember { mutableStateOf(false) }
+    var showDateFilterDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -121,6 +137,8 @@ fun BrowseRecommendationHeader(
                 else -> stringResource(R.string.browse_rec_active_local)
             }
             val activeTypeCount = if (selectedTypes.size == RecommendationTypeFilter.entries.size) 0 else selectedTypes.size
+            val typeFilterActive = activeTypeCount > 0
+            val dateFilterActive = dateRange.isActive
             val pillShape = RoundedCornerShape(12.dp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -156,16 +174,16 @@ fun BrowseRecommendationHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                // 作品类型多选筛选按钮（替代原刷新按钮）
-                val filterActive = activeTypeCount > 0
+                Spacer(modifier = Modifier.width(4.dp))
+
+                // 作品类型多选筛选按钮
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (filterActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            if (typeFilterActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         )
                         .clickable(enabled = !isLoading) {
@@ -175,31 +193,71 @@ fun BrowseRecommendationHeader(
                                 onRefresh()
                             }
                         }
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Tune,
                         contentDescription = stringResource(R.string.cd_filter_recommendation_types),
                         tint = if (isLoading) {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        } else if (filterActive) {
+                        } else if (typeFilterActive) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = if (filterActive) {
+                        text = if (typeFilterActive) {
                             stringResource(R.string.browse_rec_type_filter_count, activeTypeCount)
                         } else {
                             stringResource(R.string.browse_rec_type_filter_all)
                         },
                         fontSize = 11.sp,
-                        fontWeight = if (filterActive) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (filterActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (typeFilterActive) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (typeFilterActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
+                }
+
+                if (onDateRangeChange != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    // 日期范围筛选按钮（紧邻“类型筛选”旁）
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (dateFilterActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            )
+                            .clickable(enabled = !isLoading) {
+                                showDateFilterDialog = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DateRange,
+                            contentDescription = stringResource(R.string.cd_filter_recommendation_date),
+                            tint = if (isLoading) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            } else if (dateFilterActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = recommendationDateRangeChipLabel(dateRange),
+                            fontSize = 11.sp,
+                            fontWeight = if (dateFilterActive) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (dateFilterActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -241,7 +299,7 @@ fun BrowseRecommendationHeader(
 
     if (showTypeFilterDialog && onSelectedTypesChange != null) {
         var draft by remember(selectedTypes) { mutableStateOf(selectedTypes) }
-        AlertDialog(
+        LiquidGlassAlertDialog(
             onDismissRequest = { showTypeFilterDialog = false },
             title = { Text(stringResource(R.string.browse_rec_type_filter_title)) },
             text = {
@@ -312,6 +370,210 @@ fun BrowseRecommendationHeader(
                 }
             }
         )
+    }
+
+    if (showDateFilterDialog && onDateRangeChange != null) {
+        var draftPreset by remember(dateRange) { mutableStateOf(dateRange.preset) }
+        var draftFrom by remember(dateRange) { mutableStateOf(dateRange.customFrom) }
+        var draftTo by remember(dateRange) { mutableStateOf(dateRange.customTo) }
+
+        val canApply = draftPreset != RecommendationDateRangePreset.CUSTOM ||
+            draftFrom.isNotBlank() || draftTo.isNotBlank()
+
+        LiquidGlassAlertDialog(
+            onDismissRequest = { showDateFilterDialog = false },
+            title = { Text(stringResource(R.string.browse_rec_date_filter_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.browse_rec_date_filter_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RecommendationDateRangePreset.entries.forEach { preset ->
+                            val selected = draftPreset == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    draftPreset = preset
+                                    if (preset == RecommendationDateRangePreset.CUSTOM &&
+                                        draftFrom.isBlank() && draftTo.isBlank()
+                                    ) {
+                                        val today = java.time.LocalDate.now()
+                                        draftFrom = today.minusDays(30).toString()
+                                        draftTo = today.toString()
+                                    }
+                                },
+                                label = { Text(recommendationDatePresetLabel(preset)) },
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = draftPreset == RecommendationDateRangePreset.CUSTOM) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RecommendationDateField(
+                                label = stringResource(R.string.filter_time_from),
+                                value = draftFrom,
+                                onPick = { draftFrom = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                            RecommendationDateField(
+                                label = stringResource(R.string.filter_time_to),
+                                value = draftTo,
+                                onPick = { draftTo = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = canApply,
+                    onClick = {
+                        showDateFilterDialog = false
+                        onDateRangeChange(
+                            RecommendationDateRange(
+                                preset = draftPreset,
+                                customFrom = draftFrom,
+                                customTo = draftTo
+                            ).normalized()
+                        )
+                    }
+                ) {
+                    Text(stringResource(R.string.action_apply))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDateFilterDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecommendationDateField(
+    label: String,
+    value: String,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    if (showPicker) {
+        val initialMillis = remember(value) {
+            runCatching {
+                java.time.LocalDate.parse(value)
+                    .atStartOfDay(java.time.ZoneOffset.UTC)
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull()
+        }
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { millis ->
+                        onPick(
+                            java.time.Instant.ofEpochMilli(millis)
+                                .atZone(java.time.ZoneOffset.UTC)
+                                .toLocalDate()
+                                .toString()
+                        )
+                    }
+                    showPicker = false
+                }) {
+                    Text(stringResource(R.string.action_ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+    Box(modifier = modifier) {
+        OutlinedTextField(
+            value = value.ifBlank { stringResource(R.string.browse_rec_date_pick_hint) },
+            onValueChange = {},
+            readOnly = true,
+            enabled = false,
+            singleLine = true,
+            label = { Text(label) },
+            textStyle = MaterialTheme.typography.bodySmall.copy(
+                color = if (value.isBlank()) MutedText else MaterialTheme.colorScheme.onSurface
+            ),
+            trailingIcon = {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                disabledTextColor = MaterialTheme.colorScheme.onSurface,
+                disabledBorderColor = if (value.isEmpty()) BorderDark else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                disabledLabelColor = MutedText,
+                disabledTrailingIconColor = MutedText
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { showPicker = true }
+        )
+    }
+}
+
+@Composable
+private fun recommendationDatePresetLabel(preset: RecommendationDateRangePreset): String = when (preset) {
+    RecommendationDateRangePreset.ALL -> stringResource(R.string.browse_rec_date_all)
+    RecommendationDateRangePreset.DAYS_3 -> stringResource(R.string.browse_rec_date_3d)
+    RecommendationDateRangePreset.DAYS_15 -> stringResource(R.string.browse_rec_date_15d)
+    RecommendationDateRangePreset.DAYS_31 -> stringResource(R.string.browse_rec_date_31d)
+    RecommendationDateRangePreset.YEAR_1 -> stringResource(R.string.browse_rec_date_1y)
+    RecommendationDateRangePreset.CUSTOM -> stringResource(R.string.browse_rec_date_custom)
+}
+
+@Composable
+private fun recommendationDateRangeChipLabel(dateRange: RecommendationDateRange): String {
+    val clean = dateRange.normalized()
+    return when (clean.preset) {
+        RecommendationDateRangePreset.ALL -> stringResource(R.string.browse_rec_date_filter_label)
+        RecommendationDateRangePreset.DAYS_3 -> stringResource(R.string.browse_rec_date_3d)
+        RecommendationDateRangePreset.DAYS_15 -> stringResource(R.string.browse_rec_date_15d)
+        RecommendationDateRangePreset.DAYS_31 -> stringResource(R.string.browse_rec_date_31d)
+        RecommendationDateRangePreset.YEAR_1 -> stringResource(R.string.browse_rec_date_1y)
+        RecommendationDateRangePreset.CUSTOM -> {
+            val f = clean.customFrom.takeLast(5)
+            val t = clean.customTo.takeLast(5)
+            when {
+                f.isNotEmpty() && t.isNotEmpty() -> "$f~$t"
+                f.isNotEmpty() -> "$f+"
+                t.isNotEmpty() -> "~$t"
+                else -> stringResource(R.string.browse_rec_date_custom)
+            }
+        }
     }
 }
 

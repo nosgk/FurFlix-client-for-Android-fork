@@ -284,6 +284,107 @@ enum class RecommendationTypeFilter(val key: String) {
 }
 
 /**
+ * Date range preset for the local "For you" recommendation bar.
+ * FA `/search/` natively accepts `all`, `3days`, `1year`, and `manual` (`range_from`/`range_to`);
+ * 15-day and 31-day presets map cleanly to `manual` with computed ISO date bounds.
+ */
+enum class RecommendationDateRangePreset(val key: String) {
+    ALL("all"),
+    DAYS_3("3days"),
+    DAYS_15("15days"),
+    DAYS_31("31days"),
+    YEAR_1("1year"),
+    CUSTOM("custom");
+
+    companion object {
+        fun fromKey(key: String?): RecommendationDateRangePreset =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: ALL
+    }
+}
+
+data class RecommendationDateRange(
+    val preset: RecommendationDateRangePreset = RecommendationDateRangePreset.ALL,
+    val customFrom: String = "",
+    val customTo: String = ""
+) {
+    val isActive: Boolean
+        get() = when (preset) {
+            RecommendationDateRangePreset.ALL -> false
+            RecommendationDateRangePreset.CUSTOM ->
+                DATE_RE.matches(customFrom.trim()) || DATE_RE.matches(customTo.trim())
+            else -> true
+        }
+
+    fun normalized(): RecommendationDateRange {
+        if (preset != RecommendationDateRangePreset.CUSTOM) {
+            return copy(customFrom = "", customTo = "")
+        }
+        val cleanFrom = customFrom.trim().takeIf { DATE_RE.matches(it) }.orEmpty()
+        val cleanTo = customTo.trim().takeIf { DATE_RE.matches(it) }.orEmpty()
+        if (cleanFrom.isEmpty() && cleanTo.isEmpty()) {
+            return ALL
+        }
+        return if (cleanFrom.isNotEmpty() && cleanTo.isNotEmpty() && cleanFrom > cleanTo) {
+            copy(customFrom = cleanTo, customTo = cleanFrom)
+        } else {
+            copy(customFrom = cleanFrom, customTo = cleanTo)
+        }
+    }
+
+    fun applyToSearchFilters(
+        base: SearchFilters,
+        today: java.time.LocalDate = java.time.LocalDate.now()
+    ): SearchFilters {
+        val clean = normalized()
+        return when (clean.preset) {
+            RecommendationDateRangePreset.ALL -> base.copy(
+                range = "all",
+                rangeFrom = "",
+                rangeTo = ""
+            )
+            RecommendationDateRangePreset.DAYS_3 -> base.copy(
+                range = "3days",
+                rangeFrom = "",
+                rangeTo = ""
+            )
+            RecommendationDateRangePreset.DAYS_15 -> base.copy(
+                range = "manual",
+                rangeFrom = today.minusDays(15).toString(),
+                rangeTo = today.toString()
+            )
+            RecommendationDateRangePreset.DAYS_31 -> base.copy(
+                range = "manual",
+                rangeFrom = today.minusDays(31).toString(),
+                rangeTo = today.toString()
+            )
+            RecommendationDateRangePreset.YEAR_1 -> base.copy(
+                range = "1year",
+                rangeFrom = "",
+                rangeTo = ""
+            )
+            RecommendationDateRangePreset.CUSTOM -> base.copy(
+                range = "manual",
+                rangeFrom = clean.customFrom,
+                rangeTo = clean.customTo
+            )
+        }
+    }
+
+    fun contextKeyToken(): String {
+        val clean = normalized()
+        return when (clean.preset) {
+            RecommendationDateRangePreset.CUSTOM -> "custom:${clean.customFrom}..${clean.customTo}"
+            else -> clean.preset.key
+        }
+    }
+
+    companion object {
+        val ALL = RecommendationDateRange()
+        private val DATE_RE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+    }
+}
+
+/**
  * Optional local metadata enrichment (e.g. from cached detail pages or [CardStats])
  * for FurAffinity listing items, whose HTML figures omit tags, species, and fav counts.
  */

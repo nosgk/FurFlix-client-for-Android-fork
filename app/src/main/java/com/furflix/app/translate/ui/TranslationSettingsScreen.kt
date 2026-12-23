@@ -176,6 +176,13 @@ fun TranslationSettingsScreen(onBack: () -> Unit) {
                     checked = prefs.enabled,
                     onChecked = { scope.launch { settings.saveEnabled(it) } }
                 )
+                CardDivider()
+                SwitchRow(
+                    title = stringResource(R.string.translation_show_provider_label),
+                    subtitle = stringResource(R.string.translation_show_provider_label_desc),
+                    checked = prefs.showProviderLabel,
+                    onChecked = { scope.launch { settings.saveShowProviderLabel(it) } }
+                )
             }
 
             // 自动翻译按内容类型逐项开关（原全局开关拆分）

@@ -83,6 +83,14 @@ class TranslationEntry(
     fun translateAuto(priority: TranslationPriority = TranslationPriority.VIEWPORT_ITEM) =
         start(auto = true, priority = priority)
 
+    /** 显式设置已翻译条目的译文显隐状态（供阅读器“隐藏/显示译文”批量统一切换）。 */
+    fun setShowing(show: Boolean) {
+        val current = _state.value
+        if (current is TranslationUiState.Success && current.showing != show) {
+            _state.value = current.copy(showing = show)
+        }
+    }
+
     /** 触发并挂起等待当前尝试完成；若等待方被取消（滑出/切页），同步中止本次未完成加载。 */
     suspend fun translateAndWait(
         auto: Boolean = false,

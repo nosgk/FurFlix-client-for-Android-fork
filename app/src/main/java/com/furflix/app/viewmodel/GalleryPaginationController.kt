@@ -1488,9 +1488,19 @@ class GalleryPaginationController(
         /** 过盾期间为同一次页面抓取额外放行的预算（覆盖单次静默过盾 45s + 余量）。 */
         internal const val CF_OVERHEAD_WINDOW_MS = 75_000L
 
-        fun browseContextKey(filters: SearchFilters, nsfw: Boolean, forYou: Boolean = false): String {
+        fun browseContextKey(
+            filters: SearchFilters,
+            nsfw: Boolean,
+            forYou: Boolean = false,
+            extraForYouKey: String = ""
+        ): String {
             val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
-            return "browse|$mapStr|nsfw=$nsfw${if (forYou) "|mode=for_you" else ""}"
+            val forYouSuffix = if (forYou) {
+                if (extraForYouKey.isNotEmpty()) "|mode=for_you|$extraForYouKey" else "|mode=for_you"
+            } else {
+                ""
+            }
+            return "browse|$mapStr|nsfw=$nsfw$forYouSuffix"
         }
 
         fun latestContextKey(nsfw: Boolean): String = "latest|nsfw=$nsfw"

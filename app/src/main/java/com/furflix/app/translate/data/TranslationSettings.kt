@@ -26,6 +26,7 @@ private val K_COMMENT_AUTO = booleanPreferencesKey("translateCommentAuto")
 private val K_PROFILE_AUTO = booleanPreferencesKey("translateProfileAuto")
 private val K_JOURNAL_AUTO = booleanPreferencesKey("translateJournalAuto")
 private val K_DISPLAY_MODES = stringPreferencesKey("translateDisplayModes")
+private val K_SHOW_PROVIDER_LABEL = booleanPreferencesKey("translateShowProviderLabel")
 private val K_STORY_GRANULARITY = stringPreferencesKey("translateStoryGranularity")
 private val K_TARGET_LANGUAGE = stringPreferencesKey("translateTargetLanguage")
 private val K_PROVIDER = stringPreferencesKey("translateProvider")
@@ -85,6 +86,8 @@ data class TranslationUiPrefs(
     val profileAuto: Boolean = false,
     val journalAuto: Boolean = false,
     val displayModes: Map<TranslationCategory, TranslationDisplayMode> = emptyMap(),
+    // 译文底部是否显示“由 … 翻译”服务商标识小尾巴
+    val showProviderLabel: Boolean = true,
     // 小说正文翻译切分粒度（默认整段）
     val storyGranularity: StoryGranularity = StoryGranularity.PARAGRAPH,
 ) {
@@ -147,6 +150,7 @@ class TranslationSettings private constructor(private val context: Context) {
             journalAuto = p[K_JOURNAL_AUTO] ?: (p[K_AUTO] ?: false),
             tagsAuto = p[K_TAGS_AUTO] ?: true, // 默认开，见 TranslationUiPrefs 注释
             displayModes = parseDisplayModes(p[K_DISPLAY_MODES] ?: "{}"),
+            showProviderLabel = p[K_SHOW_PROVIDER_LABEL] ?: true,
             storyGranularity = StoryGranularity.fromId(p[K_STORY_GRANULARITY] ?: "")
                 ?: StoryGranularity.PARAGRAPH,
         )
@@ -175,6 +179,7 @@ class TranslationSettings private constructor(private val context: Context) {
     // ---- savers（设置页用；空 prompt = 回落内置默认）----
 
     suspend fun saveEnabled(v: Boolean) = edit { it[K_ENABLED] = v }
+    suspend fun saveShowProviderLabel(v: Boolean) = edit { it[K_SHOW_PROVIDER_LABEL] = v }
     suspend fun saveTitleAuto(v: Boolean) = edit { it[K_TITLE_AUTO] = v }
     suspend fun saveDescriptionAuto(v: Boolean) = edit { it[K_DESCRIPTION_AUTO] = v }
     suspend fun saveCommentAuto(v: Boolean) = edit { it[K_COMMENT_AUTO] = v }
@@ -271,6 +276,7 @@ class TranslationSettings private constructor(private val context: Context) {
             journalAuto = p[K_JOURNAL_AUTO] ?: legacyAuto,
             tagsAuto = p[K_TAGS_AUTO] ?: true,
             displayModes = displayModes,
+            showProviderLabel = p[K_SHOW_PROVIDER_LABEL] ?: true,
             storyGranularity = (StoryGranularity.fromId(p[K_STORY_GRANULARITY] ?: "")
                 ?: StoryGranularity.PARAGRAPH).id,
             targetLanguage = p[K_TARGET_LANGUAGE] ?: "zh-CN",
@@ -310,6 +316,7 @@ class TranslationSettings private constructor(private val context: Context) {
             p[K_TAGS_AUTO] = clean.tagsAuto
             p[K_DISPLAY_MODES] = if (clean.displayModes.isEmpty()) "{}"
             else clean.displayModes.entries.joinToString(",", "{", "}") { (k, v) -> "\"$k\":\"$v\"" }
+            p[K_SHOW_PROVIDER_LABEL] = clean.showProviderLabel
             p[K_STORY_GRANULARITY] = clean.storyGranularity
             p[K_TARGET_LANGUAGE] = clean.targetLanguage
             p[K_PROVIDER] = clean.provider
