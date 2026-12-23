@@ -1,8 +1,18 @@
 package com.furflix.app.ui.components
 
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,18 +48,23 @@ import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.BlurOff
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FormatAlignJustify
 import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,11 +77,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,16 +92,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -103,7 +130,27 @@ import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/** Curated Apple Books highlighter palette for Line Guide & Guided Fast Read annotations. */
+internal val READER_HIGHLIGHT_SWATCHES: List<Long> = listOf(
+    0xFF0A84FFL, // Apple Blue
+    0xFFFFB300L, // Warm Amber
+    0xFF30D158L, // Emerald Green
+    0xFFFF375FL, // Rose Crimson
+    0xFFBF5AF2L, // Orchid Violet
+    0xFFFF6B35L, // Sunset Coral
+    0xFF32ADE6L  // Sky Cyan
+)
+
+/** Smooth cross-API blur helper: native RenderEffect blur on Android 12+ (API 31+), clean no-op below. */
+internal fun Modifier.softSurroundingBlur(radius: Dp): Modifier =
+    if (radius > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        this.blur(radius = radius, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+    } else {
+        this
+    }
 
 /**
  * Six Apple Books-aligned reading themes (Original / Quiet / Paper / Bold / Calm / Focus).
@@ -206,12 +253,13 @@ internal enum class AppleBooksTheme(
     }
 }
 
-/** Reader layout & reading modes (Single, Double-Page Spread, Scroll, Paragraph Focus, Fast Read). */
+/** Reader layout & reading modes (Single, Double-Page Spread, Scroll, Paragraph Focus, Line Guide, Fast Read). */
 internal enum class ReaderLayoutMode(val labelRes: Int, val icon: ImageVector) {
     PAGED(R.string.doc_mode_single, Icons.AutoMirrored.Filled.MenuBook),
     DOUBLE_PAGE(R.string.doc_mode_double, Icons.Default.AutoStories),
     SCROLL(R.string.doc_mode_scroll, Icons.Default.ViewStream),
     PARAGRAPH(R.string.doc_mode_paragraph, Icons.Default.CenterFocusStrong),
+    LINE_GUIDE(R.string.doc_mode_line_guide, Icons.Default.FormatLineSpacing),
     FAST_READ(R.string.doc_mode_fast_read, Icons.Default.Bolt);
 
     companion object {
@@ -671,11 +719,550 @@ internal fun AppleBooksParagraphModeView(
 }
 
 /**
+ * Apple Books-style **Line-by-Line Guided Reading Mode (逐行导读)**:
+ * Tracks real rendered wrapped visual lines via [TextLayoutResult], draws a spring-animated
+ * translucent reading-ruler spotlight across 1 / 2 / 3 lines at a time with customizable highlight
+ * color and optional surrounding text blur/fade, tap-any-line jump, and smooth auto-glide pacing.
+ */
+@Composable
+internal fun AppleBooksLineGuideView(
+    renderBlocks: List<RenderBlock>,
+    initialParagraphIndex: Int,
+    translationMode: ReaderTranslationViewMode,
+    translationEpoch: Int,
+    theme: AppleBooksTheme,
+    fontSizeSp: Float,
+    lineHeightMult: Float,
+    fontFamily: FontFamily,
+    boldText: Boolean,
+    justifyText: Boolean,
+    horizontalMarginDp: Dp,
+    windowLines: Int,
+    stepMs: Int,
+    highlightColorArgb: Long,
+    blurSurrounding: Boolean,
+    onWindowLinesChange: (Int) -> Unit,
+    onStepMsChange: (Int) -> Unit,
+    onHighlightColorChange: (Long) -> Unit,
+    onBlurSurroundingChange: (Boolean) -> Unit,
+    onFocusedParagraphChanged: (Int) -> Unit,
+    onToggleControls: () -> Unit,
+    onTapImage: (RenderBlock.ImageBlock) -> Unit
+) {
+    val highlightColor = remember(highlightColorArgb) { Color(highlightColorArgb) }
+    val density = LocalDensity.current
+    val textRenderIndices = remember(renderBlocks) {
+        renderBlocks.mapIndexedNotNull { idx, b -> if (b is RenderBlock.TextBlock) idx else null }
+    }
+    var focusedTextPos by rememberSaveable(renderBlocks.size) {
+        val initialPos = textRenderIndices.indexOfFirst { rIdx ->
+            (renderBlocks.getOrNull(rIdx) as? RenderBlock.TextBlock)?.paragraphIndex == initialParagraphIndex
+        }.coerceAtLeast(0)
+        mutableIntStateOf(initialPos)
+    }
+    var focusedLineInPara by rememberSaveable(renderBlocks.size) { mutableIntStateOf(0) }
+    var isAutoGliding by remember { mutableStateOf(false) }
+
+    val lineCounts = remember(renderBlocks, fontSizeSp, lineHeightMult, fontFamily, translationMode, translationEpoch) {
+        mutableStateMapOf<Int, Int>()
+    }
+    val layouts = remember(renderBlocks, fontSizeSp, lineHeightMult, fontFamily, translationMode, translationEpoch) {
+        mutableStateMapOf<Int, TextLayoutResult>()
+    }
+
+    val safeTextPos = focusedTextPos.coerceIn(0, (textRenderIndices.size - 1).coerceAtLeast(0))
+    val focusedRenderIdx = textRenderIndices.getOrNull(safeTextPos) ?: 0
+    val activeLineCount = (lineCounts[focusedRenderIdx] ?: 1).coerceAtLeast(1)
+    val safeLineInPara = focusedLineInPara.coerceIn(0, (activeLineCount - 1).coerceAtLeast(0))
+    val safeWindow = windowLines.coerceIn(1, 3)
+
+    val listState = rememberLazyListState()
+
+    fun stepLine(delta: Int): Boolean {
+        if (textRenderIndices.isEmpty()) return false
+        if (delta > 0) {
+            val nextLine = safeLineInPara + 1
+            if (nextLine < activeLineCount) {
+                focusedLineInPara = nextLine
+                return true
+            }
+            if (safeTextPos < textRenderIndices.lastIndex) {
+                focusedTextPos = safeTextPos + 1
+                focusedLineInPara = 0
+                return true
+            }
+            return false
+        } else {
+            if (safeLineInPara > 0) {
+                focusedLineInPara = safeLineInPara - 1
+                return true
+            }
+            if (safeTextPos > 0) {
+                val prevPos = safeTextPos - 1
+                val prevRenderIdx = textRenderIndices[prevPos]
+                val prevLines = (lineCounts[prevRenderIdx] ?: 1).coerceAtLeast(1)
+                focusedTextPos = prevPos
+                focusedLineInPara = (prevLines - 1).coerceAtLeast(0)
+                return true
+            }
+            return false
+        }
+    }
+
+    // Auto-glide line-by-line timer
+    LaunchedEffect(isAutoGliding, safeTextPos, safeLineInPara, stepMs, activeLineCount, textRenderIndices.size) {
+        if (!isAutoGliding || textRenderIndices.isEmpty()) return@LaunchedEffect
+        delay(stepMs.toLong().coerceIn(700L, 4500L))
+        if (!stepLine(+1)) {
+            isAutoGliding = false
+        }
+    }
+
+    // Smoothly keep the focused visual line comfortably positioned in the upper-center viewport
+    LaunchedEffect(safeTextPos, safeLineInPara, focusedRenderIdx) {
+        if (textRenderIndices.isEmpty()) return@LaunchedEffect
+        (renderBlocks.getOrNull(focusedRenderIdx) as? RenderBlock.TextBlock)?.let {
+            onFocusedParagraphChanged(it.paragraphIndex)
+        }
+        runCatching {
+            val viewportH = listState.layoutInfo.viewportSize.height
+            val layout = layouts[focusedRenderIdx]
+            val lineTopPx = if (layout != null && safeLineInPara < layout.lineCount) {
+                layout.getLineTop(safeLineInPara).roundToInt()
+            } else 0
+            val targetOffset = if (viewportH > 0) (lineTopPx - viewportH / 3) else (lineTopPx - 160)
+            listState.animateScrollToItem(index = focusedRenderIdx, scrollOffset = targetOffset)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = horizontalMarginDp,
+                end = horizontalMarginDp,
+                top = 28.dp,
+                bottom = 160.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            itemsIndexed(renderBlocks, key = { idx, _ -> "line_guide_$idx" }) { idx, block ->
+                if (block is RenderBlock.ImageBlock) {
+                    val isNear = abs(idx - focusedRenderIdx) <= 1
+                    val imgAlpha by animateFloatAsState(
+                        targetValue = if (isNear) 0.95f else if (blurSurrounding) 0.25f else 0.65f,
+                        animationSpec = tween(220),
+                        label = "lgImgAlpha"
+                    )
+                    Box(modifier = Modifier.alpha(imgAlpha)) {
+                        RenderDocumentBlockItem(
+                            block = block,
+                            highlightQuery = "",
+                            prefs = TranslationUiPrefs(),
+                            translationMode = translationMode,
+                            theme = theme,
+                            fontSizeSp = fontSizeSp,
+                            lineHeightMult = lineHeightMult,
+                            fontFamily = fontFamily,
+                            boldText = boldText,
+                            justifyText = justifyText,
+                            onTapText = onToggleControls,
+                            onTapImage = onTapImage
+                        )
+                    }
+                } else if (block is RenderBlock.TextBlock) {
+                    val isFocusedPara = idx == focusedRenderIdx
+                    val textPos = remember(idx, textRenderIndices) { textRenderIndices.indexOf(idx) }
+                    val displayText = remember(block, translationMode, translationEpoch) {
+                        resolveEffectiveParagraphText(block, translationMode)
+                    }
+                    val paraLayout = layouts[idx]
+
+                    val targetAlpha = when {
+                        isFocusedPara -> 1f
+                        blurSurrounding -> 0.26f
+                        else -> 0.72f
+                    }
+                    val animAlpha by animateFloatAsState(
+                        targetValue = targetAlpha,
+                        animationSpec = tween(240),
+                        label = "lgParaAlpha"
+                    )
+                    val targetBlur = if (!isFocusedPara && blurSurrounding) 2.4.dp else 0.dp
+                    val animBlur by animateDpAsState(
+                        targetValue = targetBlur,
+                        animationSpec = tween(240),
+                        label = "lgParaBlur"
+                    )
+
+                    val startLine = if (isFocusedPara && paraLayout != null) {
+                        safeLineInPara.coerceIn(0, (paraLayout.lineCount - 1).coerceAtLeast(0))
+                    } else 0
+                    val endLine = if (isFocusedPara && paraLayout != null) {
+                        (startLine + safeWindow - 1).coerceIn(startLine, (paraLayout.lineCount - 1).coerceAtLeast(0))
+                    } else 0
+
+                    val rawBandTop = if (isFocusedPara && paraLayout != null && paraLayout.lineCount > 0) {
+                        paraLayout.getLineTop(startLine)
+                    } else 0f
+                    val rawBandBottom = if (isFocusedPara && paraLayout != null && paraLayout.lineCount > 0) {
+                        paraLayout.getLineBottom(endLine)
+                    } else 0f
+
+                    val animBandTop by animateFloatAsState(
+                        targetValue = rawBandTop,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                        label = "lgBandTop"
+                    )
+                    val animBandBottom by animateFloatAsState(
+                        targetValue = rawBandBottom,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                        label = "lgBandBottom"
+                    )
+
+                    val annotatedText = remember(
+                        displayText,
+                        isFocusedPara,
+                        startLine,
+                        endLine,
+                        paraLayout,
+                        theme.text,
+                        blurSurrounding,
+                        highlightColor
+                    ) {
+                        if (!isFocusedPara || paraLayout == null || paraLayout.lineCount == 0) {
+                            AnnotatedString(displayText)
+                        } else {
+                            val sChar = paraLayout.getLineStart(startLine).coerceIn(0, displayText.length)
+                            val eChar = paraLayout.getLineEnd(endLine, visibleEnd = true).coerceIn(sChar, displayText.length)
+                            val dimAlpha = if (blurSurrounding) 0.27f else 0.62f
+                            buildAnnotatedString {
+                                if (sChar > 0) {
+                                    pushStyle(SpanStyle(color = theme.text.copy(alpha = dimAlpha)))
+                                    append(displayText.substring(0, sChar))
+                                    pop()
+                                }
+                                pushStyle(
+                                    SpanStyle(
+                                        color = theme.text,
+                                        fontWeight = if (boldText || block.isHeading) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                )
+                                append(displayText.substring(sChar, eChar))
+                                pop()
+                                if (eChar < displayText.length) {
+                                    pushStyle(SpanStyle(color = theme.text.copy(alpha = dimAlpha)))
+                                    append(displayText.substring(eChar))
+                                    pop()
+                                }
+                            }
+                        }
+                    }
+
+                    val effFontSize = if (block.isHeading) {
+                        fontSizeSp + when (block.headingLevel) {
+                            1 -> 5f
+                            2 -> 3f
+                            else -> 1.5f
+                        }
+                    } else fontSizeSp
+
+                    val bandPadPx = with(density) { 4.dp.toPx() }
+                    val bandCornerPx = with(density) { 10.dp.toPx() }
+                    val barWidthPx = with(density) { 3.5.dp.toPx() }
+                    val barInsetPx = with(density) { 8.dp.toPx() }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .softSurroundingBlur(animBlur)
+                            .alpha(animAlpha)
+                            .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                            .drawBehind {
+                                if (isFocusedPara && animBandBottom > animBandTop + 2f) {
+                                    val top = (animBandTop - bandPadPx).coerceAtLeast(-bandPadPx)
+                                    val height = (animBandBottom - animBandTop + bandPadPx * 2f).coerceAtLeast(8f)
+                                    drawRoundRect(
+                                        color = highlightColor.copy(alpha = if (theme.isDark) 0.22f else 0.16f),
+                                        topLeft = Offset(-barInsetPx, top),
+                                        size = Size(size.width + barInsetPx + 6f, height),
+                                        cornerRadius = CornerRadius(bandCornerPx, bandCornerPx)
+                                    )
+                                    drawRoundRect(
+                                        color = highlightColor,
+                                        topLeft = Offset(-barInsetPx, top + 3f),
+                                        size = Size(barWidthPx, (height - 6f).coerceAtLeast(6f)),
+                                        cornerRadius = CornerRadius(barWidthPx, barWidthPx)
+                                    )
+                                }
+                            }
+                            .pointerInput(idx, textPos, safeTextPos, safeLineInPara, safeWindow) {
+                                detectTapGestures(
+                                    onTap = { tapOffset ->
+                                        val lr = layouts[idx]
+                                        val tappedLine = if (lr != null && lr.lineCount > 0) {
+                                            lr.getLineForVerticalPosition(tapOffset.y)
+                                                .coerceIn(0, lr.lineCount - 1)
+                                        } else 0
+                                        if (textPos >= 0) {
+                                            val insideActiveWindow = textPos == safeTextPos &&
+                                                tappedLine in safeLineInPara..(safeLineInPara + safeWindow - 1)
+                                            if (insideActiveWindow) {
+                                                onToggleControls()
+                                            } else {
+                                                focusedTextPos = textPos
+                                                focusedLineInPara = tappedLine
+                                            }
+                                        } else {
+                                            onToggleControls()
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        Text(
+                            text = annotatedText,
+                            fontSize = effFontSize.sp,
+                            lineHeight = (effFontSize * lineHeightMult).sp,
+                            fontFamily = fontFamily,
+                            fontWeight = when {
+                                block.isHeading -> FontWeight.Bold
+                                boldText -> FontWeight.SemiBold
+                                else -> FontWeight.Normal
+                            },
+                            color = theme.text,
+                            textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start,
+                            onTextLayout = { result ->
+                                lineCounts[idx] = result.lineCount.coerceAtLeast(1)
+                                layouts[idx] = result
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating Apple Books Line-Guide Control Dock
+        if (textRenderIndices.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
+            ) {
+                // Compact style bar: highlight color swatches + surrounding blur toggle + window lines
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = theme.pillBg,
+                    border = BorderStroke(0.75.dp, theme.divider),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        READER_HIGHLIGHT_SWATCHES.forEach { argb ->
+                            val swatchColor = Color(argb)
+                            val selected = argb == highlightColorArgb
+                            val dotScale by animateFloatAsState(
+                                targetValue = if (selected) 1.18f else 1f,
+                                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                                label = "lgSwatchScale"
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer {
+                                        scaleX = dotScale
+                                        scaleY = dotScale
+                                    }
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(
+                                        width = if (selected) 2.dp else 0.75.dp,
+                                        color = if (selected) Color.White else theme.divider,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { onHighlightColorChange(argb) }
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.width(1.dp).height(16.dp).background(theme.divider))
+
+                        // Surrounding text blur toggle
+                        Surface(
+                            onClick = { onBlurSurroundingChange(!blurSurrounding) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (blurSurrounding) highlightColor.copy(alpha = 0.18f) else Color.Transparent,
+                            border = BorderStroke(
+                                width = 0.75.dp,
+                                color = if (blurSurrounding) highlightColor else theme.divider
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (blurSurrounding) Icons.Default.BlurOn else Icons.Default.BlurOff,
+                                    contentDescription = stringResource(R.string.doc_surrounding_blur),
+                                    tint = if (blurSurrounding) highlightColor else theme.secondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.doc_surrounding_blur_short),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (blurSurrounding) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (blurSurrounding) highlightColor else theme.secondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Main line stepper + auto-glide + window-lines capsule
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = theme.pillBg,
+                    border = BorderStroke(0.75.dp, theme.divider),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        IconButton(
+                            onClick = { stepLine(-1) },
+                            enabled = safeTextPos > 0 || safeLineInPara > 0,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowUp,
+                                contentDescription = stringResource(R.string.doc_line_guide_prev),
+                                tint = if (safeTextPos > 0 || safeLineInPara > 0) theme.text else theme.secondary.copy(alpha = 0.35f)
+                            )
+                        }
+
+                        // Auto-glide play/pause button
+                        Surface(
+                            onClick = { isAutoGliding = !isAutoGliding },
+                            shape = CircleShape,
+                            color = if (isAutoGliding) highlightColor else highlightColor.copy(alpha = 0.16f),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isAutoGliding) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = stringResource(
+                                        if (isAutoGliding) R.string.doc_fast_read_pause else R.string.doc_line_guide_auto
+                                    ),
+                                    tint = if (isAutoGliding) Color.White else highlightColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { stepLine(+1) },
+                            enabled = safeTextPos < textRenderIndices.lastIndex || safeLineInPara + 1 < activeLineCount,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.doc_line_guide_next),
+                                tint = if (safeTextPos < textRenderIndices.lastIndex || safeLineInPara + 1 < activeLineCount) {
+                                    theme.text
+                                } else theme.secondary.copy(alpha = 0.35f)
+                            )
+                        }
+
+                        Box(modifier = Modifier.width(1.dp).height(18.dp).background(theme.divider))
+
+                        // Line window selector (1 / 2 / 3 lines)
+                        Surface(
+                            onClick = { onWindowLinesChange(if (safeWindow >= 3) 1 else safeWindow + 1) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = theme.surface,
+                            border = BorderStroke(0.75.dp, theme.divider)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.doc_line_guide_window_chip, safeWindow),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = highlightColor,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        // Auto-glide speed cycle (1.0s / 1.8s / 2.8s)
+                        val nextStepMs = when {
+                            stepMs <= 1200 -> 1800
+                            stepMs <= 2100 -> 2800
+                            else -> 1000
+                        }
+                        Surface(
+                            onClick = { onStepMsChange(nextStepMs) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = theme.surface,
+                            border = BorderStroke(0.75.dp, theme.divider)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Speed,
+                                    contentDescription = null,
+                                    tint = theme.secondary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = String.format(java.util.Locale.ROOT, "%.1fs", stepMs / 1000f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = theme.text
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "${safeLineInPara + 1}/$activeLineCount",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.secondary,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Apple Books-inspired **Fast Read Mode (快读模式)**:
- * - **Spotlight RSVP**: Center-aligned ORP pivot highlight with top/bottom optical fixation guides,
- *   punctuation-aware pacing, live sentence rewind/forward, WPM control (120–800), and live context preview.
- * - **Guided Bionic Pacer**: Flowing paragraph text with bolded lead fixation anchors + smooth
- *   word-by-word highlight pacer gliding at the configured WPM.
+ * - **Spotlight RSVP (聚焦快读)**: Center-aligned ORP pivot highlight with customizable highlight
+ *   accent, optical fixation guides, punctuation-aware pacing, and context strip.
+ * - **Guided Fast Read (引导快读)**: Full-document flowing LazyColumn with Bionic fixation anchors,
+ *   smooth gliding highlighter pill in customizable color, tap-any-word jump, auto-centering scroll,
+ *   and toggleable surrounding text blur/fade effect.
  */
 @Composable
 internal fun AppleBooksFastReadModeView(
@@ -689,10 +1276,18 @@ internal fun AppleBooksFastReadModeView(
     boldText: Boolean,
     wpm: Int,
     subStyle: FastReadSubStyle,
+    highlightColorArgb: Long,
+    blurSurrounding: Boolean,
     onWpmChange: (Int) -> Unit,
     onSubStyleChange: (FastReadSubStyle) -> Unit,
+    onHighlightColorChange: (Long) -> Unit,
+    onBlurSurroundingChange: (Boolean) -> Unit,
+    onActiveParagraphChanged: (Int) -> Unit = {},
     onToggleControls: () -> Unit
 ) {
+    val highlightColor = remember(highlightColorArgb) { Color(highlightColorArgb) }
+    val density = LocalDensity.current
+
     // Collect active translation states so Fast Read immediately reflects translated content
     val effectiveParagraphs = remember(textBlocks, translationMode, translationEpoch) {
         textBlocks.map { resolveEffectiveParagraphText(it, translationMode) }
@@ -700,12 +1295,21 @@ internal fun AppleBooksFastReadModeView(
     val tokens = remember(effectiveParagraphs) {
         DocumentFastReadEngine.tokenizeParagraphs(effectiveParagraphs)
     }
+    val tokensByParagraph = remember(tokens) {
+        tokens.withIndex().groupBy { it.value.paragraphIndex }
+    }
 
     var tokenIndex by rememberSaveable(effectiveParagraphs.size) { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
 
     val safeIndex = tokenIndex.coerceIn(0, (tokens.size - 1).coerceAtLeast(0))
     val currentToken = tokens.getOrNull(safeIndex)
+
+    LaunchedEffect(currentToken?.paragraphIndex) {
+        currentToken?.let { tok ->
+            textBlocks.getOrNull(tok.paragraphIndex)?.let { onActiveParagraphChanged(it.paragraphIndex) }
+        }
+    }
 
     LaunchedEffect(isPlaying, safeIndex, wpm, tokens) {
         if (!isPlaying || tokens.isEmpty()) return@LaunchedEffect
@@ -726,12 +1330,31 @@ internal fun AppleBooksFastReadModeView(
         DocumentFastReadEngine.estimateRemainingSeconds(tokens, safeIndex, wpm)
     }
     val progress = if (tokens.size <= 1) 1f else safeIndex.toFloat() / tokens.lastIndex.toFloat()
-    val orpAccent = Color(0xFFFF3B30)
+    val guidedListState = rememberLazyListState()
+    val guidedLayouts = remember(effectiveParagraphs, fontSizeSp, lineHeightMult, fontFamily) {
+        mutableStateMapOf<Int, TextLayoutResult>()
+    }
+
+    // Smooth auto-scroll in Guided Fast Read to keep the active paragraph & active word centered
+    LaunchedEffect(subStyle, currentToken?.paragraphIndex, currentToken?.startOffsetInParagraph) {
+        if (subStyle != FastReadSubStyle.BIONIC || currentToken == null) return@LaunchedEffect
+        val pIdx = currentToken.paragraphIndex
+        runCatching {
+            val viewportH = guidedListState.layoutInfo.viewportSize.height
+            val layout = guidedLayouts[pIdx]
+            val lineTopPx = if (layout != null && currentToken.startOffsetInParagraph < layout.layoutInput.text.length) {
+                val line = layout.getLineForOffset(currentToken.startOffsetInParagraph)
+                layout.getLineTop(line).roundToInt()
+            } else 0
+            val offset = if (viewportH > 0) (lineTopPx - viewportH / 3) else (lineTopPx - 140)
+            guidedListState.animateScrollToItem(index = pIdx, scrollOffset = offset)
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Sub-mode pill switcher: Spotlight RSVP vs Guided Bionic Pacer
@@ -743,10 +1366,15 @@ internal fun AppleBooksFastReadModeView(
             Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 FastReadSubStyle.entries.forEach { st ->
                     val active = st == subStyle
+                    val pillColor by animateColorAsState(
+                        targetValue = if (active) highlightColor else Color.Transparent,
+                        animationSpec = tween(220),
+                        label = "fastSubBg"
+                    )
                     Surface(
                         onClick = { onSubStyleChange(st) },
                         shape = RoundedCornerShape(999.dp),
-                        color = if (active) theme.accent else Color.Transparent
+                        color = pillColor
                     ) {
                         Text(
                             text = stringResource(st.labelRes),
@@ -760,205 +1388,509 @@ internal fun AppleBooksFastReadModeView(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // Main focal reading stage
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { isPlaying = !isPlaying },
-                        onDoubleTap = { onToggleControls() }
-                    )
-                },
-            contentAlignment = Alignment.Center
+        // Inline Annotation Color Swatches + Surrounding Blur Toggle
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = theme.surface.copy(alpha = 0.86f),
+            border = BorderStroke(0.75.dp, theme.divider)
         ) {
-            if (currentToken == null) {
-                Text(
-                    text = "—",
-                    color = theme.secondary,
-                    fontSize = 24.sp,
-                    fontFamily = fontFamily
-                )
-            } else if (subStyle == FastReadSubStyle.RSVP) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    // Optical fixation guide bar (top)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 6.dp)
-                                .width(2.dp)
-                                .height(12.dp)
-                                .background(orpAccent.copy(alpha = 0.8f))
-                        )
-                        HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
-                    }
-
-                    Spacer(Modifier.height(26.dp))
-
-                    // Center RSVP word with ORP pivot letter accented
-                    val word = currentToken.text
-                    val pivot = currentToken.orpIndex.coerceIn(0, word.lastIndex)
-                    val annotatedWord = remember(word, pivot, theme.text, orpAccent) {
-                        buildAnnotatedString {
-                            if (pivot > 0) append(word.substring(0, pivot))
-                            pushStyle(SpanStyle(color = orpAccent, fontWeight = FontWeight.Bold))
-                            append(word[pivot])
-                            pop()
-                            if (pivot + 1 < word.length) append(word.substring(pivot + 1))
-                        }
-                    }
-                    Text(
-                        text = annotatedWord,
-                        fontSize = (fontSizeSp * 1.95f).coerceIn(28f, 52f).sp,
-                        fontFamily = fontFamily,
-                        fontWeight = if (boldText || theme.defaultBoldBoost) FontWeight.Bold else FontWeight.Medium,
-                        color = theme.text,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                READER_HIGHLIGHT_SWATCHES.forEach { argb ->
+                    val swatch = Color(argb)
+                    val selected = argb == highlightColorArgb
+                    val scale by animateFloatAsState(
+                        targetValue = if (selected) 1.18f else 1f,
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                        label = "frSwatchScale"
                     )
-
-                    Spacer(Modifier.height(26.dp))
-
-                    // Optical fixation guide bar (bottom)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 6.dp)
-                                .width(2.dp)
-                                .height(12.dp)
-                                .background(orpAccent.copy(alpha = 0.8f))
-                        )
-                        HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
-                    }
-
-                    Spacer(Modifier.height(24.dp))
-
-                    // Subtle context paragraph strip showing current token position
-                    val activePara = effectiveParagraphs.getOrNull(currentToken.paragraphIndex).orEmpty()
-                    if (activePara.isNotEmpty()) {
-                        val contextAnnotated = remember(activePara, currentToken, theme.accent, theme.text, theme.secondary) {
-                            buildAnnotatedString {
-                                val s = currentToken.startOffsetInParagraph.coerceIn(0, activePara.length)
-                                val e = currentToken.endOffsetInParagraph.coerceIn(s, activePara.length)
-                                pushStyle(SpanStyle(color = theme.secondary.copy(alpha = 0.65f)))
-                                append(activePara.substring(0, s))
-                                pop()
-                                pushStyle(
-                                    SpanStyle(
-                                        color = theme.text,
-                                        fontWeight = FontWeight.Bold,
-                                        background = theme.accent.copy(alpha = 0.22f)
-                                    )
-                                )
-                                append(activePara.substring(s, e))
-                                pop()
-                                pushStyle(SpanStyle(color = theme.secondary.copy(alpha = 0.45f)))
-                                append(activePara.substring(e))
-                                pop()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
                             }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = theme.surface.copy(alpha = 0.72f),
-                            border = BorderStroke(0.75.dp, theme.divider),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = contextAnnotated,
-                                fontSize = (fontSizeSp * 0.82f).coerceIn(13f, 18f).sp,
-                                lineHeight = (fontSizeSp * 0.82f * 1.55f).sp,
-                                fontFamily = fontFamily,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            .clip(CircleShape)
+                            .background(swatch)
+                            .border(
+                                width = if (selected) 2.dp else 0.75.dp,
+                                color = if (selected) Color.White else theme.divider,
+                                shape = CircleShape
+                            )
+                            .clickable { onHighlightColorChange(argb) }
+                    ) {
+                        if (selected) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }
                 }
-            } else {
-                // Guided Bionic Pacer: renders full active paragraph with Bionic anchors + gliding highlight
-                val activePara = effectiveParagraphs.getOrNull(currentToken.paragraphIndex).orEmpty()
-                val paraTokens = remember(tokens, currentToken.paragraphIndex) {
-                    tokens.filter { it.paragraphIndex == currentToken.paragraphIndex }
+
+                Box(modifier = Modifier.width(1.dp).height(16.dp).background(theme.divider))
+
+                Surface(
+                    onClick = { onBlurSurroundingChange(!blurSurrounding) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (blurSurrounding) highlightColor.copy(alpha = 0.18f) else Color.Transparent,
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        color = if (blurSurrounding) highlightColor else theme.divider
+                    )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (blurSurrounding) Icons.Default.BlurOn else Icons.Default.BlurOff,
+                            contentDescription = stringResource(R.string.doc_surrounding_blur),
+                            tint = if (blurSurrounding) highlightColor else theme.secondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.doc_surrounding_blur_short),
+                            fontSize = 11.sp,
+                            fontWeight = if (blurSurrounding) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (blurSurrounding) highlightColor else theme.secondary
+                        )
+                    }
                 }
-                val bionicAnnotated = remember(activePara, paraTokens, currentToken, theme.text, theme.accent) {
-                    buildAnnotatedString {
-                        var cursor = 0
-                        for (tok in paraTokens) {
-                            val s = tok.startOffsetInParagraph.coerceIn(cursor, activePara.length)
-                            val e = tok.endOffsetInParagraph.coerceIn(s, activePara.length)
-                            if (s > cursor) {
-                                append(activePara.substring(cursor, s))
-                            }
-                            val chunk = activePara.substring(s, e)
-                            val isCurrent = tok === currentToken ||
-                                (tok.startOffsetInParagraph == currentToken.startOffsetInParagraph &&
-                                    tok.endOffsetInParagraph == currentToken.endOffsetInParagraph)
-                            val leadLen = DocumentFastReadEngine.bionicLeadLength(chunk).coerceIn(0, chunk.length)
-                            val bg = if (isCurrent) theme.accent.copy(alpha = 0.26f) else Color.Transparent
-                            val baseAlpha = when {
-                                isCurrent -> 1f
-                                tok.startOffsetInParagraph < currentToken.startOffsetInParagraph -> 0.56f
-                                else -> 0.88f
-                            }
-                            if (leadLen > 0) {
-                                pushStyle(
-                                    SpanStyle(
-                                        color = theme.text.copy(alpha = baseAlpha),
-                                        fontWeight = FontWeight.Bold,
-                                        background = bg
-                                    )
-                                )
-                                append(chunk.substring(0, leadLen))
-                                pop()
-                            }
-                            if (leadLen < chunk.length) {
-                                pushStyle(
-                                    SpanStyle(
-                                        color = theme.text.copy(alpha = baseAlpha * 0.82f),
-                                        fontWeight = FontWeight.Normal,
-                                        background = bg
-                                    )
-                                )
-                                append(chunk.substring(leadLen))
-                                pop()
-                            }
-                            cursor = e
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Main focal reading stage with smooth animated switch between RSVP and Guided Fast Read
+        AnimatedContent(
+            targetState = subStyle,
+            transitionSpec = {
+                (fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220)))
+                    .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.985f, animationSpec = tween(150)))
+            },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            label = "fastReadSubTransition"
+        ) { activeSubStyle ->
+            if (currentToken == null) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "—",
+                        color = theme.secondary,
+                        fontSize = 24.sp,
+                        fontFamily = fontFamily
+                    )
+                }
+            } else if (activeSubStyle == FastReadSubStyle.RSVP) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { isPlaying = !isPlaying },
+                                onDoubleTap = { onToggleControls() }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        // Optical fixation guide bar (top)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .width(2.5.dp)
+                                    .height(13.dp)
+                                    .clip(CircleShape)
+                                    .background(highlightColor.copy(alpha = 0.9f))
+                            )
+                            HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
                         }
-                        if (cursor < activePara.length) {
-                            append(activePara.substring(cursor))
+
+                        Spacer(Modifier.height(26.dp))
+
+                        // Center RSVP word with customizable highlight color ORP pivot letter
+                        val word = currentToken.text
+                        val pivot = currentToken.orpIndex.coerceIn(0, word.lastIndex)
+                        val annotatedWord = remember(word, pivot, theme.text, highlightColor) {
+                            buildAnnotatedString {
+                                if (pivot > 0) append(word.substring(0, pivot))
+                                pushStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.ExtraBold))
+                                append(word[pivot])
+                                pop()
+                                if (pivot + 1 < word.length) append(word.substring(pivot + 1))
+                            }
+                        }
+                        Text(
+                            text = annotatedWord,
+                            fontSize = (fontSizeSp * 1.95f).coerceIn(28f, 52f).sp,
+                            fontFamily = fontFamily,
+                            fontWeight = if (boldText || theme.defaultBoldBoost) FontWeight.Bold else FontWeight.Medium,
+                            color = theme.text,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+
+                        Spacer(Modifier.height(26.dp))
+
+                        // Optical fixation guide bar (bottom)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .width(2.5.dp)
+                                    .height(13.dp)
+                                    .clip(CircleShape)
+                                    .background(highlightColor.copy(alpha = 0.9f))
+                            )
+                            HorizontalDivider(modifier = Modifier.weight(1f), color = theme.divider)
+                        }
+
+                        Spacer(Modifier.height(24.dp))
+
+                        // Context paragraph strip showing current token position
+                        val activePara = effectiveParagraphs.getOrNull(currentToken.paragraphIndex).orEmpty()
+                        if (activePara.isNotEmpty()) {
+                            val contextAnnotated = remember(
+                                activePara,
+                                currentToken,
+                                highlightColor,
+                                theme.text,
+                                theme.secondary,
+                                blurSurrounding
+                            ) {
+                                buildAnnotatedString {
+                                    val s = currentToken.startOffsetInParagraph.coerceIn(0, activePara.length)
+                                    val e = currentToken.endOffsetInParagraph.coerceIn(s, activePara.length)
+                                    val preAlpha = if (blurSurrounding) 0.34f else 0.76f
+                                    val postAlpha = if (blurSurrounding) 0.24f else 0.66f
+                                    pushStyle(SpanStyle(color = theme.secondary.copy(alpha = preAlpha)))
+                                    append(activePara.substring(0, s))
+                                    pop()
+                                    pushStyle(
+                                        SpanStyle(
+                                            color = theme.text,
+                                            fontWeight = FontWeight.Bold,
+                                            background = highlightColor.copy(alpha = if (theme.isDark) 0.34f else 0.26f)
+                                        )
+                                    )
+                                    append(activePara.substring(s, e))
+                                    pop()
+                                    pushStyle(SpanStyle(color = theme.secondary.copy(alpha = postAlpha)))
+                                    append(activePara.substring(e))
+                                    pop()
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = theme.surface.copy(alpha = 0.72f),
+                                border = BorderStroke(0.75.dp, theme.divider),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = contextAnnotated,
+                                    fontSize = (fontSizeSp * 0.82f).coerceIn(13f, 18f).sp,
+                                    lineHeight = (fontSizeSp * 0.82f * 1.55f).sp,
+                                    fontFamily = fontFamily,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                )
+                            }
                         }
                     }
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.Center
+            } else {
+                // Full-document Guided Fast Read (引导快读):
+                // Flowing LazyColumn with Bionic anchors, customizable gliding highlight pill,
+                // tap-any-word jump, and toggleable surrounding text blur/fade effect.
+                val pillCornerPx = with(density) { 6.dp.toPx() }
+                val pillPadX = with(density) { 3.dp.toPx() }
+                val pillPadY = with(density) { 1.5.dp.toPx() }
+
+                LazyColumn(
+                    state = guidedListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 36.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = bionicAnnotated,
-                        fontSize = (fontSizeSp + 1f).sp,
-                        lineHeight = ((fontSizeSp + 1f) * lineHeightMult).sp,
-                        fontFamily = fontFamily
-                    )
+                    itemsIndexed(effectiveParagraphs, key = { pIdx, _ -> "fr_guided_$pIdx" }) { pIdx, paraText ->
+                        val isActivePara = pIdx == currentToken.paragraphIndex
+                        val indexedParaTokens = tokensByParagraph[pIdx].orEmpty()
+                        val paraLayout = guidedLayouts[pIdx]
+
+                        val targetAlpha = when {
+                            isActivePara -> 1f
+                            blurSurrounding -> 0.27f
+                            else -> 0.82f
+                        }
+                        val animAlpha by animateFloatAsState(
+                            targetValue = targetAlpha,
+                            animationSpec = tween(240),
+                            label = "frGuidedAlpha"
+                        )
+                        val targetBlur = if (!isActivePara && blurSurrounding) 2.8.dp else 0.dp
+                        val animBlur by animateDpAsState(
+                            targetValue = targetBlur,
+                            animationSpec = tween(240),
+                            label = "frGuidedBlur"
+                        )
+                        val targetScale = if (!isActivePara && blurSurrounding) 0.985f else 1f
+                        val animScale by animateFloatAsState(
+                            targetValue = targetScale,
+                            animationSpec = tween(240),
+                            label = "frGuidedScale"
+                        )
+                        val cardBg by animateColorAsState(
+                            targetValue = if (isActivePara) {
+                                highlightColor.copy(alpha = if (theme.isDark) 0.09f else 0.06f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(240),
+                            label = "frGuidedCardBg"
+                        )
+
+                        // Compute smooth gliding highlight box for the active token inside the active paragraph
+                        val tokenBox = remember(isActivePara, paraLayout, currentToken, paraText.length) {
+                            if (!isActivePara || paraLayout == null || paraText.isEmpty()) {
+                                null
+                            } else {
+                                val s = currentToken.startOffsetInParagraph.coerceIn(0, paraText.lastIndex)
+                                val e = (currentToken.endOffsetInParagraph - 1).coerceIn(s, paraText.lastIndex)
+                                runCatching {
+                                    val sLine = paraLayout.getLineForOffset(s)
+                                    val eLine = paraLayout.getLineForOffset(e)
+                                    if (sLine == eLine) {
+                                        val bStart = paraLayout.getBoundingBox(s)
+                                        val bEnd = paraLayout.getBoundingBox(e)
+                                        listOf(
+                                            Offset(minOf(bStart.left, bEnd.left), paraLayout.getLineTop(sLine)) to
+                                                Size(
+                                                    (maxOf(bStart.right, bEnd.right) - minOf(bStart.left, bEnd.left)).coerceAtLeast(8f),
+                                                    (paraLayout.getLineBottom(sLine) - paraLayout.getLineTop(sLine)).coerceAtLeast(8f)
+                                                )
+                                        )
+                                    } else {
+                                        (sLine..eLine).map { ln ->
+                                            val segLeft = if (ln == sLine) paraLayout.getBoundingBox(s).left else paraLayout.getLineLeft(ln)
+                                            val segRight = if (ln == eLine) paraLayout.getBoundingBox(e).right else paraLayout.getLineRight(ln)
+                                            Offset(segLeft, paraLayout.getLineTop(ln)) to
+                                                Size(
+                                                    (segRight - segLeft).coerceAtLeast(8f),
+                                                    (paraLayout.getLineBottom(ln) - paraLayout.getLineTop(ln)).coerceAtLeast(8f)
+                                                )
+                                        }
+                                    }
+                                }.getOrNull()
+                            }
+                        }
+
+                        val firstSeg = tokenBox?.firstOrNull()
+                        val animPillLeft by animateFloatAsState(
+                            targetValue = firstSeg?.first?.x ?: 0f,
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
+                            label = "frPillX"
+                        )
+                        val animPillTop by animateFloatAsState(
+                            targetValue = firstSeg?.first?.y ?: 0f,
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
+                            label = "frPillY"
+                        )
+                        val animPillW by animateFloatAsState(
+                            targetValue = firstSeg?.second?.width ?: 0f,
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
+                            label = "frPillW"
+                        )
+                        val animPillH by animateFloatAsState(
+                            targetValue = firstSeg?.second?.height ?: 0f,
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
+                            label = "frPillH"
+                        )
+
+                        val bionicAnnotated = remember(
+                            paraText,
+                            indexedParaTokens,
+                            isActivePara,
+                            if (isActivePara) currentToken else null,
+                            theme.text,
+                            highlightColor,
+                            blurSurrounding
+                        ) {
+                            buildAnnotatedString {
+                                var cursor = 0
+                                for (entry in indexedParaTokens) {
+                                    val tok = entry.value
+                                    val s = tok.startOffsetInParagraph.coerceIn(cursor, paraText.length)
+                                    val e = tok.endOffsetInParagraph.coerceIn(s, paraText.length)
+                                    if (s > cursor) {
+                                        val spaceAlpha = if (isActivePara && !blurSurrounding) 0.85f else 0.45f
+                                        pushStyle(SpanStyle(color = theme.text.copy(alpha = spaceAlpha)))
+                                        append(paraText.substring(cursor, s))
+                                        pop()
+                                    }
+                                    val chunk = paraText.substring(s, e)
+                                    val isCurrent = isActivePara &&
+                                        tok.startOffsetInParagraph == currentToken.startOffsetInParagraph &&
+                                        tok.endOffsetInParagraph == currentToken.endOffsetInParagraph
+                                    val leadLen = DocumentFastReadEngine.bionicLeadLength(chunk).coerceIn(0, chunk.length)
+                                    val baseAlpha = when {
+                                        isCurrent -> 1f
+                                        !isActivePara -> if (blurSurrounding) 0.82f else 0.94f
+                                        blurSurrounding -> when {
+                                            tok.startOffsetInParagraph < currentToken.startOffsetInParagraph -> 0.34f
+                                            abs(entry.index - safeIndex) <= 2 -> 0.64f
+                                            else -> 0.38f
+                                        }
+                                        else -> when {
+                                            tok.startOffsetInParagraph < currentToken.startOffsetInParagraph -> 0.74f
+                                            else -> 0.94f
+                                        }
+                                    }
+                                    val tokenColor = if (isCurrent) {
+                                        theme.text
+                                    } else {
+                                        theme.text.copy(alpha = baseAlpha)
+                                    }
+                                    if (leadLen > 0) {
+                                        pushStyle(
+                                            SpanStyle(
+                                                color = tokenColor,
+                                                fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Bold
+                                            )
+                                        )
+                                        append(chunk.substring(0, leadLen))
+                                        pop()
+                                    }
+                                    if (leadLen < chunk.length) {
+                                        pushStyle(
+                                            SpanStyle(
+                                                color = if (isCurrent) theme.text else theme.text.copy(alpha = baseAlpha * 0.84f),
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        )
+                                        append(chunk.substring(leadLen))
+                                        pop()
+                                    }
+                                    cursor = e
+                                }
+                                if (cursor < paraText.length) {
+                                    append(paraText.substring(cursor))
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = animScale
+                                    scaleY = animScale
+                                }
+                                .softSurroundingBlur(animBlur)
+                                .alpha(animAlpha)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cardBg)
+                                .padding(
+                                    horizontal = if (isActivePara) 12.dp else 6.dp,
+                                    vertical = if (isActivePara) 10.dp else 4.dp
+                                ),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            if (isActivePara) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 4.dp, end = 9.dp)
+                                        .width(3.dp)
+                                        .height(22.dp)
+                                        .clip(CircleShape)
+                                        .background(highlightColor)
+                                )
+                            }
+                            Text(
+                                text = bionicAnnotated,
+                                fontSize = (fontSizeSp + 0.5f).sp,
+                                lineHeight = ((fontSizeSp + 0.5f) * lineHeightMult).sp,
+                                fontFamily = fontFamily,
+                                onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .drawBehind {
+                                        if (isActivePara && tokenBox != null) {
+                                            val fill = highlightColor.copy(alpha = if (theme.isDark) 0.34f else 0.25f)
+                                            if (tokenBox.size == 1 && animPillW > 1f && animPillH > 1f) {
+                                                drawRoundRect(
+                                                    color = fill,
+                                                    topLeft = Offset(animPillLeft - pillPadX, animPillTop - pillPadY),
+                                                    size = Size(animPillW + pillPadX * 2f, animPillH + pillPadY * 2f),
+                                                    cornerRadius = CornerRadius(pillCornerPx, pillCornerPx)
+                                                )
+                                            } else {
+                                                tokenBox.forEach { (topLeft, segSize) ->
+                                                    drawRoundRect(
+                                                        color = fill,
+                                                        topLeft = Offset(topLeft.x - pillPadX, topLeft.y - pillPadY),
+                                                        size = Size(segSize.width + pillPadX * 2f, segSize.height + pillPadY * 2f),
+                                                        cornerRadius = CornerRadius(pillCornerPx, pillCornerPx)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(pIdx, indexedParaTokens, safeIndex) {
+                                        detectTapGestures(
+                                            onTap = { tapOffset ->
+                                                val lr = guidedLayouts[pIdx]
+                                                if (lr != null && indexedParaTokens.isNotEmpty()) {
+                                                    val charIdx = lr.getOffsetForPosition(tapOffset)
+                                                    val tapped = indexedParaTokens.firstOrNull {
+                                                        charIdx in it.value.startOffsetInParagraph..it.value.endOffsetInParagraph
+                                                    } ?: indexedParaTokens.minByOrNull {
+                                                        abs(it.value.startOffsetInParagraph - charIdx)
+                                                    }
+                                                    if (tapped != null) {
+                                                        if (tapped.index == safeIndex) {
+                                                            isPlaying = !isPlaying
+                                                        } else {
+                                                            tokenIndex = tapped.index
+                                                        }
+                                                        return@detectTapGestures
+                                                    }
+                                                }
+                                                isPlaying = !isPlaying
+                                            },
+                                            onDoubleTap = { onToggleControls() }
+                                        )
+                                    }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -987,7 +1919,7 @@ internal fun AppleBooksFastReadModeView(
             }
             LinearProgressIndicator(
                 progress = { progress },
-                color = theme.accent,
+                color = highlightColor,
                 trackColor = theme.divider,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1026,15 +1958,25 @@ internal fun AppleBooksFastReadModeView(
                         tint = theme.text
                     )
                 }
+                val playScale by animateFloatAsState(
+                    targetValue = if (isPlaying) 1.06f else 1f,
+                    animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                    label = "frPlayScale"
+                )
                 Surface(
                     onClick = {
                         if (safeIndex >= tokens.lastIndex && !isPlaying) tokenIndex = 0
                         isPlaying = !isPlaying
                     },
                     shape = CircleShape,
-                    color = theme.accent,
+                    color = highlightColor,
                     shadowElevation = 4.dp,
-                    modifier = Modifier.size(54.dp)
+                    modifier = Modifier
+                        .size(54.dp)
+                        .graphicsLayer {
+                            scaleX = playScale
+                            scaleY = playScale
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -1063,7 +2005,7 @@ internal fun AppleBooksFastReadModeView(
                     text = stringResource(R.string.doc_fast_read_wpm_unit, wpm),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = theme.accent
+                    color = highlightColor
                 )
             }
 
@@ -1078,8 +2020,8 @@ internal fun AppleBooksFastReadModeView(
                     onValueChange = { onWpmChange((it / 10f).roundToInt() * 10) },
                     valueRange = 120f..800f,
                     colors = SliderDefaults.colors(
-                        thumbColor = theme.accent,
-                        activeTrackColor = theme.accent,
+                        thumbColor = highlightColor,
+                        activeTrackColor = highlightColor,
                         inactiveTrackColor = theme.divider
                     ),
                     modifier = Modifier.weight(1f)
@@ -1090,14 +2032,14 @@ internal fun AppleBooksFastReadModeView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(220, 320, 450, 600).forEach { preset ->
-                    val selected = kotlin.math.abs(wpm - preset) <= 15
+                    val selected = abs(wpm - preset) <= 15
                     Surface(
                         onClick = { onWpmChange(preset) },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.surface,
+                        color = if (selected) highlightColor.copy(alpha = 0.16f) else theme.surface,
                         border = BorderStroke(
                             width = if (selected) 1.25.dp else 0.75.dp,
-                            color = if (selected) theme.accent else theme.divider
+                            color = if (selected) highlightColor else theme.divider
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1105,7 +2047,7 @@ internal fun AppleBooksFastReadModeView(
                             text = "$preset",
                             fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) theme.accent else theme.secondary,
+                            color = if (selected) highlightColor else theme.secondary,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
@@ -1320,7 +2262,7 @@ internal fun AppleBooksAppearanceSheet(
                 }
             }
 
-            // 3) Reading Modes (Single / Double / Scroll / Paragraph / Fast Read)
+            // 3) Reading Modes (2 rows × 3 cards: Single / Double / Scroll / Paragraph / Line Guide / Fast Read)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(R.string.doc_reading_mode),
@@ -1328,42 +2270,138 @@ internal fun AppleBooksAppearanceSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = theme.secondary
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ReaderLayoutMode.entries.forEach { mode ->
-                        val selected = mode == activeLayout
-                        Surface(
-                            onClick = { onUpdatePrefs(readerPrefs.copy(layoutModeName = mode.name)) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.surface,
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 0.75.dp,
-                                color = if (selected) theme.accent else theme.divider
-                            ),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 2.dp)
+                val modeRows = remember { ReaderLayoutMode.entries.chunked(3) }
+                modeRows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        row.forEach { mode ->
+                            val selected = mode == activeLayout
+                            Surface(
+                                onClick = { onUpdatePrefs(readerPrefs.copy(layoutModeName = mode.name)) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.surface,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 0.75.dp,
+                                    color = if (selected) theme.accent else theme.divider
+                                ),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(
-                                    imageVector = mode.icon,
-                                    contentDescription = stringResource(mode.labelRes),
-                                    tint = if (selected) theme.accent else theme.text,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.height(3.dp))
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = mode.icon,
+                                        contentDescription = stringResource(mode.labelRes),
+                                        tint = if (selected) theme.accent else theme.text,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = stringResource(mode.labelRes),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) theme.accent else theme.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3.5) Highlight Color & Surrounding Blur (Guided Fast Read + Line Guide)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.doc_highlight_and_focus),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.secondary
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surface,
+                    border = BorderStroke(0.75.dp, theme.divider),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.doc_highlight_color),
+                                fontSize = 13.sp,
+                                color = theme.text
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                READER_HIGHLIGHT_SWATCHES.forEach { argb ->
+                                    val selected = readerPrefs.fastReadHighlightColorArgb == argb
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb))
+                                            .border(
+                                                width = if (selected) 2.dp else 0.75.dp,
+                                                color = if (selected) Color.White else theme.divider,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                onUpdatePrefs(readerPrefs.copy(fastReadHighlightColorArgb = argb))
+                                            }
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = theme.divider, thickness = 0.5.dp)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    text = stringResource(mode.labelRes),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) theme.accent else theme.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = stringResource(R.string.doc_surrounding_blur),
+                                    fontSize = 13.sp,
+                                    color = theme.text
+                                )
+                                Text(
+                                    text = stringResource(R.string.doc_surrounding_blur_desc),
+                                    fontSize = 11.sp,
+                                    color = theme.secondary
                                 )
                             }
+                            Switch(
+                                checked = readerPrefs.fastReadBlurSurrounding,
+                                onCheckedChange = {
+                                    onUpdatePrefs(readerPrefs.copy(fastReadBlurSurrounding = it))
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(readerPrefs.fastReadHighlightColorArgb)
+                                )
+                            )
                         }
                     }
                 }

@@ -79,7 +79,10 @@ import kotlinx.coroutines.withContext
 fun PdfViewerScreen(
     pdfUrl: String,
     title: String,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    localFile: java.io.File? = null,
+    postId: String = "",
+    author: String = ""
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -107,17 +110,31 @@ fun PdfViewerScreen(
         }
     }
 
-    LaunchedEffect(pdfUrl, attempt) {
+    LaunchedEffect(pdfUrl, localFile, attempt) {
         loading = true
         failed = false
-        val file = DocFileCache.obtain(context, pdfUrl, "pdf") {
-            FurRepository.getInstance(context).fetchSubmissionFile(pdfUrl)
+        val file = if (localFile != null && localFile.isFile && localFile.length() > 0L) {
+            runCatching { localFile.setLastModified(System.currentTimeMillis()) }
+            localFile
+        } else {
+            DocFileCache.obtain(context, pdfUrl, "pdf") {
+                FurRepository.getInstance(context).fetchSubmissionFile(pdfUrl)
+            }
         }
         if (file == null) {
             loading = false
             failed = true
             return@LaunchedEffect
         }
+        DocFileCache.recordMetadataByFileName(
+            context = context,
+            fileName = file.name,
+            url = pdfUrl,
+            ext = "pdf",
+            title = title,
+            author = author,
+            postId = postId
+        )
         try {
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             val r = PdfRenderer(pfd)

@@ -36,6 +36,11 @@ on:
         required: false
         type: string
         default: ""
+      extra_note:
+        description: "附加重要说明（如数据库升级提示，留空不显示）"
+        required: false
+        type: string
+        default: ""
       ref:
         description: "构建分支 / 标签 / 提交（留空默认当前分支）"
         required: false
@@ -298,6 +303,7 @@ jobs:
           RELEASE_TYPE_LABEL: ${{ inputs.release_type || '预发布 (pre-release)' }}
           BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
           RELEASE_TITLE: ${{ inputs.release_title }}
+          EXTRA_NOTE: ${{ inputs.extra_note }}
           PREV_TAG: ${{ steps.version.outputs.previous_tag }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
           START_EPOCH: ${{ steps.meta.outputs.start_epoch }}
@@ -356,6 +362,13 @@ jobs:
           {
             echo "## ${title}"
             echo ""
+            if [ -n "$EXTRA_NOTE" ]; then
+              echo "> [!IMPORTANT]"
+              while IFS= read -r note_line; do
+                echo "> ${note_line}"
+              done <<< "$EXTRA_NOTE"
+              echo ""
+            fi
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
             echo "| 版本号 | \`${FULL_VERSION}\` |"

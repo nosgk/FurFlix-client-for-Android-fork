@@ -83,6 +83,8 @@ android {
     androidResources {
         // Keep only the app's supported locales (drops ~80 unused AAR locale tables)
         localeFilters += listOf("en", "ru", "uk", "zh-rCN")
+        // Already gzipped tag index (.gzbin avoids aapt2 auto-gunzipping .gz)
+        noCompress += listOf("gzbin")
     }
 
     lint {
@@ -92,6 +94,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Compress native .so binaries inside the APK to reduce installer download size
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
@@ -100,6 +106,17 @@ android {
             excludes += "META-INF/DEPENDENCIES"
             excludes += "META-INF/LICENSE*"
             excludes += "META-INF/NOTICE*"
+            // Strip unused coroutine debug probes, tooling descriptors, AAR version stamps,
+            // and BouncyCastle post-quantum (Picnic/SIKE) lookup tables (~4 MB) unused by PDFBox
+            excludes += "DebugProbesKt.bin"
+            excludes += "kotlin-tooling-metadata.json"
+            excludes += "META-INF/com/android/build/gradle/app-metadata.properties"
+            excludes += "META-INF/*.version"
+            excludes += "META-INF/androidx.*.version"
+            excludes += "META-INF/kotlinx_*.version"
+            excludes += "kotlin/**/*.kotlin_builtins"
+            excludes += "org/bouncycastle/pqc/**"
+            excludes += "org/bouncycastle/x509/CertPathReviewerMessages*.properties"
         }
     }
 }

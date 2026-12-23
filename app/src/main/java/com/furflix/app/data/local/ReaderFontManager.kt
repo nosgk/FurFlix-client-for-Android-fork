@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.repository.dataStore
@@ -31,7 +32,7 @@ data class ReaderFontItem(
     val fileName: String? = null
 )
 
-/** Persisted reader-wide typography, layout, translation display, and speed-reading preferences. */
+/** Persisted reader-wide typography, layout, translation display, line-guide, and speed-reading preferences. */
 data class ReaderPreferences(
     val themeName: String = "FOCUS",
     val layoutModeName: String = "PAGED",
@@ -43,8 +44,16 @@ data class ReaderPreferences(
     val justifyText: Boolean = false,
     val translationViewMode: String = "BILINGUAL",
     val fastReadWpm: Int = 320,
-    val fastReadStyle: String = "RSVP"
-)
+    val fastReadStyle: String = "RSVP",
+    val fastReadHighlightColorArgb: Long = DEFAULT_HIGHLIGHT_COLOR_ARGB,
+    val fastReadBlurSurrounding: Boolean = true,
+    val lineGuideWindowLines: Int = 1,
+    val lineGuideStepMs: Int = 1800
+) {
+    companion object {
+        const val DEFAULT_HIGHLIGHT_COLOR_ARGB: Long = 0xFF0A84FFL
+    }
+}
 
 /**
  * Manages bundled (`assets/fonts/LXGWWenKai-Medium.ttf`), system, and user-imported custom
@@ -73,6 +82,10 @@ object ReaderFontManager {
     private val KEY_TRANS_MODE = stringPreferencesKey("doc_reader_trans_mode_v2")
     private val KEY_FAST_WPM = intPreferencesKey("doc_reader_fast_wpm_v2")
     private val KEY_FAST_STYLE = stringPreferencesKey("doc_reader_fast_style_v2")
+    private val KEY_FAST_HIGHLIGHT_COLOR = longPreferencesKey("doc_reader_fast_highlight_argb_v2")
+    private val KEY_FAST_BLUR_SURROUNDING = booleanPreferencesKey("doc_reader_fast_blur_v2")
+    private val KEY_LINE_GUIDE_WINDOW = intPreferencesKey("doc_reader_line_guide_window_v2")
+    private val KEY_LINE_GUIDE_STEP_MS = intPreferencesKey("doc_reader_line_guide_step_ms_v2")
 
     private val familyCache = ConcurrentHashMap<String, FontFamily>()
 
@@ -89,7 +102,12 @@ object ReaderFontManager {
                 justifyText = p[KEY_JUSTIFY] ?: false,
                 translationViewMode = p[KEY_TRANS_MODE] ?: "BILINGUAL",
                 fastReadWpm = (p[KEY_FAST_WPM] ?: 320).coerceIn(120, 800),
-                fastReadStyle = p[KEY_FAST_STYLE] ?: "RSVP"
+                fastReadStyle = p[KEY_FAST_STYLE] ?: "RSVP",
+                fastReadHighlightColorArgb = p[KEY_FAST_HIGHLIGHT_COLOR]
+                    ?: ReaderPreferences.DEFAULT_HIGHLIGHT_COLOR_ARGB,
+                fastReadBlurSurrounding = p[KEY_FAST_BLUR_SURROUNDING] ?: true,
+                lineGuideWindowLines = (p[KEY_LINE_GUIDE_WINDOW] ?: 1).coerceIn(1, 3),
+                lineGuideStepMs = (p[KEY_LINE_GUIDE_STEP_MS] ?: 1800).coerceIn(700, 4500)
             )
         }.distinctUntilChanged()
 
@@ -106,6 +124,10 @@ object ReaderFontManager {
             p[KEY_TRANS_MODE] = prefs.translationViewMode
             p[KEY_FAST_WPM] = prefs.fastReadWpm.coerceIn(120, 800)
             p[KEY_FAST_STYLE] = prefs.fastReadStyle
+            p[KEY_FAST_HIGHLIGHT_COLOR] = prefs.fastReadHighlightColorArgb
+            p[KEY_FAST_BLUR_SURROUNDING] = prefs.fastReadBlurSurrounding
+            p[KEY_LINE_GUIDE_WINDOW] = prefs.lineGuideWindowLines.coerceIn(1, 3)
+            p[KEY_LINE_GUIDE_STEP_MS] = prefs.lineGuideStepMs.coerceIn(700, 4500)
         }
     }
 

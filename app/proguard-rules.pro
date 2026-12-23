@@ -33,7 +33,18 @@
 -keep class org.apache.fontbox.** { *; }
 -dontwarn org.apache.**
 -dontwarn com.tom_roush.pdfbox.**
--keep class org.bouncycastle.** { *; }
+# BouncyCastle: 仅保留 PDFBox 解密标准/证书加密 PDF 所需的经典密码学包，
+# 放行 R8 裁切从未使用的后量子加密包（org.bouncycastle.pqc.**），显著减小 DEX 体积。
+-keep class org.bouncycastle.jce.** { *; }
+-keep class org.bouncycastle.jcajce.** { *; }
+-keep class org.bouncycastle.cms.** { *; }
+-keep class org.bouncycastle.asn1.** { *; }
+-keep class org.bouncycastle.crypto.** { *; }
+-keep class org.bouncycastle.operator.** { *; }
+-keep class org.bouncycastle.cert.** { *; }
+-keep class org.bouncycastle.x509.** { *; }
+-keep class org.bouncycastle.util.** { *; }
+-keep class org.bouncycastle.math.** { *; }
 -dontwarn org.bouncycastle.**
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 

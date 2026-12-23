@@ -1354,6 +1354,8 @@ fun PostDetailScreen(
                     fileUrl = docSubmission.fileUrl.ifEmpty { docSubmission.fullImageUrl },
                     initialText = docSubmission.storyText,
                     coverUrl = docCoverUrl(docSubmission, listThumbnailUrl),
+                    postId = docSubmission.id,
+                    author = docSubmission.author,
                     onSwitchToPdfPages = if (isPdfSubmission(docSubmission)) {
                         {
                             showDocumentViewer = false
@@ -1370,6 +1372,8 @@ fun PostDetailScreen(
                 PdfViewerScreen(
                     pdfUrl = pdfSubmission.fileUrl.ifEmpty { pdfSubmission.fullImageUrl },
                     title = pdfSubmission.title,
+                    postId = pdfSubmission.id,
+                    author = pdfSubmission.author,
                     onClose = { showPdfViewer = false }
                 )
             }

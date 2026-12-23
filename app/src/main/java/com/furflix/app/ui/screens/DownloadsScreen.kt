@@ -5,13 +5,22 @@ import com.furflix.app.R
 import android.content.Context
 import android.content.Intent
 import android.text.format.Formatter
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.unit.sp
+import com.furflix.app.data.local.CachedBookItem
+import com.furflix.app.ui.components.DocumentViewerScreen
+import com.furflix.app.ui.components.PdfViewerScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -118,6 +127,8 @@ private fun downloadTimelineNodes(count: Int, maxNodes: Int = 12): List<Timeline
     return (0 until count step step).take(maxNodes).map { TimelineNode(it, "") }
 }
 
+private enum class DownloadsPrimaryTab { DOWNLOADED, CACHED }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsScreen(
@@ -129,6 +140,10 @@ fun DownloadsScreen(
     val coroutineScope = rememberCoroutineScope()
     val repository = remember { FurRepository.getInstance(context) }
     val hazeState = remember { HazeState() }
+
+    var primaryTab by rememberSaveable { mutableStateOf(DownloadsPrimaryTab.DOWNLOADED) }
+    var openingCachedBook by remember { mutableStateOf<CachedBookItem?>(null) }
+    var openingCachedPdf by remember { mutableStateOf<CachedBookItem?>(null) }
 
     var images by remember { mutableStateOf<List<DownloadedItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -197,24 +212,26 @@ fun DownloadsScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        val next = when (viewMode) {
-                            GalleryViewMode.GRID -> GalleryViewMode.MASONRY
-                            GalleryViewMode.MASONRY -> GalleryViewMode.LIST
-                            GalleryViewMode.LIST -> GalleryViewMode.GRID
+                    if (primaryTab == DownloadsPrimaryTab.DOWNLOADED) {
+                        IconButton(onClick = {
+                            val next = when (viewMode) {
+                                GalleryViewMode.GRID -> GalleryViewMode.MASONRY
+                                GalleryViewMode.MASONRY -> GalleryViewMode.LIST
+                                GalleryViewMode.LIST -> GalleryViewMode.GRID
+                            }
+                            coroutineScope.launch { repository.saveDownloadsViewMode(next) }
+                        }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = when (viewMode) {
+                                    GalleryViewMode.GRID -> Icons.Default.GridView
+                                    GalleryViewMode.MASONRY -> Icons.Default.Dashboard
+                                    GalleryViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                },
+                                contentDescription = stringResource(R.string.cd_toggle_layout),
+                                tint = FA_Accent,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                        coroutineScope.launch { repository.saveDownloadsViewMode(next) }
-                    }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = when (viewMode) {
-                                GalleryViewMode.GRID -> Icons.Default.GridView
-                                GalleryViewMode.MASONRY -> Icons.Default.Dashboard
-                                GalleryViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
-                            },
-                            contentDescription = stringResource(R.string.cd_toggle_layout),
-                            tint = FA_Accent,
-                            modifier = Modifier.size(20.dp)
-                        )
                     }
                 }
             )
@@ -252,6 +269,77 @@ fun DownloadsScreen(
                 .conditionalHazeSource(hazeState, glassEnabled)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                // 顶部分段子页切换：已下载 / 已缓存
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DarkSurface,
+                    border = BorderStroke(0.75.dp, DividerDark),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(
+                            Triple(DownloadsPrimaryTab.DOWNLOADED, R.string.downloads_subpage_downloaded, Icons.Default.Download),
+                            Triple(DownloadsPrimaryTab.CACHED, R.string.downloads_subpage_cached, Icons.Default.Storage)
+                        ).forEach { (tab, labelRes, icon) ->
+                            val selected = primaryTab == tab
+                            val pillColor by animateColorAsState(
+                                targetValue = if (selected) FA_Accent else Color.Transparent,
+                                animationSpec = tween(220),
+                                label = "downloadsPrimaryPill"
+                            )
+                            Surface(
+                                onClick = { primaryTab = tab },
+                                shape = RoundedCornerShape(11.dp),
+                                color = pillColor,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) Color.Black else SubtleGray,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) Color.Black else Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = primaryTab,
+                    transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(160))) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    label = "downloadsPrimaryContent"
+                ) { activePrimary ->
+                    if (activePrimary == DownloadsPrimaryTab.CACHED) {
+                        CachedMediaSubPage(
+                            gridColumnsPref = gridColumnsPref,
+                            onNavigateToPost = onNavigateToPost,
+                            onOpenBook = { book -> openingCachedBook = book }
+                        )
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
                 // 实时任务面板：排队/下载中/失败的任务置顶展示
                 AnimatedVisibility(visible = activeTasks.isNotEmpty()) {
                     Column(
@@ -446,8 +534,45 @@ fun DownloadsScreen(
             }
                 }
             }
+                        }
+                    }
+                }
+            }
         }
     }
+
+    // 离线缓存书库直接拉起全屏文档阅读器 / PDF 渲染器
+    openingCachedBook?.let { book ->
+        val entry = book.entry
+        val isPdfBook = entry.ext.equals("pdf", ignoreCase = true)
+        DocumentViewerScreen(
+            title = entry.title,
+            fileUrl = entry.url,
+            initialText = "",
+            coverUrl = entry.coverUrl.ifBlank { null },
+            localFile = entry.file,
+            postId = entry.postId,
+            author = entry.author,
+            onSwitchToPdfPages = if (isPdfBook) {
+                {
+                    openingCachedBook = null
+                    openingCachedPdf = book
+                }
+            } else null,
+            onClose = { openingCachedBook = null }
+        )
+    }
+
+    openingCachedPdf?.let { book ->
+        val entry = book.entry
+        PdfViewerScreen(
+            pdfUrl = entry.url,
+            title = entry.title,
+            localFile = entry.file,
+            postId = entry.postId,
+            author = entry.author,
+            onClose = { openingCachedPdf = null }
+        )
     }
 }
 

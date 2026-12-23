@@ -190,6 +190,7 @@ object PlaybackController {
                 return@launch
             }
             val resolvedStart = start.copy(url = startUrl)
+            AudioCache.recordTrackMetadata(app, startUrl, resolvedStart.toAudioTrack())
             queue.add(resolvedStart)
             p.setMediaItem(resolvedStart.toMediaItem(startUrl))
             p.playWhenReady = playWhenReady
@@ -204,7 +205,9 @@ object PlaybackController {
                 val item = playlist.items[i]
                 val url = resolveItemUrl(app, item) ?: continue
                 if (!isActive || session != playbackSessionId) return@launch
-                queue.add(item.copy(url = url))
+                val resolvedItem = item.copy(url = url)
+                AudioCache.recordTrackMetadata(app, url, resolvedItem.toAudioTrack())
+                queue.add(resolvedItem)
                 p.addMediaItem(item.toMediaItem(url))
             }
             if (isActive && session == playbackSessionId) {
