@@ -10,12 +10,12 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.util.zip.GZIPInputStream
+import org.brotli.dec.BrotliInputStream
 
 @SuppressLint("StaticFieldLeak")
 class TagsDatabase(private val context: Context) {
 
-    private val compressedAssetName = "tags_fur_v4.gzbin"
+    private val compressedAssetName = "tags_fur_v4.brbin"
     private val localDbName = "tags_fur_v5.db"
     @Volatile
     private var db: SQLiteDatabase? = null
@@ -103,19 +103,21 @@ class TagsDatabase(private val context: Context) {
                 )
                 buildDb.beginTransaction()
                 try {
-                    GZIPInputStream(context.assets.open(compressedAssetName), 32 * 1024).use { gz ->
-                        BufferedReader(InputStreamReader(gz, Charsets.UTF_8), 32 * 1024).use { reader ->
-                            var line: String?
-                            while (reader.readLine().also { line = it } != null) {
-                                val row = line ?: continue
-                                val tabIdx = row.lastIndexOf('\t')
-                                if (tabIdx <= 0 || tabIdx >= row.lastIndex) continue
-                                val name = row.substring(0, tabIdx)
-                                val count = row.substring(tabIdx + 1).toLongOrNull() ?: 0L
-                                insertStmt.clearBindings()
-                                insertStmt.bindString(1, name)
-                                insertStmt.bindLong(2, count)
-                                insertStmt.executeInsert()
+                    context.assets.open(compressedAssetName).use { rawIn ->
+                        BrotliInputStream(rawIn).use { br ->
+                            BufferedReader(InputStreamReader(br, Charsets.UTF_8), 32 * 1024).use { reader ->
+                                var line: String?
+                                while (reader.readLine().also { line = it } != null) {
+                                    val row = line ?: continue
+                                    val tabIdx = row.lastIndexOf('\t')
+                                    if (tabIdx <= 0 || tabIdx >= row.lastIndex) continue
+                                    val name = row.substring(0, tabIdx)
+                                    val count = row.substring(tabIdx + 1).toLongOrNull() ?: 0L
+                                    insertStmt.clearBindings()
+                                    insertStmt.bindString(1, name)
+                                    insertStmt.bindLong(2, count)
+                                    insertStmt.executeInsert()
+                                }
                             }
                         }
                     }
@@ -138,6 +140,8 @@ class TagsDatabase(private val context: Context) {
             }
             cleanupSqliteSidecars(tempFile)
             cleanupSqliteSidecars(dbFile)
+            // 清理早期版本遗留的未压缩 tags_fur_v4.db，释放用户约 33 MB 内部存储
+            cleanupSqliteArtifacts(context.getDatabasePath("tags_fur_v4.db"))
         } catch (e: Exception) {
             cleanupSqliteArtifacts(tempFile)
             throw e

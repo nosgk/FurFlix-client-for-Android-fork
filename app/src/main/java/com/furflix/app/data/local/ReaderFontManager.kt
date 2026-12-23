@@ -48,7 +48,8 @@ data class ReaderPreferences(
     val fastReadHighlightColorArgb: Long = DEFAULT_HIGHLIGHT_COLOR_ARGB,
     val fastReadBlurSurrounding: Boolean = true,
     val lineGuideWindowLines: Int = 1,
-    val lineGuideStepMs: Int = 1800
+    val lineGuideStepMs: Int = 1800,
+    val assistDoublePage: Boolean = false
 ) {
     companion object {
         const val DEFAULT_HIGHLIGHT_COLOR_ARGB: Long = 0xFF0A84FFL
@@ -67,7 +68,9 @@ object ReaderFontManager {
     const val FONT_MONO = "builtin_mono"
     const val CUSTOM_PREFIX = "custom:"
 
-    private const val BUNDLED_LXGW_ASSET = "fonts/LXGWWenKai-Medium.ttf"
+    private const val BUNDLED_LXGW_BROTLI_ASSET = "fonts/LXGWWenKai-Medium.ttf.brbin"
+    private const val BUNDLED_LXGW_EXTRACTED_NAME = ".bundled_lxgw_wenkai_v1.ttf"
+    private const val BUNDLED_LXGW_EXPECTED_BYTES = 13_801_408L
     private const val CUSTOM_FONTS_DIR = "reader_fonts"
     private const val MAX_FONT_BYTES = 45L * 1024L * 1024L
 
@@ -86,8 +89,10 @@ object ReaderFontManager {
     private val KEY_FAST_BLUR_SURROUNDING = booleanPreferencesKey("doc_reader_fast_blur_v2")
     private val KEY_LINE_GUIDE_WINDOW = intPreferencesKey("doc_reader_line_guide_window_v2")
     private val KEY_LINE_GUIDE_STEP_MS = intPreferencesKey("doc_reader_line_guide_step_ms_v2")
+    private val KEY_ASSIST_DOUBLE_PAGE = booleanPreferencesKey("doc_reader_assist_double_page_v1")
 
     private val familyCache = ConcurrentHashMap<String, FontFamily>()
+    private val bundledFontLock = Any()
 
     fun preferencesFlow(context: Context): Flow<ReaderPreferences> =
         context.applicationContext.dataStore.data.map { p ->
@@ -107,7 +112,8 @@ object ReaderFontManager {
                     ?: ReaderPreferences.DEFAULT_HIGHLIGHT_COLOR_ARGB,
                 fastReadBlurSurrounding = p[KEY_FAST_BLUR_SURROUNDING] ?: true,
                 lineGuideWindowLines = (p[KEY_LINE_GUIDE_WINDOW] ?: 1).coerceIn(1, 3),
-                lineGuideStepMs = (p[KEY_LINE_GUIDE_STEP_MS] ?: 1800).coerceIn(700, 4500)
+                lineGuideStepMs = (p[KEY_LINE_GUIDE_STEP_MS] ?: 1800).coerceIn(700, 4500),
+                assistDoublePage = p[KEY_ASSIST_DOUBLE_PAGE] ?: false
             )
         }.distinctUntilChanged()
 
@@ -128,18 +134,19 @@ object ReaderFontManager {
             p[KEY_FAST_BLUR_SURROUNDING] = prefs.fastReadBlurSurrounding
             p[KEY_LINE_GUIDE_WINDOW] = prefs.lineGuideWindowLines.coerceIn(1, 3)
             p[KEY_LINE_GUIDE_STEP_MS] = prefs.lineGuideStepMs.coerceIn(700, 4500)
+            p[KEY_ASSIST_DOUBLE_PAGE] = prefs.assistDoublePage
         }
     }
 
     private fun customFontsDir(context: Context): File =
         File(context.applicationContext.filesDir, CUSTOM_FONTS_DIR).apply { mkdirs() }
 
-    /** Lists all user-imported custom fonts stored in app-private storage. */
+    /** Lists all user-imported custom fonts stored in app-private storage (excludes hidden bundled extraction). */
     fun listCustomFonts(context: Context): List<ReaderFontItem> {
         val dir = customFontsDir(context)
         val files = dir.listFiles()
             ?.filter { f ->
-                f.isFile && f.length() > 1024 && (
+                f.isFile && !f.name.startsWith(".") && f.length() > 1024 && (
                     f.name.endsWith(".ttf", ignoreCase = true) ||
                         f.name.endsWith(".otf", ignoreCase = true) ||
                         f.name.endsWith(".ttc", ignoreCase = true)
@@ -183,8 +190,50 @@ object ReaderFontManager {
         return resolved
     }
 
+    private fun ensureBundledLxgwExtracted(context: Context): File? {
+        val target = File(customFontsDir(context), BUNDLED_LXGW_EXTRACTED_NAME)
+        if (target.isFile && target.length() == BUNDLED_LXGW_EXPECTED_BYTES && hasValidFontMagic(target)) {
+            return target
+        }
+        synchronized(bundledFontLock) {
+            if (target.isFile && target.length() == BUNDLED_LXGW_EXPECTED_BYTES && hasValidFontMagic(target)) {
+                return target
+            }
+            val tmp = File(target.parentFile, "$BUNDLED_LXGW_EXTRACTED_NAME.tmp")
+            try {
+                context.applicationContext.assets.open(BUNDLED_LXGW_BROTLI_ASSET).use { rawIn ->
+                    org.brotli.dec.BrotliInputStream(rawIn).use { brIn ->
+                        tmp.outputStream().use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val n = brIn.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }
+                if (!hasValidFontMagic(tmp) || tmp.length() < 1024L) {
+                    tmp.delete()
+                    return null
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                return target
+            } catch (e: Exception) {
+                tmp.delete()
+                AppLog.warning("ReaderFont", "Bundled LXGWWenKai Brotli unpack failed: ${e.message}")
+                return null
+            }
+        }
+    }
+
     private fun loadBundledLxgw(context: Context): FontFamily? = runCatching {
-        val tf = Typeface.createFromAsset(context.applicationContext.assets, BUNDLED_LXGW_ASSET)
+        val file = ensureBundledLxgwExtracted(context) ?: return null
+        val tf = Typeface.createFromFile(file)
         FontFamily(tf)
     }.onFailure { e ->
         AppLog.warning("ReaderFont", "Bundled LXGWWenKai load failed: ${e.message}")

@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shader
 import androidx.compose.ui.graphics.asAndroidColorFilter
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.nativePaint
 import androidx.compose.ui.graphics.toArgb
 
 interface GlassRuntimeShader {
@@ -112,14 +113,14 @@ internal class RuntimeShaderCacheImpl : RuntimeShaderCache {
 }
 
 internal fun Paint.setBlurRadius(radius: Float) {
-    asFrameworkPaint().maskFilter =
+    nativePaint.maskFilter =
         if (radius > 0f) BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
         else null
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal fun Paint.setGlassRuntimeShader(runtimeShader: GlassRuntimeShader?) {
-    asFrameworkPaint().shader = runtimeShader?.asAndroidRuntimeShader()
+    nativePaint.shader = runtimeShader?.asAndroidRuntimeShader()
 }
 
 @RequiresApi(Build.VERSION_CODES.S)

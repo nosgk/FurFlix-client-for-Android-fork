@@ -14,7 +14,11 @@ val hasSigning = !keystoreFile.isNullOrEmpty() && !keystorePassword.isNullOrEmpt
 
 android {
     namespace = "com.furflix.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     signingConfigs {
         if (hasSigning) {
@@ -83,8 +87,8 @@ android {
     androidResources {
         // Keep only the app's supported locales (drops ~80 unused AAR locale tables)
         localeFilters += listOf("en", "ru", "uk", "zh-rCN")
-        // Already gzipped tag index (.gzbin avoids aapt2 auto-gunzipping .gz)
-        noCompress += listOf("gzbin")
+        // Already Brotli-11 compressed assets (.brbin avoids double compression in APK)
+        noCompress += listOf("brbin")
     }
 
     lint {
@@ -114,7 +118,6 @@ android {
             excludes += "META-INF/*.version"
             excludes += "META-INF/androidx.*.version"
             excludes += "META-INF/kotlinx_*.version"
-            excludes += "kotlin/**/*.kotlin_builtins"
             excludes += "org/bouncycastle/pqc/**"
             excludes += "org/bouncycastle/x509/CertPathReviewerMessages*.properties"
         }
@@ -122,14 +125,14 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
-    implementation("androidx.core:core-splashscreen:1.0.1")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.core:core-splashscreen:1.2.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -139,20 +142,20 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.foundation:foundation")
 
-    implementation("dev.chrisbanes.haze:haze:2.0.1")
-    implementation("dev.chrisbanes.haze:haze-blur:2.0.1")
+    implementation("dev.chrisbanes.haze:haze:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
 
     implementation("androidx.navigation:navigation-compose:2.10.2")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-process:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
 
-    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
-    implementation("io.coil-kt.coil3:coil-gif:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    implementation("io.coil-kt.coil3:coil-gif:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.squareup.okhttp3:logging-interceptor:5.5.1")
@@ -168,18 +171,18 @@ dependencies {
     // 栅格化页面、拿不到文字，故引 Apache PDFBox 的 Android 移植版（Apache 2.0）。
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
-    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
     // 下载媒体 EXIF 元数据写入（支持 JPEG / PNG / WebP 无损写作者、拍摄日期与备注）
     implementation("androidx.exifinterface:exifinterface:1.4.2")
 
     // 音频播放内核：ExoPlayer 走系统 MediaCodec 硬解、默认按源采样率配置 AudioTrack；
     // PlaybackParameters 变速走 Sonic，只改时长不改音高（变速不变调）。media3-session
     // 提供 MediaSessionService：后台保活 + 系统媒体通知栏/锁屏控制。
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-session:1.11.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-session:1.11.2")
     // 音频取流必须带 FA 会话头（d.furaffinity.net 原件直链对无会话请求 403），
     // 故用 OkHttp 数据源替换 ExoPlayer 默认的 DefaultHttpDataSource。
-    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.2")
 
     // Baseline profile installer: applies the compiled profile at install/first-run
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
