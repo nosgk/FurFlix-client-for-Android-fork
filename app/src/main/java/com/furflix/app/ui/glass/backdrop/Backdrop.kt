@@ -309,7 +309,7 @@ private class LayerBackdropNode(
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        if (coordinates.isAttached) {
+        if (isAttached && coordinates.isAttached && backdrop.layerCoordinates !== coordinates) {
             backdrop.layerCoordinates = coordinates
         }
     }

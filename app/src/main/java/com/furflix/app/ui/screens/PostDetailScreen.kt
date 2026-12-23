@@ -229,7 +229,7 @@ fun PostDetailScreen(
 
     val foundInList = submissions.any { it.id == initialPostId }
     val effectiveSubmissions = remember(submissions, initialPostId) {
-        if (foundInList) submissions else {
+        if (foundInList) submissions.distinctBy { it.id } else {
             listOf(Submission(id = initialPostId, title = "", author = "", thumbnailUrl = "", fullImageUrl = "", description = "", tags = emptyList()))
         }
     }
@@ -308,10 +308,19 @@ fun PostDetailScreen(
     BackHandler(enabled = !com.furflix.app.ui.theme.LocalPredictiveBackEnabled.current) { onBack() }
 
     var audioScrubbing by remember { mutableStateOf(false) }
+    var fullscreenOverlayCount by remember { mutableIntStateOf(0) }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+    ) {
     HorizontalPager(
         state = pagerState,
-        userScrollEnabled = !audioScrubbing
+        key = { index ->
+            effectiveSubmissions.getOrNull(index)?.id?.takeIf { it.isNotBlank() } ?: "idx_$index"
+        },
+        userScrollEnabled = !audioScrubbing && fullscreenOverlayCount == 0
     ) { page ->
         val currentPostId = effectiveSubmissions.getOrNull(page)?.id ?: initialPostId
 
@@ -356,6 +365,15 @@ fun PostDetailScreen(
         var showPdfViewer by remember { mutableStateOf(false) }
         // 「从作品描述查看故事」：把作品描述（HTML）当正文送进文档查看器
         var showDescriptionStory by remember { mutableStateOf(false) }
+        val hasFullscreenOverlay = showZoom || showVideoEmbed || showDocumentViewer || showPdfViewer || showDescriptionStory
+        DisposableEffect(hasFullscreenOverlay) {
+            if (hasFullscreenOverlay) {
+                fullscreenOverlayCount++
+                onDispose { fullscreenOverlayCount = (fullscreenOverlayCount - 1).coerceAtLeast(0) }
+            } else {
+                onDispose { }
+            }
+        }
         val initialDownloadTask = remember(currentPostId) { DownloadManager.peekTaskForSubmission(currentPostId) }
         val myDownloadTask by remember(currentPostId) {
             DownloadManager.tasks.map { list -> list.lastOrNull { it.submissionId == currentPostId } }.distinctUntilChanged()
@@ -495,7 +513,6 @@ fun PostDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (hasCustomBackdrop) Modifier else Modifier.background(MaterialTheme.colorScheme.background))
-                .navigationBarsPadding()
                 .pointerInput(Unit) {
                     detectTapGestures { bottomBarVisible = !bottomBarVisible }
                 }
@@ -1310,7 +1327,11 @@ fun PostDetailScreen(
                         FlashPlayerViewer(
                             swfUrl = zoomSubmission.fileUrl.ifEmpty { zoomSubmission.fullImageUrl },
                             pageUrl = "https://www.furaffinity.net/view/$currentPostId/",
-                            onClose = { showZoom = false }
+                            onClose = { showZoom = false },
+                            title = zoomSubmission.title,
+                            author = zoomSubmission.author,
+                            postId = currentPostId,
+                            coverUrl = docCoverUrl(zoomSubmission, listThumbnailUrl).orEmpty()
                         )
                     }
                     zoomSubmission.fileExt == "gif" ||
@@ -1398,6 +1419,7 @@ fun PostDetailScreen(
             }
         }
         }
+    }
     }
 }
 
