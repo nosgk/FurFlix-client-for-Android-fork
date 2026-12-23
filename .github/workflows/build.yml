@@ -224,7 +224,6 @@ jobs:
           rm -rf "$DIST_DIR"
           mkdir -p "$DIST_DIR"
 
-          mapping_file=""
           if [ "$BUILD_TYPE" = "debug" ]; then
             source_apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
             apk_file="FurFlix-${TAG}-debug.apk"
@@ -246,17 +245,6 @@ jobs:
           if [ "$BUILD_TYPE" = "v8a" ]; then
             APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
             "$APKSIGNER" verify --print-certs "$apk_path"
-
-            # R8 混淆映射随 Release 一并归档，用于还原混淆后的崩溃堆栈
-            SRC_MAP="app/build/outputs/mapping/release/mapping.txt"
-            if [ -f "$SRC_MAP" ]; then
-              mapping_file="FurFlix-${TAG}-mapping.txt"
-              cp "$SRC_MAP" "${DIST_DIR}/${mapping_file}"
-              echo "r8-map-id candidate: $(sha256sum "$SRC_MAP" | awk '{print $1}')"
-              wc -l "$SRC_MAP"
-            else
-              echo "::warning::mapping.txt not found at $SRC_MAP"
-            fi
           fi
 
           # 校验打入 APK Manifest 的实际 versionCode / versionName 与计算值一致
@@ -279,7 +267,6 @@ jobs:
           {
             echo "apk_file=$apk_file"
             echo "sha_file=$sha_file"
-            echo "mapping_file=$mapping_file"
             echo "artifact_name=$artifact_name"
             echo "apk_sha256=$apk_sha256"
             echo "apk_size=$apk_size"
@@ -311,7 +298,6 @@ jobs:
           APK_FILE: ${{ steps.package.outputs.apk_file }}
           APK_SIZE: ${{ steps.package.outputs.apk_size }}
           APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
-          MAPPING_FILE: ${{ steps.package.outputs.mapping_file }}
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
@@ -378,9 +364,6 @@ jobs:
             echo "| 构建时间 | ${build_time}（耗时 ${build_duration}） |"
             echo "| 产物 | \`${APK_FILE}\` (${APK_SIZE}) |"
             echo "| SHA-256 | \`${APK_SHA256}\` |"
-            if [ -n "$MAPPING_FILE" ]; then
-              echo "| R8 混淆映射 | \`${MAPPING_FILE}\` |"
-            fi
             echo ""
             echo "### 变更摘要"
             echo ""
