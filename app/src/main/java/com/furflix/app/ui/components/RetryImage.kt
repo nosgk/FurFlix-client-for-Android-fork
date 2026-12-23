@@ -44,7 +44,6 @@ import com.furflix.app.R
 import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.log.LogHttpSummary
 import com.furflix.app.data.remote.ImageLoadProgress
-import com.furflix.app.ui.theme.FA_Accent
 import kotlinx.coroutines.delay
 
 /**
@@ -275,7 +274,7 @@ private fun ProgressSpinner() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         androidx.compose.material3.CircularProgressIndicator(
             modifier = Modifier.size(28.dp),
-            color = FA_Accent.copy(alpha = 0.5f),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
             strokeWidth = 2.dp
         )
     }
@@ -311,7 +310,7 @@ fun DefaultImageErrorContent(errorText: String, onRetry: () -> Unit, modifier: M
         ) {
             Text(
                 stringResource(R.string.downloads_retry),
-                color = FA_Accent,
+                color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge
             )
         }

@@ -63,7 +63,6 @@ import com.furflix.app.R
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.FavoritesSearchState
 import com.furflix.app.ui.theme.DarkSurfaceVariant
-import com.furflix.app.ui.theme.FA_Accent
 import com.furflix.app.ui.theme.SubtleGray
 
 /**
@@ -410,7 +409,7 @@ fun SubmissionFilterBar(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = FA_Accent
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                         traversalState.error != null -> {
@@ -425,7 +424,7 @@ fun SubmissionFilterBar(
                             Icon(
                                 Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = FA_Accent,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(15.dp)
                             )
                         }

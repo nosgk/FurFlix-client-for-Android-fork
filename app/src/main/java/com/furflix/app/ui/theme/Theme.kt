@@ -33,40 +33,72 @@ private fun readableOnAccent(accent: Color): Color =
 private fun createDarkColorScheme(
     primaryAccent: Color,
     liquidGlassEnabled: Boolean = false
-) = darkColorScheme(
-    primary = primaryAccent,
-    secondary = FA_LightBlue,
-    tertiary = PurpleGrey80,
-    background = if (liquidGlassEnabled) Color(0xFF05070B) else DarkBackground,
-    surface = if (liquidGlassEnabled) Color(0xFF12151C) else DarkSurface,
-    surfaceVariant = if (liquidGlassEnabled) Color(0xFF1A1E28) else DarkSurfaceVariant,
-    surfaceContainerLowest = if (liquidGlassEnabled) Color(0xFF0B0E14) else DarkBackground,
-    surfaceContainerLow = if (liquidGlassEnabled) Color(0xFF121620) else DarkSurface,
-    surfaceContainer = if (liquidGlassEnabled) Color(0xFF161B27) else DarkSurface,
-    surfaceContainerHigh = if (liquidGlassEnabled) Color(0xFF1C2230) else DarkSurfaceVariant,
-    surfaceContainerHighest = if (liquidGlassEnabled) Color(0xFF22293A) else DarkSurfaceVariant,
-    onPrimary = readableOnAccent(primaryAccent),
-    onSecondary = Color.Black,
-    onTertiary = Color.Black,
-    onBackground = DarkOnSurface,
-    onSurface = DarkOnSurface,
-    onSurfaceVariant = DarkOnSurfaceVariant,
-    outline = if (liquidGlassEnabled) Color(0xFF343B4A) else DividerDark,
-    outlineVariant = if (liquidGlassEnabled) Color(0xFF2B3140) else DividerDark
-)
+): ColorScheme {
+    val tokens = MonetColorEngine.generateTokens(
+        seedArgb = primaryAccent.toArgb(),
+        isDark = true,
+        style = ThemePaletteStyle.FIDELITY,
+        spec = ThemeColorSpec.SPEC_2025
+    )
+    return darkColorScheme(
+        primary = primaryAccent,
+        onPrimary = readableOnAccent(primaryAccent),
+        primaryContainer = Color(tokens.primaryContainer),
+        onPrimaryContainer = Color(tokens.onPrimaryContainer),
+        inversePrimary = Color(tokens.inversePrimary),
+        secondary = Color(tokens.secondary),
+        onSecondary = Color(tokens.onSecondary),
+        secondaryContainer = Color(tokens.secondaryContainer),
+        onSecondaryContainer = Color(tokens.onSecondaryContainer),
+        tertiary = Color(tokens.tertiary),
+        onTertiary = Color(tokens.onTertiary),
+        tertiaryContainer = Color(tokens.tertiaryContainer),
+        onTertiaryContainer = Color(tokens.onTertiaryContainer),
+        background = if (liquidGlassEnabled) Color(0xFF05070B) else DarkBackground,
+        surface = if (liquidGlassEnabled) Color(0xFF12151C) else DarkSurface,
+        surfaceVariant = if (liquidGlassEnabled) Color(0xFF1A1E28) else DarkSurfaceVariant,
+        surfaceTint = primaryAccent,
+        surfaceContainerLowest = if (liquidGlassEnabled) Color(0xFF0B0E14) else DarkBackground,
+        surfaceContainerLow = if (liquidGlassEnabled) Color(0xFF121620) else DarkSurface,
+        surfaceContainer = if (liquidGlassEnabled) Color(0xFF161B27) else DarkSurface,
+        surfaceContainerHigh = if (liquidGlassEnabled) Color(0xFF1C2230) else DarkSurfaceVariant,
+        surfaceContainerHighest = if (liquidGlassEnabled) Color(0xFF22293A) else DarkSurfaceVariant,
+        onBackground = DarkOnSurface,
+        onSurface = DarkOnSurface,
+        onSurfaceVariant = DarkOnSurfaceVariant,
+        outline = if (liquidGlassEnabled) Color(0xFF343B4A) else DividerDark,
+        outlineVariant = if (liquidGlassEnabled) Color(0xFF2B3140) else DividerDark
+    )
+}
 
-private fun createLightColorScheme(primaryAccent: Color) = lightColorScheme(
-    primary = primaryAccent,
-    secondary = FA_LightBlue,
-    tertiary = PurpleGrey40,
-    background = Color.White,
-    surface = Color(0xFFF8F9FA),
-    onPrimary = readableOnAccent(primaryAccent),
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-)
+private fun createLightColorScheme(primaryAccent: Color): ColorScheme {
+    val tokens = MonetColorEngine.generateTokens(
+        seedArgb = primaryAccent.toArgb(),
+        isDark = false,
+        style = ThemePaletteStyle.FIDELITY,
+        spec = ThemeColorSpec.SPEC_2025
+    )
+    return lightColorScheme(
+        primary = primaryAccent,
+        onPrimary = readableOnAccent(primaryAccent),
+        primaryContainer = Color(tokens.primaryContainer),
+        onPrimaryContainer = Color(tokens.onPrimaryContainer),
+        inversePrimary = Color(tokens.inversePrimary),
+        secondary = Color(tokens.secondary),
+        onSecondary = Color(tokens.onSecondary),
+        secondaryContainer = Color(tokens.secondaryContainer),
+        onSecondaryContainer = Color(tokens.onSecondaryContainer),
+        tertiary = Color(tokens.tertiary),
+        onTertiary = Color(tokens.onTertiary),
+        tertiaryContainer = Color(tokens.tertiaryContainer),
+        onTertiaryContainer = Color(tokens.onTertiaryContainer),
+        background = Color.White,
+        surface = Color(0xFFF8F9FA),
+        surfaceTint = primaryAccent,
+        onBackground = Color(0xFF1C1B1F),
+        onSurface = Color(0xFF1C1B1F)
+    )
+}
 
 /**
  * Resolves the active accent/seed color given the legacy [ThemePreference],

@@ -102,12 +102,13 @@ fun WatchlistItem(
             )
             .padding(start = 0.dp, end = 14.dp, top = 11.dp, bottom = 11.dp)
     ) {
+        val accent = androidx.compose.material3.MaterialTheme.colorScheme.primary
         Box(
             modifier = Modifier
                 .width(3.dp)
                 .height(50.dp)
                 .clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp))
-                .background(FA_Accent)
+                .background(accent)
         )
 
         Spacer(Modifier.width(12.dp))
@@ -116,7 +117,7 @@ fun WatchlistItem(
             url = avatarUrl,
             contentDescription = stringResource(R.string.cd_avatar_of, user.displayName),
             size = 50.dp,
-            modifier = Modifier.border(1.5.dp, FA_Accent.copy(alpha = 0.6f), CircleShape)
+            modifier = Modifier.border(1.5.dp, accent.copy(alpha = 0.6f), CircleShape)
         )
 
         Spacer(Modifier.width(14.dp))
@@ -238,7 +239,11 @@ fun WatchlistGridItem(
                 url = avatarUrl,
                 contentDescription = stringResource(R.string.cd_avatar_of, user.displayName),
                 size = 64.dp,
-                modifier = Modifier.border(1.5.dp, FA_Accent.copy(alpha = 0.6f), CircleShape)
+                modifier = Modifier.border(
+                    1.5.dp,
+                    androidx.compose.material3.MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                    CircleShape
+                )
             )
 
             Spacer(Modifier.height(12.dp))

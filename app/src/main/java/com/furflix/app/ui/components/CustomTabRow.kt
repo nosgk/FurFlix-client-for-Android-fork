@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,7 +26,6 @@ import com.furflix.app.ui.glass.LiquidGlassSegmentedControl
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.theme.ChipBackground
 import com.furflix.app.ui.theme.ChipBorder
-import com.furflix.app.ui.theme.FA_Accent
 import com.furflix.app.ui.theme.SubtleGray
 
 /**
@@ -52,6 +52,7 @@ fun CustomTabRow(
         return
     }
 
+    val accent = MaterialTheme.colorScheme.primary
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -63,12 +64,12 @@ fun CustomTabRow(
         tabs.forEachIndexed { index, title ->
             val selected = selectedTab == index
             val bgColor by animateColorAsState(
-                targetValue = if (selected) FA_Accent.copy(alpha = 0.12f) else Color.Transparent,
+                targetValue = if (selected) accent.copy(alpha = 0.14f) else Color.Transparent,
                 animationSpec = tween(250),
                 label = "tabBg$index"
             )
             val textColor by animateColorAsState(
-                targetValue = if (selected) FA_Accent else SubtleGray,
+                targetValue = if (selected) accent else SubtleGray,
                 animationSpec = tween(250),
                 label = "tabText$index"
             )

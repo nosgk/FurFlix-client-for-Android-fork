@@ -95,7 +95,6 @@ import com.furflix.app.translate.ui.rememberTranslationPrefs
 import com.furflix.app.ui.glass.LocalLiquidGlassConfig
 import com.furflix.app.ui.theme.Cyan
 import com.furflix.app.ui.theme.DarkSurfaceVariant
-import com.furflix.app.ui.theme.FA_Accent
 import com.furflix.app.ui.theme.Pink
 import com.furflix.app.ui.theme.Rating_Adult
 import com.furflix.app.ui.theme.Rating_General
@@ -157,7 +156,7 @@ fun TwitterSubmissionCard(
     val isDarkSurface = colorScheme.surface.red * 0.299f + colorScheme.surface.green * 0.587f + colorScheme.surface.blue * 0.114f < 0.5f
 
     val rowBackground = when {
-        isSelected -> FA_Accent.copy(alpha = 0.12f)
+        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
         glassEnabled -> Color(0xFF0A0D13).copy(alpha = 0.52f)
         else -> Color.Transparent
     }
@@ -434,7 +433,7 @@ fun TwitterSubmissionCard(
                         Icon(
                             imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = null,
-                            tint = if (isSelected) FA_Accent else mutedColor,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else mutedColor,
                             modifier = Modifier.size(20.dp)
                         )
                     } else if (submission.rating.isNotEmpty()) {
@@ -613,7 +612,7 @@ fun TwitterSubmissionCard(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(22.dp),
-                            color = FA_Accent.copy(alpha = 0.55f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                             strokeWidth = 2.dp
                         )
                     }

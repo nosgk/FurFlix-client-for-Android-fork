@@ -100,7 +100,6 @@ import com.furflix.app.ui.components.PdfViewerScreen
 import com.furflix.app.ui.components.ProgressiveImageContent
 import com.furflix.app.ui.components.ZoomableImageViewer
 import com.furflix.app.ui.theme.DarkSurfaceVariant
-import com.furflix.app.ui.theme.FA_Accent
 import com.furflix.app.utils.DocumentTextExtractor
 import com.furflix.app.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
@@ -301,7 +300,7 @@ fun ComicWaterfallReaderScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = FA_Accent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = activeTitle,
@@ -455,7 +454,7 @@ fun ComicWaterfallReaderScreen(
         if (pages.isEmpty() && resolveState.isResolving) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = FA_Accent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = stringResource(R.string.comic_reader_resolving),
@@ -557,7 +556,7 @@ fun ComicWaterfallReaderScreen(
                                     Text(
                                         text = resolveState.author,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = FA_Accent,
+                                        color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.clickable {
@@ -571,7 +570,7 @@ fun ComicWaterfallReaderScreen(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(11.dp),
                                         strokeWidth = 1.6.dp,
-                                        color = FA_Accent
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
                                         text = stringResource(R.string.comic_reader_resolving_count, pages.size),
@@ -602,7 +601,7 @@ fun ComicWaterfallReaderScreen(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = FA_Accent
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             } else {
                                 Icon(
@@ -683,7 +682,7 @@ fun ComicWaterfallReaderScreen(
                         text = "${activeDisplayPageIndex + 1}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = FA_Accent
+                        color = MaterialTheme.colorScheme.primary
                     )
                     Slider(
                         value = activeDisplayPageIndex.toFloat(),
@@ -703,8 +702,8 @@ fun ComicWaterfallReaderScreen(
                         },
                         valueRange = 0f..(pages.lastIndex.coerceAtLeast(1)).toFloat(),
                         colors = SliderDefaults.colors(
-                            thumbColor = FA_Accent,
-                            activeTrackColor = FA_Accent,
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
                             inactiveTrackColor = Color.White.copy(alpha = 0.22f)
                         ),
                         modifier = Modifier.weight(1f)
@@ -749,7 +748,7 @@ fun ComicWaterfallReaderScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 10.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, tint = FA_Accent)
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
                         text = stringResource(R.string.comic_reader_toc_header, pages.size),
                         style = MaterialTheme.typography.titleMedium,
@@ -769,7 +768,7 @@ fun ComicWaterfallReaderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) FA_Accent.copy(alpha = 0.16f) else Color.Transparent)
+                                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
                                 .clickable {
                                     showTocSheet = false
                                     hasAlignedStart = true
@@ -784,7 +783,7 @@ fun ComicWaterfallReaderScreen(
                                 text = "${idx + 1}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (active) FA_Accent else Color.White.copy(alpha = 0.55f),
+                                color = if (active) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.55f),
                                 modifier = Modifier.width(26.dp)
                             )
                             Text(
@@ -848,13 +847,13 @@ private fun ComicWaterfallPageItem(
         ) {
             Surface(
                 shape = CircleShape,
-                color = if (isStartPage) FA_Accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
+                color = if (isStartPage) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
             ) {
                 Text(
                     text = "$pageNumber / $totalPages",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = if (isStartPage) FA_Accent else Color.White.copy(alpha = 0.78f),
+                    color = if (isStartPage) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
@@ -936,7 +935,7 @@ private fun ComicWaterfallPageItem(
                     CircularProgressIndicator(
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.dp,
-                        color = FA_Accent
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }

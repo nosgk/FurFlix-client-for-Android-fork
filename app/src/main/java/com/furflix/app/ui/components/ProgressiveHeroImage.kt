@@ -39,7 +39,6 @@ import com.furflix.app.R
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.data.remote.ImageLoadProgress
 import com.furflix.app.ui.theme.DarkSurfaceVariant
-import com.furflix.app.ui.theme.FA_Accent
 import android.text.format.Formatter
 
 /**
@@ -228,14 +227,14 @@ fun LoadProgressChip(url: String, modifier: Modifier = Modifier) {
                 CircularProgressIndicator(
                     progress = { fraction },
                     modifier = Modifier.size(22.dp),
-                    color = FA_Accent,
+                    color = MaterialTheme.colorScheme.primary,
                     strokeWidth = 2.dp,
                     trackColor = Color.White.copy(alpha = 0.2f)
                 )
             } else {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
-                    color = FA_Accent,
+                    color = MaterialTheme.colorScheme.primary,
                     strokeWidth = 2.dp
                 )
             }

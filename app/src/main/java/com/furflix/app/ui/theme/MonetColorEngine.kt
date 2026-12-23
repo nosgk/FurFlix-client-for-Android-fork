@@ -333,6 +333,7 @@ object MonetColorEngine {
         val seed = okLchFromArgb(seedArgb)
         val hue = sanitizeHue(seed.hDeg)
         val sourceChroma = (seed.c * MCU_CHROMA_DIVISOR).coerceIn(0.0, 120.0)
+        val isAchromaticSeed = seed.c < 0.015
         val is2025 = spec == ThemeColorSpec.SPEC_2025
         val neutralScale = if (is2025) 1.55 else 1.0
         val errorAxis = if (style == ThemePaletteStyle.MONOCHROME) {
@@ -341,11 +342,36 @@ object MonetColorEngine {
             TonalAxis(28.0, if (is2025) 90.0 else 80.0)
         }
 
+        // Neutral/gray seeds (e.g. DEFAULT #E0E0E0, DARK #808080, monochrome wallpapers)
+        // must stay perceptually neutral instead of inheriting an arbitrary blue fallback hue.
+        if (isAchromaticSeed && style in setOf(
+                ThemePaletteStyle.TONAL_SPOT,
+                ThemePaletteStyle.NEUTRAL,
+                ThemePaletteStyle.FIDELITY,
+                ThemePaletteStyle.CONTENT,
+                ThemePaletteStyle.MONOCHROME
+            )
+        ) {
+            return PaletteAxes(
+                primary = TonalAxis(hue, 0.0),
+                secondary = TonalAxis(hue, 0.0),
+                tertiary = TonalAxis(hue, 0.0),
+                neutral = TonalAxis(hue, 0.0),
+                neutralVariant = TonalAxis(hue, 0.0),
+                error = errorAxis
+            )
+        }
+
+        val tonalPrimaryChroma = max(
+            if (is2025) 44.0 else 36.0,
+            (sourceChroma * 0.78).coerceAtMost(if (is2025) 72.0 else 58.0)
+        )
+
         return when (style) {
             ThemePaletteStyle.TONAL_SPOT -> PaletteAxes(
-                primary = TonalAxis(hue, if (is2025) 44.0 else 36.0),
-                secondary = TonalAxis(hue, if (is2025) 20.0 else 16.0),
-                tertiary = TonalAxis(sanitizeHue(hue + 60.0), if (is2025) 30.0 else 24.0),
+                primary = TonalAxis(hue, tonalPrimaryChroma),
+                secondary = TonalAxis(hue, if (is2025) 22.0 else 16.0),
+                tertiary = TonalAxis(sanitizeHue(hue + 60.0), if (is2025) 32.0 else 24.0),
                 neutral = TonalAxis(hue, 6.5 * neutralScale),
                 neutralVariant = TonalAxis(hue, 9.0 * neutralScale),
                 error = errorAxis
@@ -383,16 +409,16 @@ object MonetColorEngine {
                 error = errorAxis
             )
             ThemePaletteStyle.FIDELITY -> PaletteAxes(
-                primary = TonalAxis(hue, sourceChroma.coerceAtLeast(if (is2025) 18.0 else 12.0)),
-                secondary = TonalAxis(hue, max(sourceChroma - 24.0, sourceChroma * 0.52)),
+                primary = TonalAxis(hue, max(sourceChroma * 1.12, if (is2025) 22.0 else 16.0).coerceAtMost(120.0)),
+                secondary = TonalAxis(hue, max(sourceChroma - 20.0, sourceChroma * 0.56).coerceAtLeast(8.0)),
                 tertiary = TonalAxis(sanitizeHue(hue + 180.0), max(sourceChroma * 0.85, 24.0)),
                 neutral = TonalAxis(hue, (sourceChroma / 7.5).coerceIn(2.0, 14.0) * neutralScale),
                 neutralVariant = TonalAxis(hue, (sourceChroma / 4.5).coerceIn(4.0, 18.0) * neutralScale),
                 error = errorAxis
             )
             ThemePaletteStyle.CONTENT -> PaletteAxes(
-                primary = TonalAxis(hue, sourceChroma.coerceAtLeast(if (is2025) 18.0 else 12.0)),
-                secondary = TonalAxis(hue, max(sourceChroma - 28.0, sourceChroma * 0.45)),
+                primary = TonalAxis(hue, max(sourceChroma * 1.12, if (is2025) 22.0 else 16.0).coerceAtMost(120.0)),
+                secondary = TonalAxis(hue, max(sourceChroma - 24.0, sourceChroma * 0.48).coerceAtLeast(8.0)),
                 tertiary = TonalAxis(sanitizeHue(hue + 40.0), max(sourceChroma * 0.72, 22.0)),
                 neutral = TonalAxis(hue, (sourceChroma / 8.0).coerceIn(2.0, 12.0) * neutralScale),
                 neutralVariant = TonalAxis(hue, (sourceChroma / 4.5).coerceIn(4.0, 16.0) * neutralScale),

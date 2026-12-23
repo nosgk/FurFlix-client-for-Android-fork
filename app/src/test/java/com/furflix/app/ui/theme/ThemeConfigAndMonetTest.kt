@@ -183,4 +183,34 @@ class ThemeConfigAndMonetTest {
         val b = (seed and 0xFF).toInt()
         assertTrue("Expected blue-dominant seed, got r=$r b=$b", b > r + 100)
     }
+
+    @Test
+    fun achromaticSeedsStayNeutralInTonalSpotAndFidelity() {
+        for (graySeed in intArrayOf(0xFFE0E0E0.toInt(), 0xFF808080.toInt())) {
+            for (style in listOf(ThemePaletteStyle.TONAL_SPOT, ThemePaletteStyle.FIDELITY, ThemePaletteStyle.CONTENT, ThemePaletteStyle.NEUTRAL)) {
+                val tokens = MonetColorEngine.generateTokens(graySeed, isDark = true, style, ThemeColorSpec.SPEC_2025)
+                val r = (tokens.primary ushr 16) and 0xFF
+                val g = (tokens.primary ushr 8) and 0xFF
+                val b = tokens.primary and 0xFF
+                assertTrue(
+                    "Expected neutral primary for gray seed in $style, got #${tokens.primary.toUInt().toString(16)}",
+                    kotlin.math.abs(r - g) <= 2 && kotlin.math.abs(g - b) <= 2
+                )
+            }
+        }
+    }
+
+    @Test
+    fun distinctPresetSeedsProduceDistinctPrimaryAndContainers() {
+        val pride = MonetColorEngine.generateTokens(0xFFFF007F.toInt(), isDark = true, ThemePaletteStyle.FIDELITY, ThemeColorSpec.SPEC_2025)
+        val cherry = MonetColorEngine.generateTokens(0xFFFFB7C5.toInt(), isDark = true, ThemePaletteStyle.FIDELITY, ThemeColorSpec.SPEC_2025)
+        val gold = MonetColorEngine.generateTokens(0xFFFFD700.toInt(), isDark = true, ThemePaletteStyle.FIDELITY, ThemeColorSpec.SPEC_2025)
+        val sky = MonetColorEngine.generateTokens(0xFF005BBC.toInt(), isDark = true, ThemePaletteStyle.FIDELITY, ThemeColorSpec.SPEC_2025)
+
+        assertNotEquals(pride.primary, cherry.primary)
+        assertNotEquals(gold.primaryContainer, sky.primaryContainer)
+        // Ensure no default Material 3 purple (#4F378B) leaks into containers
+        assertNotEquals(0xFF4F378B.toInt(), gold.primaryContainer)
+        assertNotEquals(0xFF4F378B.toInt(), sky.primaryContainer)
+    }
 }

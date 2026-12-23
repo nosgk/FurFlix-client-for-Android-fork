@@ -188,7 +188,7 @@ fun SubmissionCard(
             containerColor = if (glassEnabled) Color(0xFF141822).copy(alpha = 0.74f) else CardDark
         ),
         border = when {
-            isSelected -> BorderStroke(1.5.dp, FA_Accent)
+            isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
             glassEnabled && rimAlpha > 0.01f -> BorderStroke(
                 width = 0.7.dp,
                 brush = Brush.linearGradient(
@@ -324,7 +324,7 @@ fun SubmissionCard(
                         Icon(
                             imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = null,
-                            tint = if (isSelected) FA_Accent else Color.White.copy(alpha = 0.88f),
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -427,7 +427,7 @@ fun SubmissionCard(
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
-                            color = FA_Accent.copy(alpha = 0.45f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                             strokeWidth = 2.dp
                         )
                     }

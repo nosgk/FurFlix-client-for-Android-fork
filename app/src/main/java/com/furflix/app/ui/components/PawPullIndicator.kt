@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.furflix.app.R
-import com.furflix.app.ui.theme.FA_Accent
 
 /**
  * Silky 1:1 finger-tracked paw pull-to-refresh indicator with bouncy threshold pop
@@ -96,6 +95,7 @@ fun PawPullIndicator(
     }
 
     Box(modifier = modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        val accentColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokeWidth = 3.dp.toPx()
             val arcSize = size.minDimension - strokeWidth
@@ -115,7 +115,7 @@ fun PawPullIndicator(
             if (isRefreshing) {
                 // Smooth rotating orbital arc while loading
                 drawArc(
-                    color = FA_Accent,
+                    color = accentColor,
                     startAngle = -90f + spinAngle,
                     sweepAngle = 255f,
                     useCenter = false,
@@ -126,7 +126,7 @@ fun PawPullIndicator(
             } else {
                 // Direct 1:1 finger-tracked arc (zero tween lag)
                 drawArc(
-                    color = if (isReady) FA_Accent else FA_Accent.copy(alpha = 0.78f),
+                    color = if (isReady) accentColor else accentColor.copy(alpha = 0.78f),
                     startAngle = -90f + (clampedProgress - 1f).coerceAtLeast(0f) * 70f,
                     sweepAngle = 360f * arcProgress,
                     useCenter = false,
@@ -140,7 +140,7 @@ fun PawPullIndicator(
         Icon(
             imageVector = Icons.Default.Pets,
             contentDescription = stringResource(R.string.cd_pull_to_refresh),
-            tint = if (isReady) FA_Accent else Color.White.copy(alpha = 0.65f + 0.35f * arcProgress),
+            tint = if (isReady) accentColor else Color.White.copy(alpha = 0.65f + 0.35f * arcProgress),
             modifier = Modifier
                 .size(24.dp)
                 .graphicsLayer {

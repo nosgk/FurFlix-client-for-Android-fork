@@ -238,7 +238,7 @@ fun LiquidGlassToggle(
     modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalGlassBackdrop.current,
     enabled: Boolean = true,
-    accentColor: Color = Color(0xFF30D158)
+    accentColor: Color = LocalGlassAccent.current
 ) {
     val style = LocalLiquidGlassStyle.current
     val view = LocalView.current
