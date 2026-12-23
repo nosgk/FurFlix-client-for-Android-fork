@@ -133,10 +133,10 @@ fun rememberAppWallpaperState(themeConfig: ThemeConfig): ThemeWallpaperState {
                         ?: WallpaperManagerStore.extractSeedFromBitmap(result.bitmap)
                 } else {
                     decodedBitmap = null
-                    // Android 11+ (API 30+) supports Activity.setTranslucent(true) + FLAG_SHOW_WALLPAPER
-                    // so the real (including live) system wallpaper shines straight through without
-                    // READ_EXTERNAL_STORAGE. Older devices fall back to the WallpaperColors gradient.
-                    useWindowWallpaper = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    // FLAG_SHOW_WALLPAPER + transparent window surface lets WindowManager composite
+                    // the real (static or live) system wallpaper behind our opaque Activity without
+                    // needing READ_EXTERNAL_STORAGE and without exposing the Launcher behind us.
+                    useWindowWallpaper = true
                     extractedSeed = result.paletteColorsArgb.firstOrNull()
                 }
                 bitmapGen++

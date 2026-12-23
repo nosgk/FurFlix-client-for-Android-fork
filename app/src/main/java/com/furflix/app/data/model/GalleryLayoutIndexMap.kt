@@ -60,6 +60,20 @@ class GalleryLayoutIndexMap private constructor(
     }
 
     /**
+     * Returns the first Lazy container index belonging to [targetPage] (including its leading
+     * [GalleryFeedEntry.PageDivider] when present), or null if [targetPage] is not in this feed.
+     */
+    fun firstLazyIndexForPage(targetPage: Int): Int? {
+        if (targetPage <= 0 || entryToPage.isEmpty()) return null
+        for (i in entryToPage.indices) {
+            if (entryToPage[i] == targetPage) {
+                return headerOffset + i
+            }
+        }
+        return null
+    }
+
+    /**
      * Resolves the real-time page number currently in focus from visible Lazy container indices.
      * Uses the upper-third anchor item among visible page-owned entries so the indicator flips
      * naturally both when scrolling down across a divider and when scrolling back up.

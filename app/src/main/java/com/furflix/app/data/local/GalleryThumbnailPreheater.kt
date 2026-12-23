@@ -10,7 +10,9 @@ import com.furflix.app.data.log.AppLog
 import com.furflix.app.data.model.Submission
 import com.furflix.app.data.remote.DynamicThumbnail
 import com.furflix.app.ui.components.ImageLoaderFactory
-import com.furflix.app.ui.components.applyFidelity
+import com.furflix.app.ui.components.applyImageQuality
+import com.furflix.app.ui.components.imageQualityMemoryKey
+import com.furflix.app.ui.components.negotiateThumbnailUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -29,6 +31,7 @@ data class ThumbnailWarmingSpec(
     val cardWidthPx: Float = 450f,
     val thumbnailQuality: Int = DynamicThumbnail.TIER_AUTO,
     val thumbnailFidelity: Boolean = false,
+    val interpolation: Int = com.furflix.app.data.repository.FurRepository.IMAGE_INTERPOLATION_AUTO,
     val compact: Boolean = true,
     val useAspectRatio: Boolean = true
 )
@@ -82,8 +85,13 @@ object GalleryThumbnailPreheater {
         }
         val widthPx = spec.cardWidthPx.coerceAtLeast(100f)
         val heightPx = (widthPx / displayRatio).coerceAtLeast(100f)
-        val url = DynamicThumbnail(submission.thumbnailUrl)
-            .bestThumbnailUrl(widthPx, heightPx, spec.thumbnailQuality)
+        val url = negotiateThumbnailUrl(
+            thumbnailUrl = submission.thumbnailUrl,
+            displayWidthPx = widthPx,
+            displayHeightPx = heightPx,
+            quality = spec.thumbnailQuality,
+            thumbFidelity = spec.thumbnailFidelity
+        )
         if (url.isBlank()) return null
         return Triple(url, widthPx.toInt(), heightPx.toInt())
     }
@@ -129,12 +137,16 @@ object GalleryThumbnailPreheater {
                 },
                 executor = { item ->
                     AppLifecycleTracker.suspendUntilForeground()
+                    val decodeSize = if (spec.thumbnailFidelity) {
+                        coil3.size.Size.ORIGINAL
+                    } else {
+                        coil3.size.Size(item.widthPx, item.heightPx)
+                    }
                     val request = ImageRequest.Builder(appContext)
                         .data(item.url)
-                        .size(item.widthPx, item.heightPx)
                         .diskCacheKey(item.url)
+                        .memoryCacheKey(imageQualityMemoryKey(item.url, spec.thumbnailFidelity, spec.interpolation))
                         .apply {
-                            if (!spec.thumbnailFidelity) memoryCacheKey(item.url)
                             val headersBuilder = NetworkHeaders.Builder()
                                 .set(
                                     com.furflix.app.data.remote.ScrapeThrottle.PRIORITY_HEADER,
@@ -145,7 +157,11 @@ object GalleryThumbnailPreheater {
                             }
                             httpHeaders(headersBuilder.build())
                         }
-                        .applyFidelity(spec.thumbnailFidelity)
+                        .applyImageQuality(
+                            fidelity = spec.thumbnailFidelity,
+                            size = decodeSize,
+                            interpolation = spec.interpolation
+                        )
                         .build()
                     loader.execute(request) is SuccessResult
                 },

@@ -56,6 +56,24 @@ data class GalleryPageRange(
 }
 
 /**
+ * One-shot viewport scroll target emitted by [com.furflix.app.viewmodel.GalleryPaginationController]
+ * when jumping/stepping to a page inside a continuously stitched gallery list.
+ */
+data class GalleryScrollToPageRequest(
+    val requestId: Int,
+    val targetPage: Int
+)
+
+/**
+ * One-shot scroll-anchor compensation emitted after prepending an earlier page above the
+ * current top in continuous mode so the viewport stays pinned to the exact same card.
+ */
+data class GalleryPrependShift(
+    val shiftId: Int,
+    val addedLazyEntries: Int
+)
+
+/**
  * 暴露给各画廊 UI 的不可变分页与预加载状态快照。
  */
 data class GalleryPaginationState(
@@ -71,10 +89,16 @@ data class GalleryPaginationState(
     val hasNext: Boolean = false,
     val hasPrev: Boolean = false,
     val isPageLoading: Boolean = false,
-    /** 自动衔接下一页正在加载（不触发整页骨架与顶栏刷新指示器）。 */
+    /** 自动衔接下一页（或连页模式下向后拼接跳页）正在加载（不触发整页骨架与顶栏刷新指示器）。 */
     val isAppendingNextPage: Boolean = false,
-    /** 仅在“替换列表”的切页/刷新/切换上下文时自增；连续衔接下一页不自增，避免列表滚回顶部。 */
+    /** 连页模式下向上补齐上一页正在加载。 */
+    val isPrependingPrevPage: Boolean = false,
+    /** 仅在“替换列表”的切页/刷新/切换上下文时自增；连续衔接/连页跳页不自增，避免列表滚回顶部。 */
     val replaceEpoch: Int = 0,
+    /** 连页模式下页码跳转/翻页完成后的一次性滚动定位指令。 */
+    val scrollToPageRequest: GalleryScrollToPageRequest? = null,
+    /** 连页模式下向上补齐旧页后的视口位移补偿指令。 */
+    val prependShift: GalleryPrependShift? = null,
     val isJumping: Boolean = false,
     val jumpCurrentStep: Int = 0,
     val jumpTotalSteps: Int = 0,

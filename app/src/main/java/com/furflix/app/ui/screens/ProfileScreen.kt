@@ -414,6 +414,7 @@ fun ProfileScreen(
                     onNextPage = { viewModel.nextFavoritesPage() },
                     autoAppendEnabled = autoAppendNextPage && pagerState.currentPage == 0,
                     onAppendNextPage = { viewModel.appendNextFavoritesPage() },
+                    onPrependPrevPage = { viewModel.prependPrevFavoritesPage() },
                     onVisiblePageChanged = { viewModel.reportVisibleFavoritesPage(it) },
                     useTwitterStyle = galleryStyleConfig.isTwitterFor(GalleryStyleTarget.FAVORITES),
                     onJumpToPage = { targetPage -> viewModel.jumpToFavoritesPage(targetPage) },
@@ -545,6 +546,7 @@ private fun FavoritesContent(
     onNextPage: () -> Unit,
     autoAppendEnabled: Boolean = false,
     onAppendNextPage: () -> Unit = onNextPage,
+    onPrependPrevPage: () -> Unit = {},
     onVisiblePageChanged: (Int) -> Unit = {},
     useTwitterStyle: Boolean = false,
     onJumpToPage: (Int) -> Unit,
@@ -641,6 +643,7 @@ private fun FavoritesContent(
                     onNextPage = onNextPage,
                     autoAppendEnabled = autoAppendEnabled,
                     onAppendNextPage = onAppendNextPage,
+                    onPrependPrevPage = onPrependPrevPage,
                     onVisiblePageChanged = onVisiblePageChanged,
                     useTwitterStyle = useTwitterStyle,
                     onNavigateToPost = onNavigateToPost,
@@ -675,6 +678,7 @@ private fun MyFavoritesContent(
     onNextPage: () -> Unit,
     autoAppendEnabled: Boolean = false,
     onAppendNextPage: () -> Unit = onNextPage,
+    onPrependPrevPage: () -> Unit = {},
     onVisiblePageChanged: (Int) -> Unit = {},
     useTwitterStyle: Boolean = false,
     onNavigateToPost: (String) -> Unit,
@@ -684,7 +688,11 @@ private fun MyFavoritesContent(
     scrollToTopTrigger: Int = 0,
     onWarmVisibleStats: suspend (List<String>) -> Unit = {}
 ) {
-    PawPullRefreshBox(isRefreshing = isLoading, onRefresh = onRefresh) {
+    PawPullRefreshBox(
+        isRefreshing = isLoading,
+        enabled = !(autoAppendEnabled && paginationState.loadedStartPage > 1),
+        onRefresh = onRefresh
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     when {
         isLoading && submissions.isEmpty() -> {
@@ -766,7 +774,8 @@ private fun MyFavoritesContent(
                     handle = timelineHandle,
                     itemCount = displaySubmissions.size,
                     indexMap = favIndexMap,
-                    onAppendNextPage = onAppendNextPage
+                    onAppendNextPage = onAppendNextPage,
+                    onPrependPrevPage = onPrependPrevPage
                 )
                 VisiblePageTrackerEffect(
                     handle = timelineHandle,
@@ -884,7 +893,8 @@ private fun MyFavoritesContent(
                             handle = timelineHandle,
                             itemCount = displaySubmissions.size,
                             indexMap = favIndexMap,
-                            onAppendNextPage = onAppendNextPage
+                            onAppendNextPage = onAppendNextPage,
+                            onPrependPrevPage = onPrependPrevPage
                         )
                         VisiblePageTrackerEffect(
                             handle = timelineHandle,

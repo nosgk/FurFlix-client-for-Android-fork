@@ -211,9 +211,9 @@ internal fun BriefDetailPage(
         }
     }
 
-    // Grouped stacked summary: score card + reading metrics + rating mix (mirrors Screenshot 4)
+    // Grouped stacked summary: score card + reading metrics
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        GroupedStackedCard(index = 0, count = 3, containerColor = palette.cardNeutral) {
+        GroupedStackedCard(index = 0, count = 2, containerColor = palette.cardNeutral) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -246,7 +246,7 @@ internal fun BriefDetailPage(
                 )
             }
         }
-        GroupedStackedCard(index = 1, count = 3, containerColor = palette.cardNeutral) {
+        GroupedStackedCard(index = 1, count = 2, containerColor = palette.cardNeutral) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TriMetricRibbon(
                     items = listOf(
@@ -268,25 +268,6 @@ internal fun BriefDetailPage(
                     fontSize = 12.sp,
                     color = palette.textSecondary
                 )
-            }
-        }
-        GroupedStackedCard(index = 2, count = 3, containerColor = palette.cardNeutral) {
-            val ratedTotal = report.generalCount + report.matureCount + report.adultCount
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.user_profile_brief_rating_title), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                MultiSegmentCapsuleBar(
-                    segments = listOf(
-                        report.generalCount.toFloat() to palette.secondary,
-                        report.matureCount.toFloat() to palette.chartColors.getOrElse(4) { palette.tertiary },
-                        report.adultCount.toFloat() to palette.reserveDrain
-                    ),
-                    trackColor = palette.barTrack
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${stringResource(R.string.user_profile_rating_general)} ${formatSharePercent(report.generalCount, ratedTotal)}%", fontSize = 11.sp, color = palette.textSecondary)
-                    Text("${stringResource(R.string.user_profile_rating_mature)} ${formatSharePercent(report.matureCount, ratedTotal)}%", fontSize = 11.sp, color = palette.textSecondary)
-                    Text("${stringResource(R.string.user_profile_rating_adult)} ${formatSharePercent(report.adultCount, ratedTotal)}%", fontSize = 11.sp, color = palette.reserveDrain)
-                }
             }
         }
     }

@@ -76,5 +76,11 @@ class GalleryLayoutIndexMapTest {
         // Only header visible -> clamps to first page; only footer visible -> clamps to last page
         assertEquals(1, map.resolveVisiblePage(listOf(0)))
         assertEquals(3, map.resolveVisiblePage(listOf(15)))
+
+        // Continuous page jump locates divider / first work of each stitched page
+        assertEquals(1, map.firstLazyIndexForPage(1))
+        assertEquals(5, map.firstLazyIndexForPage(2))
+        assertEquals(10, map.firstLazyIndexForPage(3))
+        assertNull(map.firstLazyIndexForPage(4))
     }
 }

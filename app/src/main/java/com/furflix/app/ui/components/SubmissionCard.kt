@@ -227,9 +227,15 @@ fun SubmissionCard(
             val boxWidthDp = boxWidthPx / LocalDensity.current.density
             val isNarrowCompact = compact && boxWidthDp < 138f
             val quality = LocalThumbnailQuality.current
-            val displayUrl = remember(submission.thumbnailUrl, boxWidthPx, boxHeightPx, quality) {
-                DynamicThumbnail(submission.thumbnailUrl)
-                    .bestThumbnailUrl(boxWidthPx, boxHeightPx, quality)
+            val thumbFidelity = thumbnailFidelity()
+            val displayUrl = remember(submission.thumbnailUrl, boxWidthPx, boxHeightPx, quality, thumbFidelity) {
+                negotiateThumbnailUrl(
+                    thumbnailUrl = submission.thumbnailUrl,
+                    displayWidthPx = boxWidthPx,
+                    displayHeightPx = boxHeightPx,
+                    quality = quality,
+                    thumbFidelity = thumbFidelity
+                )
             }
             Box(
                 modifier = Modifier
@@ -238,7 +244,6 @@ fun SubmissionCard(
                     .clip(cardShape)
             ) {
                 val cardContext = LocalContext.current
-                val thumbFidelity = thumbnailFidelity()
                 val galleryThumbCtx = LocalGalleryThumbContext.current
                 val requestWidth = boxWidthPx.toInt().coerceAtLeast(100)
                 val requestHeight = boxHeightPx.toInt().coerceAtLeast(100)

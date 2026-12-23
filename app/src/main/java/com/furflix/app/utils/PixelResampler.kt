@@ -23,13 +23,47 @@ object PixelResampler {
         outW: Int,
         outH: Int,
         algo: Int
+    ): IntArray? = resampleRegion(
+        srcPixels = srcPixels,
+        srcW = srcW,
+        srcH = srcH,
+        srcStartX = 0.0,
+        srcStartY = 0.0,
+        srcSpanX = srcW.toDouble(),
+        srcSpanY = srcH.toDouble(),
+        outW = outW,
+        outH = outH,
+        algo = algo
+    )
+
+    /**
+     * 亚像素精确区域重采样：支持小数起点 [srcStartX]/[srcStartY] 与小数跨度 [srcSpanX]/[srcSpanY]，
+     * 供全屏缩放查看器（高倍率 LOD 瓦片）消除整数截断导致的半像素/整像素错位。
+     */
+    fun resampleRegion(
+        srcPixels: IntArray,
+        srcW: Int,
+        srcH: Int,
+        srcStartX: Double,
+        srcStartY: Double,
+        srcSpanX: Double,
+        srcSpanY: Double,
+        outW: Int,
+        outH: Int,
+        algo: Int
     ): IntArray? {
         if (srcW <= 0 || srcH <= 0 || outW <= 0 || outH <= 0) return null
+        if (srcSpanX <= 0.0 || srcSpanY <= 0.0) return null
         if (srcPixels.size < srcW * srcH) return null
-        // 1:1 直通：不需要重采样时原样返回。既省掉两趟卷积，也让"同尺寸恒等"
+        // 1:1 整图直通：不需要重采样时原样返回。既省掉两趟卷积，也让"同尺寸恒等"
         // 严格无损——预乘 alpha 的往返取整对半透明像素有 ±1 误差，而 1:1 本就
         // 不该动像素（LOD 在缩放比为 1 时会走到这里）。
-        if (outW == srcW && outH == srcH) return srcPixels.copyOf(srcW * srcH)
+        val isIdentity = outW == srcW && outH == srcH &&
+            kotlin.math.abs(srcStartX) < 1e-6 &&
+            kotlin.math.abs(srcStartY) < 1e-6 &&
+            kotlin.math.abs(srcSpanX - srcW) < 1e-6 &&
+            kotlin.math.abs(srcSpanY - srcH) < 1e-6
+        if (isIdentity) return srcPixels.copyOf(srcW * srcH)
 
         // 1) 预乘 alpha：透明像素的 RGB 若不预乘，会以"黑"的身份参与加权，
         //    边缘就会渗出黑边（白底图缩小时尤其明显）
@@ -37,7 +71,7 @@ object PixelResampler {
         for (i in premul.indices) premul[i] = premultiply(srcPixels[i])
 
         // 2) 横向：srcW → outW，得到 outW×srcH（**保持预乘**，理由见第 3 步）
-        val hPlan = ResamplePlan.plan(algo, srcW, 0.0, srcW.toDouble(), outW)
+        val hPlan = ResamplePlan.plan(algo, srcW, srcStartX, srcSpanX, outW)
         val horizontal = IntArray(outW * srcH)
         for (y in 0 until srcH) {
             val rowOffset = y * srcW
@@ -66,7 +100,7 @@ object PixelResampler {
         // 反预乘会把颜色按 255/254 放大一次，两趟下来最多偏 2 级——纯色图重采样
         // 后颜色会变，半透明边缘还会发亮。全程预乘、末尾还原一次才正确，
         // 顺带省掉一半的反预乘运算。
-        val vPlan = ResamplePlan.plan(algo, srcH, 0.0, srcH.toDouble(), outH)
+        val vPlan = ResamplePlan.plan(algo, srcH, srcStartY, srcSpanY, outH)
         val out = IntArray(outW * outH)
         for (y in 0 until outH) {
             for (x in 0 until outW) {

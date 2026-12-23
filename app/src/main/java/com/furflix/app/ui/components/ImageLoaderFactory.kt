@@ -52,12 +52,23 @@ object ImageLoaderFactory {
         AppLog.debug("HttpImage", "Image connection pool evicted")
     }
 
-    fun reset() {
+    /** 仅清空内存解码位图缓存（保留磁盘原始字节），用于切换插值算法或高保真解码后立即重新解码生效。 */
+    fun clearMemoryCache() {
+        runCatching { imageLoader?.memoryCache?.clear() }
+        AppLog.info("HttpImage", "ImageLoader memory cache cleared (re-decode on next load)")
+    }
+
+    @OptIn(coil3.annotation.DelicateCoilApi::class)
+    fun reset(context: Context? = null) {
         val loader = imageLoader
         imageLoader = null
         evictConnectionPool()
         loader?.memoryCache?.clear()
         loader?.diskCache?.clear()
+        val appCtx = context?.applicationContext ?: runCatching { com.furflix.app.FurFlixApp.instance }.getOrNull()
+        if (appCtx != null) {
+            coil3.SingletonImageLoader.setUnsafe(getInstance(appCtx))
+        }
         AppLog.info("HttpImage", "ImageLoader reset (memory+disk cache and pool cleared)")
     }
 

@@ -193,6 +193,7 @@ fun RetrySubcomposeAsyncImage(
         dataOverride,
         bypassCache,
         effectiveFidelity,
+        effectiveInterpolation,
         requestSize,
         crossfadeMs,
         nativeThumbUrl
@@ -201,13 +202,15 @@ fun RetrySubcomposeAsyncImage(
             .data(modelData)
             .apply {
                 if (dataOverride == null && canonicalUrl.isNotEmpty()) {
-                    // 规范缓存键绑定到原 URL，消除重试片段导致的磁盘/内存缓存撕裂
+                    // 规范缓存键绑定到原 URL + 保真/插值后缀，消除重试撕裂且切换画质立即重解
                     diskCacheKey(canonicalUrl)
-                    if (!effectiveFidelity) memoryCacheKey(canonicalUrl)
+                    memoryCacheKey(imageQualityMemoryKey(canonicalUrl, effectiveFidelity, effectiveInterpolation))
                     if (bypassCache) {
                         memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                         diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                     }
+                } else if (dataOverride != null) {
+                    memoryCacheKey(imageQualityMemoryKey("local:$dataOverride", effectiveFidelity, effectiveInterpolation))
                 }
                 if (!nativeThumbUrl.isNullOrBlank()) {
                     httpHeaders(
@@ -216,12 +219,13 @@ fun RetrySubcomposeAsyncImage(
                             .build()
                     )
                 }
-                // 详情页画质档位注入点：null = 默认按布局约束解码；
-                // Size.ORIGINAL = 不限解码尺寸（原图档）
-                if (requestSize != null) size(requestSize)
             }
             .crossfade(crossfadeMs)
-            .applyImageQuality(effectiveFidelity)
+            .applyImageQuality(
+                fidelity = effectiveFidelity,
+                size = requestSize,
+                interpolation = effectiveInterpolation
+            )
             .build()
     }
     SubcomposeAsyncImage(

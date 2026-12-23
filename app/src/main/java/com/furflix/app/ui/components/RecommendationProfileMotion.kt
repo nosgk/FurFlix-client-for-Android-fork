@@ -51,8 +51,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furflix.app.data.model.ReserveStatsMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -143,9 +147,40 @@ fun AnimatedCounterText(
 }
 
 /**
- * Flowing Material 3 Expressive wavy progress track:
- * the filled segment oscillates as a continuous animated sine wave while the remaining track stays
- * sleek and straight, optionally finishing with a terminal dot.
+ * One-shot entrance wave animator: when a wavy line first appears on screen, it gently ripples
+ * for [rippleDurationMs] and then smoothly eases its amplitude from `1f -> 0f` over
+ * [settleDurationMs], settling into a crisp straight line with zero ongoing GPU ticks.
+ */
+@Composable
+internal fun rememberEntranceWaveState(
+    rippleDurationMs: Int = 1500,
+    settleDurationMs: Int = 850
+): Pair<Float, Float> {
+    val phaseAnim = remember { Animatable(0f) }
+    val ampScaleAnim = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        val totalMs = (rippleDurationMs + settleDurationMs).coerceAtLeast(300)
+        coroutineScope {
+            launch {
+                phaseAnim.animateTo(
+                    targetValue = (2.8 * 2.0 * PI).toFloat(),
+                    animationSpec = tween(durationMillis = totalMs, easing = LinearEasing)
+                )
+            }
+            delay(rippleDurationMs.toLong())
+            ampScaleAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = settleDurationMs, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    return phaseAnim.value to ampScaleAnim.value
+}
+
+/**
+ * Material 3 Expressive wavy progress track:
+ * ripples as an animated sine wave when first displayed, then smoothly flattens into a crisp
+ * straight line so the UI stays calm and zero-overhead at rest.
  */
 @Composable
 fun WavyLinearProgressBar(
@@ -168,15 +203,9 @@ fun WavyLinearProgressBar(
         ),
         label = "wavyBarFrac"
     )
-    val infinite = rememberInfiniteTransition(label = "wavyBarFlow")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = waveDurationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wavyBarPhase"
+    val (phase, ampScale) = rememberEntranceWaveState(
+        rippleDurationMs = (waveDurationMs * 0.85f).roundToInt().coerceIn(900, 2200),
+        settleDurationMs = 820
     )
     val wavePath = remember { Path() }
 
@@ -206,35 +235,45 @@ fun WavyLinearProgressBar(
             )
         }
 
-        // Filled animated wavy line segment
+        // Filled segment: wavy on initial reveal, then settles into a crisp straight line
         if (fillEnd > 1.5f) {
-            val amp = waveAmplitude.toPx().coerceAtMost((size.height - sw) / 2f).coerceAtLeast(0.8f)
-            val wl = waveLength.toPx().coerceAtLeast(8f)
-            val step = 2.2f
-            val taperPx = (wl * 0.45f).coerceAtMost(fillEnd * 0.35f)
-            wavePath.reset()
-            var x = 0f
-            while (x <= fillEnd) {
-                val edgeEnvelope = when {
-                    taperPx <= 0.1f -> 1f
-                    x < taperPx -> (x / taperPx).coerceIn(0f, 1f)
-                    fillEnd - x < taperPx -> ((fillEnd - x) / taperPx).coerceIn(0f, 1f)
-                    else -> 1f
-                }
-                val y = midY + sin((x / wl) * (2.0 * PI) - phase).toFloat() * amp * edgeEnvelope
-                if (x == 0f) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
-                x += step
-            }
-            wavePath.lineTo(fillEnd, midY)
-            drawPath(
-                path = wavePath,
-                color = fillColor,
-                style = Stroke(
-                    width = sw,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
+            val baseAmp = waveAmplitude.toPx().coerceAtMost((size.height - sw) / 2f).coerceAtLeast(0.8f)
+            val amp = baseAmp * ampScale
+            if (amp <= 0.08f) {
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(0f, midY - sw / 2f),
+                    size = Size(fillEnd, sw),
+                    cornerRadius = CornerRadius(sw / 2f, sw / 2f)
                 )
-            )
+            } else {
+                val wl = waveLength.toPx().coerceAtLeast(8f)
+                val step = 2.2f
+                val taperPx = (wl * 0.45f).coerceAtMost(fillEnd * 0.35f)
+                wavePath.reset()
+                var x = 0f
+                while (x <= fillEnd) {
+                    val edgeEnvelope = when {
+                        taperPx <= 0.1f -> 1f
+                        x < taperPx -> (x / taperPx).coerceIn(0f, 1f)
+                        fillEnd - x < taperPx -> ((fillEnd - x) / taperPx).coerceIn(0f, 1f)
+                        else -> 1f
+                    }
+                    val y = midY + sin((x / wl) * (2.0 * PI) - phase).toFloat() * amp * edgeEnvelope
+                    if (x == 0f) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+                    x += step
+                }
+                wavePath.lineTo(fillEnd, midY)
+                drawPath(
+                    path = wavePath,
+                    color = fillColor,
+                    style = Stroke(
+                        width = sw,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
         }
 
         if (showEndDot) {

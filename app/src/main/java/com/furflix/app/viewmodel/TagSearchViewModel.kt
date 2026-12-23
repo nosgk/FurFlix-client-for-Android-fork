@@ -88,6 +88,9 @@ class TagSearchViewModel(
             onPageAppended = { payload ->
                 _submissions.value = (_submissions.value + payload.submissions).distinctBy { it.id }
             },
+            onPagePrepended = { payload ->
+                _submissions.value = (payload.submissions + _submissions.value).distinctBy { it.id }
+            },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
             },
@@ -104,6 +107,7 @@ class TagSearchViewModel(
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = galleryPager.updateWarmingSpec(spec)
     fun nextPage() = galleryPager.nextPage()
     fun appendNextPage() = galleryPager.appendNextPage()
+    fun prependPrevPage() = galleryPager.prependPrevPage()
     fun reportVisiblePage(page: Int) = galleryPager.reportVisiblePage(page)
     fun prevPage() = galleryPager.prevPage()
     fun jumpToPage(page: Int) = galleryPager.jumpToPage(page)

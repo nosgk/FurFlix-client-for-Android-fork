@@ -104,6 +104,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val profileInsight: StateFlow<RecommendationProfileInsight?> = _profileInsight.asStateFlow()
     private var profileRefreshJob: kotlinx.coroutines.Job? = null
 
+    data class FavoritesImportProgress(
+        val isRunning: Boolean = false,
+        val pagesScanned: Int = 0,
+        val maxPages: Int = 3,
+        val itemsFound: Int = 0,
+        val detailsFetched: Int = 0,
+        val detailsTotal: Int = 0,
+        val importedCount: Int = 0,
+        val completed: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private val _favoritesImportProgress = MutableStateFlow(FavoritesImportProgress())
+    val favoritesImportProgress: StateFlow<FavoritesImportProgress> = _favoritesImportProgress.asStateFlow()
+    private var favoritesImportJob: kotlinx.coroutines.Job? = null
+
     private var browseContextIsForYou = false
     private var browseRefreshSalt = 0
     private var forYouShiftOffset = 0
@@ -220,6 +236,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onPageAppended = { payload ->
                 _browseSubmissions.update { existing -> (existing + payload.submissions).distinctBy { it.id } }
             },
+            onPagePrepended = { payload ->
+                _browseSubmissions.update { existing -> (payload.submissions + existing).distinctBy { it.id } }
+            },
             onLoadingChanged = { loading ->
                 _browseLoading.value = loading
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -263,6 +282,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onPageAppended = { payload ->
                 _latestSubmissions.update { existing -> (existing + payload.submissions).distinctBy { it.id } }
             },
+            onPagePrepended = { payload ->
+                _latestSubmissions.update { existing -> (payload.submissions + existing).distinctBy { it.id } }
+            },
             onLoadingChanged = { loading ->
                 _latestLoading.value = loading
                 if (loading || _isLoading.value) _isLoading.value = loading
@@ -303,6 +325,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
             onPageAppended = { payload ->
                 _searchSubmissions.update { existing -> (existing + payload.submissions).distinctBy { it.id } }
+            },
+            onPagePrepended = { payload ->
+                _searchSubmissions.update { existing -> (payload.submissions + existing).distinctBy { it.id } }
             },
             onLoadingChanged = { loading ->
                 _searchLoading.value = loading
@@ -346,6 +371,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (tab) {
             TAB_BROWSE -> activeBrowsePager().appendNextPage()
             TAB_SEARCH -> searchPager.appendNextPage()
+        }
+    }
+
+    fun prependPrevPageForTab(tab: Int) {
+        when (tab) {
+            TAB_BROWSE -> activeBrowsePager().prependPrevPage()
+            TAB_SEARCH -> searchPager.prependPrevPage()
         }
     }
 
@@ -769,6 +801,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 筛选连续调整的防抖窗口：最后一次调整后 450ms 才真正发请求。 */
         private const val SEARCH_RELOAD_DEBOUNCE_MS = 450L
+
+        /** 单次从收藏夹导入画像时，礼貌补全详情标签的最大作品数上限。 */
+        private const val MAX_FAV_IMPORT_TAG_ENRICH = 48
 
         /** 同一作品进入详情页后的收藏状态远端对齐节流窗口：窗口内不重复抓取。 */
         private const val DETAIL_SYNC_TTL_MS = 30_000L
@@ -1215,6 +1250,144 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_browseFeedMode.value == BrowseFeedMode.FOR_YOU && _personalizedRecommendationsEnabled.value) {
                 loadBrowse(allowCacheRestore = false)
             }
+        }
+    }
+
+    fun startImportFavoritesToProfile(maxPages: Int = 3, enrichTags: Boolean = true) {
+        val clampedPages = maxPages.coerceIn(1, 10)
+        val username = repository.getUsername().trim()
+        if (username.isEmpty()) {
+            _favoritesImportProgress.value = FavoritesImportProgress(
+                isRunning = false,
+                maxPages = clampedPages,
+                errorMessage = getApplication<Application>().getString(R.string.user_profile_import_favs_login_required)
+            )
+            return
+        }
+        favoritesImportJob?.cancel()
+        favoritesImportJob = viewModelScope.launch {
+            _favoritesImportProgress.value = FavoritesImportProgress(
+                isRunning = true,
+                pagesScanned = 0,
+                maxPages = clampedPages
+            )
+            try {
+                val collected = LinkedHashMap<String, Submission>()
+                var cursorUrl: String? = null
+                var scannedPages = 0
+                for (page in 1..clampedPages) {
+                    val payload = withContext(Dispatchers.IO) {
+                        repository.getUserFavoritesWithPagination(username, page, cursorUrl)
+                    }
+                    scannedPages = page
+                    payload.submissions.forEach { sub ->
+                        if (sub.id.isNotBlank()) {
+                            val cachedRich = peekSubmission(sub.id)
+                            collected[sub.id.trim()] = if (cachedRich != null && cachedRich.tags.isNotEmpty()) {
+                                cachedRich
+                            } else {
+                                sub
+                            }
+                        }
+                    }
+                    _favoritesImportProgress.update {
+                        it.copy(
+                            pagesScanned = scannedPages,
+                            itemsFound = collected.size
+                        )
+                    }
+                    if (!payload.hasNext || payload.nextUrl.isNullOrBlank() || payload.submissions.isEmpty()) {
+                        break
+                    }
+                    cursorUrl = payload.nextUrl
+                    delay(220L)
+                }
+
+                if (collected.isEmpty()) {
+                    _favoritesImportProgress.value = FavoritesImportProgress(
+                        isRunning = false,
+                        pagesScanned = scannedPages,
+                        maxPages = clampedPages,
+                        errorMessage = getApplication<Application>().getString(R.string.user_profile_import_favs_empty)
+                    )
+                    return@launch
+                }
+
+                // First persist all discovered favorites immediately so artists/titles/ratings take effect right away
+                var totalTouched = recommendationStore.importFavoritesBatch(collected.values.toList())
+                _favoritesImportProgress.update { it.copy(importedCount = collected.size) }
+
+                // Optionally enrich missing tags/species/themes for a polite cap of items
+                if (enrichTags) {
+                    val existingSeedsById = recommendationStore.snapshot()
+                        .mapNotNull { s -> s.submissionId?.trim()?.let { id -> id to s } }
+                        .toMap()
+                    val needsDetail = collected.values
+                        .filter { sub ->
+                            sub.tags.isEmpty() && existingSeedsById[sub.id.trim()]?.tags.isNullOrEmpty()
+                        }
+                        .take(MAX_FAV_IMPORT_TAG_ENRICH)
+                    if (needsDetail.isNotEmpty()) {
+                        _favoritesImportProgress.update {
+                            it.copy(detailsFetched = 0, detailsTotal = needsDetail.size)
+                        }
+                        val enrichedBuffer = ArrayList<Submission>(10)
+                        for ((idx, item) in needsDetail.withIndex()) {
+                            val detail = withContext(Dispatchers.IO) {
+                                runCatching { repository.getSubmission(item.id, loadStoryText = false) }.getOrNull()
+                            }
+                            if (detail != null) {
+                                cacheResolvedSubmission(detail)
+                                enrichedBuffer.add(detail)
+                            }
+                            if (enrichedBuffer.size >= 8 || idx == needsDetail.lastIndex) {
+                                if (enrichedBuffer.isNotEmpty()) {
+                                    totalTouched += recommendationStore.importFavoritesBatch(enrichedBuffer)
+                                    enrichedBuffer.clear()
+                                }
+                            }
+                            _favoritesImportProgress.update {
+                                it.copy(detailsFetched = idx + 1)
+                            }
+                            if (idx < needsDetail.lastIndex) delay(180L)
+                        }
+                    }
+                }
+
+                invalidateForYouAfterPreferenceEdit()
+                refreshProfileInsight()
+                _favoritesImportProgress.update {
+                    it.copy(
+                        isRunning = false,
+                        importedCount = maxOf(collected.size, totalTouched),
+                        completed = true,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _favoritesImportProgress.update { it.copy(isRunning = false) }
+                throw e
+            } catch (e: Exception) {
+                _favoritesImportProgress.update {
+                    it.copy(
+                        isRunning = false,
+                        errorMessage = formatFetchError(e)
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelFavoritesImport() {
+        favoritesImportJob?.cancel()
+        favoritesImportJob = null
+        _favoritesImportProgress.update { it.copy(isRunning = false) }
+        refreshProfileInsight()
+    }
+
+    fun resetFavoritesImportState() {
+        if (!_favoritesImportProgress.value.isRunning) {
+            _favoritesImportProgress.value = FavoritesImportProgress()
         }
     }
 

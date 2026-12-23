@@ -16,6 +16,8 @@ import com.furflix.app.data.model.GalleryPageRange
 import com.furflix.app.data.model.GalleryPaginationLogic
 import com.furflix.app.data.model.GalleryPaginationMode
 import com.furflix.app.data.model.GalleryPaginationState
+import com.furflix.app.data.model.GalleryPrependShift
+import com.furflix.app.data.model.GalleryScrollToPageRequest
 import com.furflix.app.data.model.SearchFilters
 import com.furflix.app.data.remote.CloudflareGate
 import com.furflix.app.data.remote.ScrapeThrottle
@@ -47,6 +49,10 @@ class GalleryPaginationController(
     private val cache: GalleryPageStore = GalleryPageCache.store,
     private val onPageApplied: (GalleryPagePayload) -> Unit,
     private val onPageAppended: ((GalleryPagePayload) -> Unit)? = null,
+    private val onPagePrepended: ((GalleryPagePayload) -> Unit)? = null,
+    private val isContinuousMode: () -> Boolean = {
+        com.furflix.app.data.repository.FurRepository.getInstance(context).autoAppendNextPageState.value
+    },
     private val onLoadingChanged: (Boolean) -> Unit = {},
     private val onPageLoadError: (Throwable) -> Unit = {},
     private val onFirstPageFetchedFromNetwork: ((GalleryPagePayload) -> Unit)? = null
@@ -77,6 +83,12 @@ class GalleryPaginationController(
 
         /** 自动衔接下一页失败（保留当前已加载列表，可直接重试追加） */
         data object AppendNextPage : FailedAction
+
+        /** 连页模式下向前跳页拼接失败（保留已拼接进度，可直接重试继续补齐至目标页） */
+        data class StitchForward(val targetPage: Int) : FailedAction
+
+        /** 连页模式下向上补齐上一页失败 */
+        data object PrependPrevPage : FailedAction
     }
 
     private var activePage = 1
@@ -86,7 +98,12 @@ class GalleryPaginationController(
     private val seenSubmissionIds = LinkedHashSet<String>()
     private var isPageLoading = false
     private var isAppendingNextPage = false
+    private var isPrependingPrevPage = false
     private var replaceEpoch = 0
+    private var scrollToPageSeq = 0
+    private var scrollToPageRequest: GalleryScrollToPageRequest? = null
+    private var prependShiftSeq = 0
+    private var prependShift: GalleryPrependShift? = null
     private var reachedEndAtPage: Int? = null
     private var isJumping = false
     private var jumpCurrentStep = 0
@@ -145,7 +162,10 @@ class GalleryPaginationController(
         seenSubmissionIds.clear()
         isPageLoading = false
         isAppendingNextPage = false
+        isPrependingPrevPage = false
         replaceEpoch++
+        scrollToPageRequest = null
+        prependShift = null
         reachedEndAtPage = null
         isJumping = false
         jumpCurrentStep = 0
@@ -190,6 +210,34 @@ class GalleryPaginationController(
         }
     }
 
+    private fun prependStitchedRange(payload: GalleryPagePayload): Pair<GalleryPagePayload, Int> {
+        val localSeen = HashSet<String>()
+        val newSubs = payload.submissions.filter { it.id !in seenSubmissionIds && localSeen.add(it.id) }
+        if (newSubs.isEmpty()) return payload.copy(submissions = emptyList()) to 0
+        val hadExisting = stitchedRanges.isNotEmpty()
+        val prevIds = seenSubmissionIds.toList()
+        seenSubmissionIds.clear()
+        newSubs.forEach { seenSubmissionIds.add(it.id) }
+        prevIds.forEach { seenSubmissionIds.add(it) }
+        val delta = newSubs.size
+        for (i in stitchedRanges.indices) {
+            val r = stitchedRanges[i]
+            stitchedRanges[i] = r.copy(startIndex = r.startIndex + delta)
+        }
+        stitchedRanges.add(0, GalleryPageRange(payload.page, 0, delta))
+        loadedStartPage = payload.page.coerceAtMost(loadedStartPage)
+        val addedLazyEntries = delta + if (hadExisting) 1 else 0
+        return payload.copy(submissions = newSubs) to addedLazyEntries
+    }
+
+    private fun isPageStitched(page: Int): Boolean = stitchedRanges.any { it.page == page }
+
+    private fun requestScrollToPage(page: Int) {
+        visiblePage = page.coerceIn(loadedStartPage.coerceAtMost(activePage), activePage.coerceAtLeast(1))
+        scrollToPageRequest = GalleryScrollToPageRequest(++scrollToPageSeq, page)
+        emitState()
+    }
+
     fun hasCachedPage(contextKey: String, page: Int): Boolean =
         contextKey.isNotEmpty() && cache.getPage(contextKey, page) != null
 
@@ -208,7 +256,10 @@ class GalleryPaginationController(
         cancelCurrentPageWarmInternal()
         pageJob?.cancel()
         isAppendingNextPage = false
+        isPrependingPrevPage = false
         isPageLoading = false
+        scrollToPageRequest = null
+        prependShift = null
         preloadError = null
         reachedEndByPreload = false
         val inserted = cache.prependFreshPageAndShift(ctxKey, freshPayload.copy(page = 1))
@@ -269,6 +320,9 @@ class GalleryPaginationController(
         cancelCurrentPageWarmInternal()
         pageJob?.cancel()
         isAppendingNextPage = false
+        isPrependingPrevPage = false
+        scrollToPageRequest = null
+        prependShift = null
         preloadError = null
 
         val targetPage = GalleryPaginationLogic.clampJumpPage(page)
@@ -385,11 +439,15 @@ class GalleryPaginationController(
 
     fun nextPage() {
         val st = _state.value
-        if (st.isPageLoading || st.isAppendingNextPage) return
+        if (st.isPageLoading || st.isAppendingNextPage || st.isPrependingPrevPage) return
         val basePage = st.displayPage
         val targetPage = basePage + 1
         if (targetPage > st.currentPage && !st.hasNext && cache.getPage(currentContextKey, targetPage) == null) return
-        loadPage(targetPage, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+        if (isContinuousMode() && onPageAppended != null && stitchedRanges.isNotEmpty()) {
+            navigateContinuousToPage(targetPage)
+        } else {
+            loadPage(targetPage, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+        }
     }
 
     /**
@@ -493,13 +551,328 @@ class GalleryPaginationController(
     fun prevPage() {
         val st = _state.value
         val basePage = st.displayPage
-        if (st.isPageLoading || basePage <= 1) return
-        loadPage(basePage - 1, forceNetwork = false)
+        if (st.isPageLoading || st.isAppendingNextPage || st.isPrependingPrevPage || basePage <= 1) return
+        val targetPage = basePage - 1
+        if (isContinuousMode() && onPageAppended != null && stitchedRanges.isNotEmpty()) {
+            navigateContinuousToPage(targetPage)
+        } else {
+            loadPage(targetPage, forceNetwork = false)
+        }
     }
 
     fun jumpToPage(requestedPage: Int) {
         val target = GalleryPaginationLogic.clampJumpPage(requestedPage)
-        loadPage(target, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+        val st = _state.value
+        if (st.isPageLoading || st.isAppendingNextPage || st.isPrependingPrevPage) return
+        if (isContinuousMode() && onPageAppended != null && stitchedRanges.isNotEmpty()) {
+            navigateContinuousToPage(target)
+        } else {
+            loadPage(target, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+        }
+    }
+
+    /**
+     * 连页模式下的页码管理器导航：
+     * - 目标页已在当前拼接区间内：直接定位滚动到该页，绝不销毁前/后已拼接页；
+     * - 目标页在尾部之后且跨度合理（或游标链本就须顺次步进）：保留前序所有页，逐页补齐拼接到目标页并滚至目标页；
+     * - 目标页在头部之前且提供 [onPagePrepended]：向前补齐拼接并滚至目标页，保留后序页；
+     * - 极大跨度跳跃（> [MAX_CONTINUOUS_STITCH_JUMP]）：落地目标页后由向上滚顶自动补齐旧页承接连页体验。
+     */
+    private fun navigateContinuousToPage(targetPage: Int) {
+        if (isPageStitched(targetPage)) {
+            preloadError = null
+            requestScrollToPage(targetPage)
+            return
+        }
+        when {
+            targetPage > activePage -> {
+                val gap = targetPage - activePage
+                val maxGap = if (currentMode == GalleryPaginationMode.CURSOR) {
+                    MAX_CURSOR_CONTINUOUS_STITCH_JUMP
+                } else {
+                    MAX_CONTINUOUS_STITCH_JUMP
+                }
+                if (gap <= maxGap) {
+                    stitchForwardToPage(targetPage)
+                } else {
+                    loadPage(targetPage, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+                }
+            }
+            targetPage < loadedStartPage -> {
+                val gap = loadedStartPage - targetPage
+                if (onPagePrepended != null && gap <= MAX_CONTINUOUS_STITCH_JUMP) {
+                    stitchBackwardToPage(targetPage)
+                } else {
+                    loadPage(targetPage, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+                }
+            }
+            else -> {
+                // 目标页介于 loadedStartPage 与 activePage 之间但本页恰巧为空/无新条目，定位至最近已拼接页
+                val nearest = stitchedRanges.minByOrNull { kotlin.math.abs(it.page - targetPage) }?.page ?: activePage
+                requestScrollToPage(nearest)
+            }
+        }
+    }
+
+    private fun stitchForwardToPage(targetPage: Int) {
+        val appendHandler = onPageAppended ?: run {
+            loadPage(targetPage, forceNetwork = false, preserveCurrentOnEmptyJump = true)
+            return
+        }
+        val ctxKey = currentContextKey
+        val fetcher = currentFetcher ?: return
+        if (ctxKey.isEmpty() || isPageLoading || isAppendingNextPage || isPrependingPrevPage) return
+
+        cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
+        pageJob?.cancel()
+        preloadError = null
+        lastFailedAction = null
+
+        val steps = (targetPage - activePage).coerceAtLeast(1)
+        AppLog.info("GalleryPager", "Continuous stitch forward from=$activePage to=$targetPage ctx=${ctxKey.take(64)}")
+        pageJob = scope.launch {
+            isAppendingNextPage = true
+            isJumping = steps > 1
+            jumpTotalSteps = steps
+            jumpCurrentStep = 0
+            emitState()
+            var networkFetchedAny = false
+            try {
+                while (activePage < targetPage) {
+                    if (ctxKey != currentContextKey) return@launch
+                    val nextPageNum = activePage + 1
+                    val cached = cache.getPage(ctxKey, nextPageNum)
+                    val payload = if (cached != null) {
+                        cached.toPayload()
+                    } else {
+                        if (networkFetchedAny) delay(CURSOR_STEP_THROTTLE_MS)
+                        val cursorUrl = if (currentMode == GalleryPaginationMode.CURSOR && nextPageNum > 1) {
+                            resolveCursorForPage(ctxKey, nextPageNum, fetcher)
+                        } else {
+                            null
+                        }
+                        if (currentMode == GalleryPaginationMode.CURSOR && nextPageNum > 1 && cursorUrl == null) {
+                            reachedEndAtPage = activePage
+                            reachedEndByPreload = true
+                            preloadError = context.getString(R.string.gallery_pager_end_reached_at, activePage)
+                            break
+                        }
+                        val fetched = awaitPageFetch(nextPageNum, cursorUrl, fetcher)
+                        networkFetchedAny = true
+                        if (ctxKey != currentContextKey) return@launch
+                        if (fetched.submissions.isEmpty() && !fetched.hasNext) {
+                            reachedEndAtPage = activePage
+                            reachedEndByPreload = true
+                            preloadError = context.getString(R.string.gallery_pager_page_empty, nextPageNum)
+                            break
+                        }
+                        cache.putVisitedPage(ctxKey, fetched)
+                        GalleryPageCache.persistAsync(context)
+                        fetched
+                    }
+
+                    activePage = payload.page
+                    cache.setActivePage(ctxKey, payload.page)
+                    if (!payload.hasNext) {
+                        reachedEndAtPage = payload.page
+                        reachedEndByPreload = true
+                    } else {
+                        val end = reachedEndAtPage
+                        if (end != null && end <= payload.page) reachedEndAtPage = null
+                    }
+                    appendStitchedRange(payload)
+                    appendHandler(payload)
+                    syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
+                    jumpCurrentStep++
+                    emitState()
+                    if (!payload.hasNext && activePage < targetPage) {
+                        preloadError = context.getString(R.string.gallery_pager_end_reached_at, payload.page)
+                        break
+                    }
+                }
+                if (ctxKey == currentContextKey) {
+                    val landedPage = targetPage.coerceAtMost(activePage)
+                    requestScrollToPage(landedPage)
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (ctxKey == currentContextKey) {
+                    AppLog.warning("GalleryPager", "Continuous stitch timed out target=$targetPage at=$activePage")
+                    lastFailedAction = FailedAction.StitchForward(targetPage)
+                    preloadError = context.getString(R.string.gallery_preload_error_timeout)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ctxKey == currentContextKey) {
+                    AppLog.warning("GalleryPager", "Continuous stitch failed target=$targetPage: ${e.javaClass.simpleName}: ${e.message}")
+                    lastFailedAction = FailedAction.StitchForward(targetPage)
+                    preloadError = formatError(e)
+                }
+            } finally {
+                if (ctxKey == currentContextKey) {
+                    isAppendingNextPage = false
+                    isJumping = false
+                    jumpCurrentStep = 0
+                    jumpTotalSteps = 0
+                    emitState()
+                }
+            }
+        }
+    }
+
+    private fun stitchBackwardToPage(targetPage: Int) {
+        val prependHandler = onPagePrepended ?: run {
+            loadPage(targetPage, forceNetwork = false)
+            return
+        }
+        val ctxKey = currentContextKey
+        val fetcher = currentFetcher ?: return
+        if (ctxKey.isEmpty() || isPageLoading || isAppendingNextPage || isPrependingPrevPage) return
+
+        cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
+        pageJob?.cancel()
+        preloadError = null
+        lastFailedAction = null
+
+        val steps = (loadedStartPage - targetPage).coerceAtLeast(1)
+        pageJob = scope.launch {
+            isPrependingPrevPage = true
+            isJumping = steps > 1
+            jumpTotalSteps = steps
+            jumpCurrentStep = 0
+            emitState()
+            var networkFetchedAny = false
+            try {
+                while (loadedStartPage > targetPage && loadedStartPage > 1) {
+                    if (ctxKey != currentContextKey) return@launch
+                    val prevPageNum = loadedStartPage - 1
+                    val payload = fetchOrGetPageForPrepend(ctxKey, prevPageNum, fetcher, networkFetchedAny)
+                    if (payload == null) break
+                    if (cache.getPage(ctxKey, prevPageNum) == null) networkFetchedAny = true
+                    if (ctxKey != currentContextKey) return@launch
+                    val (dedupedPayload, _) = prependStitchedRange(payload)
+                    if (dedupedPayload.submissions.isNotEmpty()) {
+                        prependHandler(dedupedPayload)
+                    } else {
+                        loadedStartPage = prevPageNum.coerceAtMost(loadedStartPage)
+                    }
+                    syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
+                    jumpCurrentStep++
+                    emitState()
+                }
+                if (ctxKey == currentContextKey) {
+                    requestScrollToPage(targetPage.coerceAtLeast(loadedStartPage))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ctxKey == currentContextKey) {
+                    lastFailedAction = FailedAction.PrependPrevPage
+                    preloadError = formatError(e)
+                }
+            } finally {
+                if (ctxKey == currentContextKey) {
+                    isPrependingPrevPage = false
+                    isJumping = false
+                    jumpCurrentStep = 0
+                    jumpTotalSteps = 0
+                    emitState()
+                }
+            }
+        }
+    }
+
+    /**
+     * 连页模式下向上滚近顶部时自动无缝补齐 `loadedStartPage - 1` 到列表前端，并下发位移补偿避免视口跳动。
+     */
+    fun prependPrevPage() {
+        val prependHandler = onPagePrepended ?: return
+        val ctxKey = currentContextKey
+        val fetcher = currentFetcher ?: return
+        if (ctxKey.isEmpty() || loadedStartPage <= 1 || isPageLoading || isAppendingNextPage || isPrependingPrevPage) return
+
+        val targetPage = loadedStartPage - 1
+        preloadError = null
+        val cached = cache.getPage(ctxKey, targetPage)
+        if (cached != null) {
+            val payload = cached.toPayload()
+            val (dedupedPayload, addedEntries) = prependStitchedRange(payload)
+            if (dedupedPayload.submissions.isNotEmpty()) {
+                prependHandler(dedupedPayload)
+                if (addedEntries > 0) {
+                    prependShift = GalleryPrependShift(++prependShiftSeq, addedEntries)
+                }
+            } else {
+                loadedStartPage = targetPage
+            }
+            emitState()
+            syncExistingCachedThumbsAsync(ctxKey, targetPage, payload.submissions)
+            return
+        }
+
+        cancelPreloadInternal()
+        cancelCurrentPageWarmInternal()
+        pageJob = scope.launch {
+            isPrependingPrevPage = true
+            lastFailedAction = null
+            emitState()
+            try {
+                val payload = fetchOrGetPageForPrepend(ctxKey, targetPage, fetcher, throttle = false)
+                if (ctxKey != currentContextKey || payload == null) return@launch
+                val (dedupedPayload, addedEntries) = prependStitchedRange(payload)
+                if (dedupedPayload.submissions.isNotEmpty()) {
+                    prependHandler(dedupedPayload)
+                    if (addedEntries > 0) {
+                        prependShift = GalleryPrependShift(++prependShiftSeq, addedEntries)
+                    }
+                } else {
+                    loadedStartPage = targetPage
+                }
+                syncExistingCachedThumbsAsync(ctxKey, payload.page, payload.submissions)
+            } catch (e: TimeoutCancellationException) {
+                if (ctxKey == currentContextKey) {
+                    lastFailedAction = FailedAction.PrependPrevPage
+                    preloadError = context.getString(R.string.gallery_preload_error_timeout)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ctxKey == currentContextKey) {
+                    lastFailedAction = FailedAction.PrependPrevPage
+                    preloadError = formatError(e)
+                }
+            } finally {
+                if (ctxKey == currentContextKey) {
+                    isPrependingPrevPage = false
+                    emitState()
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchOrGetPageForPrepend(
+        ctxKey: String,
+        targetPage: Int,
+        fetcher: suspend (page: Int, cursorUrl: String?) -> GalleryPagePayload,
+        throttle: Boolean
+    ): GalleryPagePayload? {
+        cache.getPage(ctxKey, targetPage)?.let { return it.toPayload() }
+        if (throttle) delay(CURSOR_STEP_THROTTLE_MS)
+        val cursorUrl = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1) {
+            resolveCursorForPage(ctxKey, targetPage, fetcher)
+        } else {
+            null
+        }
+        val fetched = if (currentMode == GalleryPaginationMode.CURSOR && targetPage > 1 && cursorUrl == null) {
+            walkCursorToTargetPage(ctxKey, targetPage, fetcher)
+        } else {
+            awaitPageFetch(targetPage, cursorUrl, fetcher)
+        }
+        cache.putVisitedPage(ctxKey, fetched)
+        GalleryPageCache.persistAsync(context)
+        return fetched
     }
 
     fun retryLastFailure() {
@@ -512,6 +885,8 @@ class GalleryPaginationController(
             is FailedAction.Preload -> preloadNextPages(action.count)
             FailedAction.WarmCurrentPage -> preloadCurrentPage()
             FailedAction.AppendNextPage -> appendNextPage()
+            is FailedAction.StitchForward -> stitchForwardToPage(action.targetPage)
+            FailedAction.PrependPrevPage -> prependPrevPage()
             null -> loadPage(activePage, forceNetwork = true)
         }
     }
@@ -855,7 +1230,10 @@ class GalleryPaginationController(
         activePage = 1
         loadedStartPage = 1
         isAppendingNextPage = false
+        isPrependingPrevPage = false
         replaceEpoch++
+        scrollToPageRequest = null
+        prependShift = null
         reachedEndAtPage = null
         reachedEndByPreload = false
         preloadError = null
@@ -1028,7 +1406,7 @@ class GalleryPaginationController(
         val cachedCount = if (ctxKey.isNotEmpty()) cache.getCachedWorksCount(ctxKey) else 0
         val endPage = reachedEndAtPage
         val hasNext = (currentEntry?.hasNext ?: false) && (endPage == null || activePage < endPage)
-        val hasPrev = activePage > 1
+        val hasPrev = activePage > 1 || visiblePage > 1
 
         _state.value = GalleryPaginationState(
             contextKey = ctxKey,
@@ -1041,7 +1419,10 @@ class GalleryPaginationController(
             hasPrev = hasPrev,
             isPageLoading = isPageLoading,
             isAppendingNextPage = isAppendingNextPage,
+            isPrependingPrevPage = isPrependingPrevPage,
             replaceEpoch = replaceEpoch,
+            scrollToPageRequest = scrollToPageRequest,
+            prependShift = prependShift,
             isJumping = isJumping,
             jumpCurrentStep = jumpCurrentStep,
             jumpTotalSteps = jumpTotalSteps,
@@ -1088,6 +1469,8 @@ class GalleryPaginationController(
     companion object {
         private const val PRELOAD_PAGE_THROTTLE_MS = 220L
         private const val CURSOR_STEP_THROTTLE_MS = 140L
+        internal const val MAX_CONTINUOUS_STITCH_JUMP = 12
+        internal const val MAX_CURSOR_CONTINUOUS_STITCH_JUMP = 20
 
         /**
          * 单页抓取上限（2026-11-30 由 18s 收紧）。

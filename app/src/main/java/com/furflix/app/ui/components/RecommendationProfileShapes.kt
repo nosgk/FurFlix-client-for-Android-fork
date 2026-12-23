@@ -482,20 +482,25 @@ fun HeroChartModeToggle(
     }
 }
 
-/** Iconic Material 3 Expressive sine-wave squiggle divider with gentle continuous wave flow. */
+/** Material 3 Expressive sine-wave divider that ripples briefly on reveal, then settles into a clean straight line. */
 @Composable
 fun WavyDivider(color: Color, modifier: Modifier = Modifier) {
-    val infinite = rememberInfiniteTransition(label = "wavyDividerFlow")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
-        label = "wavyDividerPhase"
-    )
+    val (phase, ampScale) = rememberEntranceWaveState(rippleDurationMs = 1500, settleDurationMs = 850)
     val path = remember { Path() }
     Canvas(modifier = modifier.fillMaxWidth().height(10.dp)) {
         val midY = size.height / 2f
-        val amp = 3.dp.toPx()
+        val sw = 1.6.dp.toPx()
+        val amp = 3.dp.toPx() * ampScale
+        if (amp <= 0.08f) {
+            drawLine(
+                color = color,
+                start = Offset(0f, midY),
+                end = Offset(size.width, midY),
+                strokeWidth = sw,
+                cap = StrokeCap.Round
+            )
+            return@Canvas
+        }
         val waveLen = 14.dp.toPx()
         path.reset()
         var x = 0f
@@ -504,7 +509,7 @@ fun WavyDivider(color: Color, modifier: Modifier = Modifier) {
             if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
             x += 2.2f
         }
-        drawPath(path, color = color, style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(path, color = color, style = Stroke(width = sw, cap = StrokeCap.Round))
     }
 }
 

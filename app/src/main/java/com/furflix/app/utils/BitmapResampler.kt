@@ -54,4 +54,56 @@ object BitmapResampler {
             Bitmap.createBitmap(out, outWidth, outHeight, Bitmap.Config.ARGB_8888)
         }.getOrNull()
     }
+
+    /**
+     * 亚像素精确区域重采样：自动在源图上额外读取卷积核支持半径边界（消除瓦片接缝和截断错位），
+     * 按小数源坐标 `[srcLeft, srcLeft + srcWidth)` × `[srcTop, srcTop + srcHeight)` 重采样为
+     * [outWidth]×[outHeight]。
+     */
+    fun resampleSubpixel(
+        src: Bitmap,
+        srcLeft: Double,
+        srcTop: Double,
+        srcWidth: Double,
+        srcHeight: Double,
+        outWidth: Int,
+        outHeight: Int,
+        algo: Int
+    ): Bitmap? {
+        if (src.isRecycled) return null
+        if (srcWidth <= 0.0 || srcHeight <= 0.0 || outWidth <= 0 || outHeight <= 0) return null
+        val support = ResamplePlan.support(algo)
+        val scaleX = (srcWidth / outWidth).coerceAtLeast(1.0)
+        val scaleY = (srcHeight / outHeight).coerceAtLeast(1.0)
+        val padX = kotlin.math.ceil(support * scaleX).toInt() + 2
+        val padY = kotlin.math.ceil(support * scaleY).toInt() + 2
+
+        val cropLeft = (kotlin.math.floor(srcLeft).toInt() - padX).coerceIn(0, (src.width - 1).coerceAtLeast(0))
+        val cropTop = (kotlin.math.floor(srcTop).toInt() - padY).coerceIn(0, (src.height - 1).coerceAtLeast(0))
+        val cropRight = (kotlin.math.ceil(srcLeft + srcWidth).toInt() + padX).coerceIn(cropLeft + 1, src.width)
+        val cropBottom = (kotlin.math.ceil(srcTop + srcHeight).toInt() + padY).coerceIn(cropTop + 1, src.height)
+        val cropW = cropRight - cropLeft
+        val cropH = cropBottom - cropTop
+        if (cropW <= 0 || cropH <= 0) return null
+
+        val srcPixels = IntArray(cropW * cropH)
+        runCatching { src.getPixels(srcPixels, 0, cropW, cropLeft, cropTop, cropW, cropH) }.getOrNull() ?: return null
+
+        val out = PixelResampler.resampleRegion(
+            srcPixels = srcPixels,
+            srcW = cropW,
+            srcH = cropH,
+            srcStartX = srcLeft - cropLeft,
+            srcStartY = srcTop - cropTop,
+            srcSpanX = srcWidth,
+            srcSpanY = srcHeight,
+            outW = outWidth,
+            outH = outHeight,
+            algo = algo
+        ) ?: return null
+
+        return runCatching {
+            Bitmap.createBitmap(out, outWidth, outHeight, Bitmap.Config.ARGB_8888)
+        }.getOrNull()
+    }
 }

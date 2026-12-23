@@ -351,7 +351,8 @@ fun UserProfileScreen(
         itemCount = displayedSubmissions.size,
         indexOffset = submissionsHeaderOffset,
         indexMap = userIndexMap,
-        onAppendNextPage = { viewModel.appendNextGalleryPage() }
+        onAppendNextPage = { viewModel.appendNextGalleryPage() },
+        onPrependPrevPage = { viewModel.prependPrevGalleryPage() }
     )
     com.furflix.app.ui.components.VisiblePageTrackerEffect(
         handle = timelineHandle,
@@ -581,8 +582,11 @@ fun UserProfileScreen(
                         lastGalleryReplaceEpoch = paginationState.replaceEpoch
                     }
                 }
+                val pullRefreshEnabled = !((selectedTab == UserViewModel.TAB_GALLERY || selectedTab == UserViewModel.TAB_FAVORITES) &&
+                    !favSearchActive && autoAppendNextPage && paginationState.loadedStartPage > 1)
                 PawPullRefreshBox(
                     isRefreshing = isLoading,
+                    enabled = pullRefreshEnabled,
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.fillMaxSize()
                 ) {

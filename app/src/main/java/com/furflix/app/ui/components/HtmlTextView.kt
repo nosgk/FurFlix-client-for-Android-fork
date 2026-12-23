@@ -10,8 +10,11 @@ import android.text.TextUtils
 import android.text.method.ArrowKeyMovementMethod
 import android.text.style.ClickableSpan
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.widget.TextView
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -49,6 +53,7 @@ import kotlin.math.min
 @Composable
 fun HtmlTextView(
     html: String,
+    modifier: Modifier = Modifier,
     onAuthorClick: (String) -> Unit = {},
     onNavigateToPost: (String) -> Unit = {},
     maxLines: Int = Int.MAX_VALUE,
@@ -115,8 +120,13 @@ fun HtmlTextView(
     }
 
     AndroidView(
+        modifier = modifier.fillMaxWidth(),
         factory = { ctx ->
-            TextView(ctx).apply {
+            FullWidthHtmlTextView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
                 textSize = 15f
@@ -137,9 +147,27 @@ fun HtmlTextView(
             if (textView.tag !== rendered) {
                 textView.tag = rendered
                 textView.text = rendered
+                textView.requestLayout()
             }
         }
     )
+}
+
+/**
+ * 占满父容器宽度的 TextView：防止在 Compose `AnimatedContent` / `animateContentSize` /
+ * `HorizontalPager` 过渡帧中以 `AT_MOST` 极窄宽度缓存单字竖排布局（偶发每行只显示一个字符）。
+ */
+private class FullWidthHtmlTextView(context: Context) : androidx.appcompat.widget.AppCompatTextView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val mode = View.MeasureSpec.getMode(widthMeasureSpec)
+        val size = View.MeasureSpec.getSize(widthMeasureSpec)
+        val effectiveWidthSpec = if (mode == View.MeasureSpec.AT_MOST && size > 0) {
+            View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+        } else {
+            widthMeasureSpec
+        }
+        super.onMeasure(effectiveWidthSpec, heightMeasureSpec)
+    }
 }
 
 /**

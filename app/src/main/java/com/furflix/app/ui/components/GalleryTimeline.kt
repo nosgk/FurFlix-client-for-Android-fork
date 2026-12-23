@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -417,16 +418,57 @@ fun AutoAppendNextPageEffect(
     indexOffset: Int = 0,
     indexMap: GalleryLayoutIndexMap? = null,
     threshold: Int = 6,
-    onAppendNextPage: () -> Unit
+    onAppendNextPage: () -> Unit,
+    onPrependPrevPage: (() -> Unit)? = null
 ) {
     val latestOnAppend by rememberUpdatedState(onAppendNextPage)
+    val latestOnPrepend by rememberUpdatedState(onPrependPrevPage)
     val latestItemCount by rememberUpdatedState(itemCount)
     val latestOffset by rememberUpdatedState(indexOffset)
     val latestIndexMap by rememberUpdatedState(indexMap)
     var lastTriggeredPage by remember(state.contextKey, state.replaceEpoch, enabled) {
         mutableIntStateOf(0)
     }
+    var lastHandledScrollRequestId by remember(state.contextKey) {
+        mutableIntStateOf(state.scrollToPageRequest?.requestId ?: 0)
+    }
+    var lastHandledPrependShiftId by remember(state.contextKey) {
+        mutableIntStateOf(state.prependShift?.shiftId ?: 0)
+    }
+    var lastTriggeredPrependStartPage by remember(state.contextKey, state.replaceEpoch, enabled) {
+        mutableIntStateOf(0)
+    }
 
+    // 1) 连页模式页码跳转/上翻/下翻后的精准滚动定位（等待 indexMap 与 Lazy 布局含目标页后执行一次）
+    val scrollReq = state.scrollToPageRequest
+    LaunchedEffect(active, scrollReq?.requestId, indexMap?.totalFeedEntries, itemCount) {
+        if (!active || scrollReq == null || scrollReq.requestId == lastHandledScrollRequestId) return@LaunchedEffect
+        val map = latestIndexMap
+        val targetLazyIdx = map?.firstLazyIndexForPage(scrollReq.targetPage) ?: return@LaunchedEffect
+        if (handle.totalCount <= targetLazyIdx) {
+            snapshotFlow { handle.totalCount }.first { it > targetLazyIdx }
+        }
+        lastHandledScrollRequestId = scrollReq.requestId
+        handle.scrollTo(targetLazyIdx, 0)
+    }
+
+    // 2) 连页模式向上补齐旧页后的视口锚点补偿（等待布局计入新增项后再平移，保持当前卡片不动）
+    val prependShift = state.prependShift
+    LaunchedEffect(active, prependShift?.shiftId, itemCount) {
+        if (!active || prependShift == null || prependShift.shiftId == lastHandledPrependShiftId) return@LaunchedEffect
+        if (prependShift.addedLazyEntries > 0) {
+            val minTotal = prependShift.addedLazyEntries + latestOffset
+            if (handle.totalCount < minTotal) {
+                snapshotFlow { handle.totalCount }.first { it >= minTotal }
+            }
+            val nextIdx = (handle.firstVisibleIndex + prependShift.addedLazyEntries)
+                .coerceIn(0, (handle.totalCount - 1).coerceAtLeast(0))
+            handle.scrollTo(nextIdx, handle.firstVisibleOffset)
+            lastHandledPrependShiftId = prependShift.shiftId
+        }
+    }
+
+    // 3) 滚近列表底部自动无缝衔接下一页
     LaunchedEffect(
         enabled,
         active,
@@ -435,12 +477,13 @@ fun AutoAppendNextPageEffect(
         state.hasNext,
         state.isPageLoading,
         state.isAppendingNextPage,
+        state.isPrependingPrevPage,
         state.preloadError,
         state.replaceEpoch,
         itemCount
     ) {
         if (!enabled || !active || !state.hasNext || state.isPageLoading ||
-            state.isAppendingNextPage || state.preloadError != null || itemCount <= 0
+            state.isAppendingNextPage || state.isPrependingPrevPage || state.preloadError != null || itemCount <= 0
         ) {
             return@LaunchedEffect
         }
@@ -461,6 +504,40 @@ fun AutoAppendNextPageEffect(
             if (lastSubIdx >= triggerAt && lastTriggeredPage != state.currentPage) {
                 lastTriggeredPage = state.currentPage
                 latestOnAppend()
+            }
+        }
+    }
+
+    // 4) 大跨度跳页后 loadedStartPage > 1 时，向上滑近顶部自动补齐上一页，不破坏连页体验
+    val pendingPrependShift = state.prependShift != null && state.prependShift.shiftId != lastHandledPrependShiftId
+    LaunchedEffect(
+        enabled,
+        active,
+        state.contextKey,
+        state.loadedStartPage,
+        state.isPageLoading,
+        state.isAppendingNextPage,
+        state.isPrependingPrevPage,
+        state.preloadError,
+        state.replaceEpoch,
+        pendingPrependShift,
+        itemCount
+    ) {
+        if (!enabled || !active || state.loadedStartPage <= 1 || latestOnPrepend == null ||
+            pendingPrependShift ||
+            state.isPageLoading || state.isAppendingNextPage || state.isPrependingPrevPage ||
+            state.preloadError != null || itemCount <= 0
+        ) {
+            return@LaunchedEffect
+        }
+        if (lastTriggeredPrependStartPage == state.loadedStartPage) return@LaunchedEffect
+        snapshotFlow {
+            handle.firstVisibleIndex to handle.totalCount
+        }.distinctUntilChanged().collect { (firstIdx, total) ->
+            if (total <= 0) return@collect
+            if (firstIdx <= latestOffset + 2 && lastTriggeredPrependStartPage != state.loadedStartPage) {
+                lastTriggeredPrependStartPage = state.loadedStartPage
+                latestOnPrepend?.invoke()
             }
         }
     }

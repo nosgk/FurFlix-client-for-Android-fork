@@ -198,20 +198,24 @@ class MainActivity : AppCompatActivity() {
     private fun applySystemWallpaperWindowMode(enabled: Boolean) {
         val win = window ?: return
         runCatching {
+            // Never call setTranslucent(true): that sets occludesParent=false in ActivityTaskManager,
+            // leaving the Launcher Activity (and all desktop icons/widgets) visible behind our window.
+            // Keeping the Activity opaque while setting FLAG_SHOW_WALLPAPER + PixelFormat.TRANSLUCENT
+            // matches AOSP Theme.Wallpaper: Launcher is hidden and only the wallpaper surface renders behind us.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setTranslucent(false)
+            }
             if (enabled) {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                win.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 win.setFormat(PixelFormat.TRANSLUCENT)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setTranslucent(true)
-                }
             } else {
                 win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
+                win.decorView.setBackgroundColor(android.graphics.Color.BLACK)
                 win.setFormat(PixelFormat.OPAQUE)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setTranslucent(false)
-                }
             }
         }
     }

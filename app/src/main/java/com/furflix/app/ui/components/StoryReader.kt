@@ -309,35 +309,43 @@ fun StoryReaderHeader(
 fun StoryParagraph(
     paragraph: String,
     entries: List<TranslationEntry>,
-    prefs: TranslationUiPrefs
+    prefs: TranslationUiPrefs,
+    bodyStyleOverride: androidx.compose.ui.text.TextStyle? = null,
+    translationStyleOverride: androidx.compose.ui.text.TextStyle? = null,
+    displayModeOverride: TranslationDisplayMode? = null
 ) {
-    val mode = prefs.displayMode(TranslationCategory.DESCRIPTION)
+    val mode = displayModeOverride ?: prefs.displayMode(TranslationCategory.DESCRIPTION)
     val states = entries.map { it.state.collectAsStateWithLifecycle().value }
     val allSuccess = states.isNotEmpty() && states.all { it is TranslationUiState.Success }
     val anyLoading = states.any { it is TranslationUiState.Loading }
     val failure = states.filterIsInstance<TranslationUiState.Failed>().firstOrNull()
     val showing = allSuccess && states.all { (it as TranslationUiState.Success).showing }
 
-    // 阅读排版：与详情页 HTML 正文同色系；行距放宽到 1.6 左右
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+    // 阅读排版：允许调用方（如自研文档阅读器）注入真实字号/字体/行距/主题色，使译文与原文同步响应排版调节
+    val bodyStyle = bodyStyleOverride ?: MaterialTheme.typography.bodyLarge.copy(
         lineHeight = 26.sp,
         color = Color(0xFFE0E0E0)
     )
+    val transStyle = translationStyleOverride ?: bodyStyle.copy(
+        color = if (bodyStyleOverride != null) bodyStyle.color.copy(alpha = 0.85f) else SubtleGray
+    )
 
     Column {
-        if (!(allSuccess && showing && mode == TranslationDisplayMode.TRANSLATION_ONLY)) {
+        if (paragraph.isNotEmpty() && !(allSuccess && showing && mode == TranslationDisplayMode.TRANSLATION_ONLY)) {
             Text(text = paragraph, style = bodyStyle)
         }
-        if (prefs.enabled) {
+        if (prefs.enabled || displayModeOverride != null) {
             when {
-                anyLoading && !allSuccess -> Text("…", style = bodyStyle.copy(color = MutedText))
+                anyLoading && !allSuccess -> Text("…", style = transStyle.copy(color = transStyle.color.copy(alpha = 0.55f)))
                 allSuccess && showing -> {
                     val translated = entries.mapIndexed { i, _ ->
                         (states[i] as TranslationUiState.Success).translated
                     }.joinToString(" ").trim()
                     if (translated.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(text = translated, style = bodyStyle.copy(color = SubtleGray))
+                        if (paragraph.isNotEmpty() && mode != TranslationDisplayMode.TRANSLATION_ONLY) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Text(text = translated, style = transStyle)
                     }
                 }
                 failure != null -> {

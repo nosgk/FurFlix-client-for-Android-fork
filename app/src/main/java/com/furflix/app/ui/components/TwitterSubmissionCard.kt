@@ -298,10 +298,16 @@ fun TwitterSubmissionCard(
         with(density) { mediaLayout.mediaHeightDp.dp.toPx() }
     }
     val quality = LocalThumbnailQuality.current
-    val displayUrl = remember(submission.thumbnailUrl, mediaWidthPx, mediaHeightPx, quality) {
-        DynamicThumbnail(submission.thumbnailUrl).bestThumbnailUrl(mediaWidthPx, mediaHeightPx, quality)
-    }
     val thumbFidelity = thumbnailFidelity()
+    val displayUrl = remember(submission.thumbnailUrl, mediaWidthPx, mediaHeightPx, quality, thumbFidelity) {
+        negotiateThumbnailUrl(
+            thumbnailUrl = submission.thumbnailUrl,
+            displayWidthPx = mediaWidthPx,
+            displayHeightPx = mediaHeightPx,
+            quality = quality,
+            thumbFidelity = thumbFidelity
+        )
+    }
     val galleryThumbCtx = LocalGalleryThumbContext.current
     val requestWidth = mediaWidthPx.toInt().coerceAtLeast(160)
     val requestHeight = mediaHeightPx.toInt().coerceAtLeast(140)

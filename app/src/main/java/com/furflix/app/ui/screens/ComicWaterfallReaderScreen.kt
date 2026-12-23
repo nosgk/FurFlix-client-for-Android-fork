@@ -63,8 +63,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import com.furflix.app.data.model.GalleryScrollAnchor
+import com.furflix.app.ui.components.GalleryScrollMemory
+import com.furflix.app.ui.components.SessionScrollMemory
+import com.furflix.app.ui.components.buildTimelineNodes
+import com.furflix.app.ui.components.lazyListHandle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -136,23 +142,36 @@ fun ComicWaterfallReaderScreen(
     val submissionDetails by viewModel.submissionDetails.collectAsState()
     val authorFeeds by viewModel.authorGalleryFeeds.collectAsState()
 
-    var refreshEpoch by remember(startPostId) { mutableIntStateOf(0) }
+    var refreshEpoch by rememberSaveable(startPostId) { mutableIntStateOf(0) }
 
     var resolveState by remember(startPostId) {
-        val initial = viewModel.peekSubmission(startPostId)
-        mutableStateOf(
-            ComicSeriesResolveState(
-                seriesTitle = initial?.title.orEmpty(),
-                author = initial?.author.orEmpty(),
-                pages = listOfNotNull(initial),
-                isResolving = true,
-                isStorySeries = initial?.let { ComicSeriesParser.isStorySubmission(it) } ?: false
+        val memHit = seriesCache.peekByPostId(startPostId)
+        if (memHit != null && memHit.pages.size >= 2) {
+            val enriched = memHit.pages.map { stub ->
+                viewModel.peekSubmission(stub.id) ?: stub
+            }
+            mutableStateOf(memHit.copy(pages = enriched))
+        } else {
+            val initial = viewModel.peekSubmission(startPostId)
+            mutableStateOf(
+                ComicSeriesResolveState(
+                    seriesTitle = initial?.title.orEmpty(),
+                    author = initial?.author.orEmpty(),
+                    pages = listOfNotNull(initial),
+                    isResolving = true,
+                    isStorySeries = initial?.let { ComicSeriesParser.isStorySubmission(it) } ?: false
+                )
             )
-        )
+        }
     }
 
     LaunchedEffect(startPostId, refreshEpoch) {
         val forceRefresh = refreshEpoch > 0
+        // If we already restored the full resolved series synchronously from memory cache (e.g.
+        // returning from PostDetailScreen), do not re-emit a 1-page intermediate state.
+        if (!forceRefresh && !resolveState.isResolving && resolveState.pages.size >= 2) {
+            return@LaunchedEffect
+        }
         val seedSub = viewModel.peekSubmission(startPostId)
         val authorSlug = seedSub?.authorUsername.orEmpty()
         val matchingFeedItems = if (authorSlug.isNotBlank()) {
@@ -171,7 +190,13 @@ fun ComicWaterfallReaderScreen(
             seriesCache = seriesCache,
             forceRefresh = forceRefresh
         ).collect { next ->
+            if (!forceRefresh && next.pages.size < resolveState.pages.size && next.isResolving) {
+                return@collect
+            }
             resolveState = next
+            if (next.pages.size >= 2) {
+                seriesCache.putMemorySnapshot(startPostId, next)
+            }
         }
     }
 
@@ -318,18 +343,50 @@ fun ComicWaterfallReaderScreen(
 
     // ── Image Comic Waterfall Reader Mode ────────────────────────────────────────────────
     val listState = rememberLazyListState()
-    var hasAlignedStart by remember(startPostId, refreshEpoch) { mutableStateOf(false) }
+    val comicGalleryKey = remember(startPostId) { "comic_series_$startPostId" }
+    val comicDetailSourceKey = remember(startPostId) { "comic_$startPostId" }
+    val rememberTimelinePosition by repository.rememberTimelinePositionState.collectAsState()
+    val savedPositions by repository.scrollPositionsState.collectAsState()
+    val positionsLoaded by repository.scrollPositionsLoaded.collectAsState()
+    var hasAlignedStart by rememberSaveable(startPostId, refreshEpoch) { mutableStateOf(false) }
 
-    // Scroll to the page the user came from once the series list settles
-    LaunchedEffect(pages.size, resolveState.isResolving) {
-        if (!hasAlignedStart && pages.size > 1) {
-            val startIdx = pages.indexOfFirst { it.id == startPostId }
-            if (startIdx > 0) {
-                listState.scrollToItem(startIdx)
-                if (!resolveState.isResolving) hasAlignedStart = true
-            } else if (!resolveState.isResolving) {
-                hasAlignedStart = true
+    val openComicPostDetail: (String) -> Unit = { targetId ->
+        hasAlignedStart = true
+        if (pages.isNotEmpty()) {
+            seriesCache.putMemorySnapshot(startPostId, resolveState)
+            val idx = listState.firstVisibleItemIndex.coerceAtLeast(0)
+            val offset = listState.firstVisibleItemScrollOffset.coerceAtLeast(0)
+            val anchor = GalleryScrollAnchor(idx, offset, pages.getOrNull(idx)?.id)
+            SessionScrollMemory.put(comicGalleryKey, anchor)
+            if (rememberTimelinePosition) {
+                scope.launch { repository.saveScrollAnchor(comicGalleryKey, anchor) }
             }
+        }
+        onOpenPostDetail(targetId)
+    }
+
+    // Scroll to the page the user came from once on initial entry (never override restored/remembered position)
+    LaunchedEffect(pages.size, resolveState.isResolving, rememberTimelinePosition, positionsLoaded) {
+        if (hasAlignedStart || pages.size <= 1) return@LaunchedEffect
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            hasAlignedStart = true
+            return@LaunchedEffect
+        }
+        if (rememberTimelinePosition) {
+            if (!positionsLoaded) return@LaunchedEffect
+            val savedAnchor = SessionScrollMemory.get(comicGalleryKey)
+                ?: GalleryScrollAnchor.decode(savedPositions[comicGalleryKey])
+            if (savedAnchor != null && (savedAnchor.index > 0 || savedAnchor.offsetPx > 0 || savedAnchor.anchorId != null)) {
+                hasAlignedStart = true
+                return@LaunchedEffect
+            }
+        }
+        val startIdx = pages.indexOfFirst { it.id == startPostId }
+        if (startIdx > 0) {
+            listState.scrollToItem(startIdx)
+            if (!resolveState.isResolving) hasAlignedStart = true
+        } else if (!resolveState.isResolving) {
+            hasAlignedStart = true
         }
     }
 
@@ -410,6 +467,17 @@ fun ComicWaterfallReaderScreen(
         } else {
             val topHudPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
             val bottomHudPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp
+            val comicTimelineHandle = remember(listState) { lazyListHandle(listState) }
+            val comicTimelineNodes = remember(pages) { buildTimelineNodes(pages) }
+            GalleryScrollMemory(
+                galleryKey = comicGalleryKey,
+                handle = comicTimelineHandle,
+                nodes = comicTimelineNodes,
+                submissions = pages,
+                resetEpoch = refreshEpoch,
+                detailSourceKey = comicDetailSourceKey,
+                modifier = Modifier.fillMaxSize()
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -432,9 +500,10 @@ fun ComicWaterfallReaderScreen(
                         submission = resolved,
                         isStartPage = resolved.id == startPostId,
                         onRequestZoom = { zoomedPage = resolved },
-                        onOpenDetail = { onOpenPostDetail(resolved.id) }
+                        onOpenDetail = { openComicPostDetail(resolved.id) }
                     )
                 }
+            }
             }
         }
 
@@ -551,7 +620,7 @@ fun ComicWaterfallReaderScreen(
                             )
                         }
                         pages.getOrNull(activeDisplayPageIndex)?.let { activePage ->
-                            IconButton(onClick = { onOpenPostDetail(activePage.id) }) {
+                            IconButton(onClick = { openComicPostDetail(activePage.id) }) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = stringResource(R.string.comic_reader_open_detail),

@@ -9,19 +9,25 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,7 +35,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,6 +116,8 @@ fun RecommendationProfileScreen(
     var selectedHighlight by rememberSaveable { mutableStateOf(ProfileCardHighlight.BRIEF) }
     var tagsInitialMode by rememberSaveable { mutableIntStateOf(0) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showImportFavoritesDialog by remember { mutableStateOf(false) }
+    val favoritesImportProgress by viewModel.favoritesImportProgress.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -251,6 +262,10 @@ fun RecommendationProfileScreen(
                                     onNavigateToTag = onNavigateToTag,
                                     onNavigateToUser = onNavigateToUser,
                                     onShareText = shareText,
+                                    onRequestImportFavorites = {
+                                        viewModel.resetFavoritesImportState()
+                                        showImportFavoritesDialog = true
+                                    },
                                     onRequestClear = { showClearDialog = true }
                                 )
                             }
@@ -325,6 +340,10 @@ fun RecommendationProfileScreen(
                                         onNavigateToTag = onNavigateToTag,
                                         onNavigateToUser = onNavigateToUser,
                                         onShareText = shareText,
+                                        onRequestImportFavorites = {
+                                            viewModel.resetFavoritesImportState()
+                                            showImportFavoritesDialog = true
+                                        },
                                         onRequestClear = { showClearDialog = true }
                                     )
                                 } else {
@@ -349,6 +368,21 @@ fun RecommendationProfileScreen(
                 }
             }
         }
+    }
+
+    if (showImportFavoritesDialog) {
+        ImportFavoritesProfileDialog(
+            progress = favoritesImportProgress,
+            palette = palette,
+            onStart = { pages, enrich -> viewModel.startImportFavoritesToProfile(pages, enrich) },
+            onCancel = { viewModel.cancelFavoritesImport() },
+            onDismiss = {
+                if (!favoritesImportProgress.isRunning) {
+                    viewModel.resetFavoritesImportState()
+                    showImportFavoritesDialog = false
+                }
+            }
+        )
     }
 
     if (showClearDialog) {
@@ -488,4 +522,196 @@ internal fun formatDwellSeconds(ms: Long): String {
     } else {
         stringResource(R.string.user_profile_dwell_sec, String.format(Locale.US, "%.1f", sec))
     }
+}
+
+@Composable
+private fun ImportFavoritesProfileDialog(
+    progress: MainViewModel.FavoritesImportProgress,
+    palette: ExpressiveProfilePalette,
+    onStart: (maxPages: Int, enrichTags: Boolean) -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedPages by rememberSaveable { mutableIntStateOf(3) }
+    var enrichTags by rememberSaveable { mutableStateOf(true) }
+
+    com.furflix.app.ui.glass.LiquidGlassAlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.cardHero,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textSecondary,
+        title = {
+            Text(
+                text = stringResource(R.string.user_profile_import_favs_title),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.user_profile_import_favs_desc),
+                    fontSize = 13.sp,
+                    color = palette.textSecondary,
+                    lineHeight = 19.sp
+                )
+
+                if (!progress.isRunning && !progress.completed) {
+                    Text(
+                        text = stringResource(R.string.user_profile_import_favs_pages_label),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(1, 3, 5, 10).forEach { count ->
+                            val selected = selectedPages == count
+                            Surface(
+                                onClick = { selectedPages = count },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) palette.accentStrong.copy(alpha = 0.18f) else palette.cardNeutral,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 0.75.dp,
+                                    color = if (selected) palette.accentStrong else palette.gridLine
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (count == 1) {
+                                        stringResource(R.string.user_profile_import_favs_page_single)
+                                    } else {
+                                        stringResource(R.string.user_profile_import_favs_page_option, count)
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) palette.accentStrong else palette.textPrimary,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { enrichTags = !enrichTags }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.user_profile_import_favs_enrich_tags),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.user_profile_import_favs_enrich_tags_desc),
+                                fontSize = 11.5.sp,
+                                color = palette.textSecondary,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        Switch(
+                            checked = enrichTags,
+                            onCheckedChange = { enrichTags = it }
+                        )
+                    }
+                }
+
+                if (progress.isRunning) {
+                    val statusText = if (progress.detailsTotal > 0) {
+                        stringResource(
+                            R.string.user_profile_import_favs_enriching,
+                            progress.detailsFetched,
+                            progress.detailsTotal
+                        )
+                    } else {
+                        stringResource(
+                            R.string.user_profile_import_favs_scanning,
+                            progress.pagesScanned.coerceAtLeast(1),
+                            progress.maxPages,
+                            progress.itemsFound
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.accentStrong
+                    )
+                    if (progress.detailsTotal > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (progress.detailsFetched.toFloat() / progress.detailsTotal.toFloat()).coerceIn(0f, 1f)
+                            },
+                            color = palette.accentStrong,
+                            trackColor = palette.barTrack,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = palette.accentStrong,
+                            trackColor = palette.barTrack,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (progress.completed) {
+                    Text(
+                        text = stringResource(R.string.user_profile_import_favs_done, progress.importedCount),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentStrong
+                    )
+                }
+
+                progress.errorMessage?.let { err ->
+                    Text(
+                        text = err,
+                        fontSize = 12.5.sp,
+                        color = palette.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                progress.isRunning -> {
+                    TextButton(onClick = onCancel) {
+                        Text(stringResource(R.string.action_cancel), color = palette.error, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                progress.completed -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_confirm), color = palette.accentStrong, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                else -> {
+                    TextButton(onClick = { onStart(selectedPages, enrichTags) }) {
+                        Text(
+                            stringResource(R.string.user_profile_import_favs_start),
+                            color = palette.accentStrong,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (!progress.isRunning && !progress.completed) {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_cancel), color = palette.textSecondary)
+                }
+            }
+        }
+    )
 }

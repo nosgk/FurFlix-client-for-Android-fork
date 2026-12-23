@@ -1,6 +1,8 @@
 package com.furflix.app.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -9,7 +11,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -43,7 +44,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
@@ -56,7 +56,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -79,7 +78,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -102,6 +100,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -113,30 +112,32 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.furflix.app.R
 import com.furflix.app.data.local.DocFileCache
+import com.furflix.app.data.local.ReaderFontItem
+import com.furflix.app.data.local.ReaderFontManager
+import com.furflix.app.data.local.ReaderPreferences
 import com.furflix.app.data.local.db.CompactBinaryCodec
 import com.furflix.app.data.local.db.DocReadingProgressEntity
 import com.furflix.app.data.local.db.FurFlixHistoryDatabase
 import com.furflix.app.data.repository.FurRepository
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.withContext
 import com.furflix.app.translate.data.StoryGranularity
 import com.furflix.app.translate.data.TranslationCategory
-import com.furflix.app.translate.data.TranslationDisplayMode
 import com.furflix.app.translate.data.TranslationSettings
+import com.furflix.app.translate.data.TranslationUiPrefs
 import com.furflix.app.translate.ui.DocumentTranslationSettingsDialog
 import com.furflix.app.translate.ui.TranslationEntry
 import com.furflix.app.translate.ui.TranslationUiState
 import com.furflix.app.translate.ui.rememberTranslationPrefs
-import com.furflix.app.ui.theme.BorderDark
 import com.furflix.app.ui.theme.MutedText
-import com.furflix.app.ui.theme.SubtleGray
 import com.furflix.app.utils.DocumentTextExtractor
 import com.furflix.app.utils.DocumentTextExtractor.DocumentBlock
 import com.furflix.app.utils.PdfTextExtractor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** 系列文档连续阅读的章节项。 */
@@ -148,80 +149,13 @@ data class DocumentChapterItem(
     val coverUrl: String? = null
 )
 
-/** 对标 ReadEra 的四套护眼阅读主题。 */
-private enum class ReaderTheme(
-    val bg: Color,
-    val surface: Color,
-    val text: Color,
-    val secondary: Color,
-    val divider: Color,
-    val labelRes: Int
-) {
-    NIGHT(
-        bg = Color(0xFF0A0A0D),
-        surface = Color(0xFF15161B),
-        text = Color(0xFFE2E2E6),
-        secondary = Color(0xFF8E919A),
-        divider = Color(0xFF262830),
-        labelRes = R.string.doc_theme_night
-    ),
-    TWILIGHT(
-        bg = Color(0xFF1E2229),
-        surface = Color(0xFF272C35),
-        text = Color(0xFFD9DEE7),
-        secondary = Color(0xFF9AA3B2),
-        divider = Color(0xFF353B47),
-        labelRes = R.string.doc_theme_twilight
-    ),
-    SEPIA(
-        bg = Color(0xFFF4ECD8),
-        surface = Color(0xFFE9DEC4),
-        text = Color(0xFF3B2F23),
-        secondary = Color(0xFF786754),
-        divider = Color(0xFFD5C7A8),
-        labelRes = R.string.doc_theme_sepia
-    ),
-    DAY(
-        bg = Color(0xFFFAFAFA),
-        surface = Color(0xFFEEEEEE),
-        text = Color(0xFF1C1C1E),
-        secondary = Color(0xFF66666B),
-        divider = Color(0xFFDDDDDF),
-        labelRes = R.string.doc_theme_day
-    )
-}
-
-private enum class ReaderLayoutMode { PAGED, SCROLL }
-
-/** 文档渲染单元：绑定文本块与翻译条目，或图片块。 */
-private sealed class RenderBlock {
-    data class TextBlock(
-        val text: String,
-        val isHeading: Boolean,
-        val headingLevel: Int,
-        val entries: List<TranslationEntry>,
-        val paragraphIndex: Int
-    ) : RenderBlock()
-
-    data class ImageBlock(
-        val bytes: ByteArray? = null,
-        val url: String? = null,
-        val caption: String = ""
-    ) : RenderBlock()
-}
-
-private data class ReaderPage(
-    val blocks: List<RenderBlock>,
-    val firstParagraphIndex: Int
-)
-
 /**
- * 自研全屏文档阅读器（对标 ReadEra 阅读体验）：
- * - 支持翻页阅读（HorizontalPager + 左/中/右三区点击翻页与控栏 + 沉浸式页眉页脚进度）与滚动阅读一键切换；
- * - 支持更多格式：txt / md / html / docx / odt / rtf / epub / fb2 / pdf；
- * - 图文混排：docx / odt / epub / fb2 / rtf / html / pdf 内嵌图片按原文位置展示，封面图首屏呈现，点击图片全屏放大；
- * - 四套护眼阅读主题（夜间/柔和灰/羊皮纸/日间）、字号与行距实时调节；
- * - 全文查找高亮、原生拖选复制、导出 .txt、逐段/逐句双语翻译与系列章节目录连续阅读。
+ * 自研全屏文档阅读器（UI 全面对齐 Apple Books）：
+ * - 六套 Apple Books 阅读主题（原始 / 安静 / 纸张 / 醒目 / 平静 / 专注）与悬浮极简控制条；
+ * - 五种阅读模式：单页翻页 / 双页阅读（中缝阴影对开）/ 连续滚动 / 段落聚焦模式 / 快读模式（RSVP ORP 聚焦 + Bionic 引导）；
+ * - 自带霞鹜文楷（LXGWWenKai-Medium.ttf），支持自由导入自定义 `.ttf`/`.otf` 字体；
+ * - 原文 / 双语对照 / 仅译文阅读器内一键切换，字体/字号/行距/粗体/对齐方式对原文与译文同步实时生效；
+ * - 支持 txt / md / html / docx / odt / rtf / epub / fb2 / pdf 图文混排、全文查找、导出与章节目录连续阅读。
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -249,15 +183,62 @@ fun DocumentViewerScreen(
         .collectAsState(initial = com.furflix.app.translate.data.TranslationConfig())
     val docOverride by settings.docOverrideFlow.collectAsState(initial = false)
 
-    // ReadEra 风格阅读偏好（会话内保持，切换章节不重置）
-    var layoutModeName by rememberSaveable { mutableStateOf(ReaderLayoutMode.PAGED.name) }
-    val layoutMode = runCatching { ReaderLayoutMode.valueOf(layoutModeName) }.getOrDefault(ReaderLayoutMode.PAGED)
-    var themeName by rememberSaveable { mutableStateOf(ReaderTheme.NIGHT.name) }
-    val readerTheme = runCatching { ReaderTheme.valueOf(themeName) }.getOrDefault(ReaderTheme.NIGHT)
-    var useSerifFont by rememberSaveable { mutableStateOf(false) }
-    val readerFontFamily = if (useSerifFont) FontFamily.Serif else FontFamily.SansSerif
-    var fontSizeSp by rememberSaveable { mutableFloatStateOf(17f) }
-    var lineHeightMult by rememberSaveable { mutableFloatStateOf(1.6f) }
+    // Persisted Apple Books reader preferences + custom TTF font registry
+    val persistedPrefs by remember(context) { ReaderFontManager.preferencesFlow(context) }
+        .collectAsState(initial = ReaderPreferences())
+    var optimisticPrefs by remember { mutableStateOf<ReaderPreferences?>(null) }
+    val readerPrefs = optimisticPrefs ?: persistedPrefs
+    LaunchedEffect(persistedPrefs) {
+        if (optimisticPrefs == persistedPrefs) optimisticPrefs = null
+    }
+    fun updateReaderPrefs(next: ReaderPreferences) {
+        optimisticPrefs = next
+        scope.launch { ReaderFontManager.savePreferences(context, next) }
+    }
+
+    var customFonts by remember { mutableStateOf<List<ReaderFontItem>>(emptyList()) }
+    LaunchedEffect(context) {
+        customFonts = withContext(Dispatchers.IO) { ReaderFontManager.listCustomFonts(context) }
+    }
+
+    val fontImportedTemplate = stringResource(R.string.doc_font_imported_toast)
+    val fontImportFailedText = stringResource(R.string.doc_font_import_failed)
+    val fontDeletedText = stringResource(R.string.doc_font_deleted_toast)
+
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = ReaderFontManager.importCustomFont(context, uri)
+            result.onSuccess { item ->
+                customFonts = withContext(Dispatchers.IO) { ReaderFontManager.listCustomFonts(context) }
+                updateReaderPrefs(readerPrefs.copy(fontId = item.id))
+                android.widget.Toast.makeText(
+                    context,
+                    String.format(fontImportedTemplate, item.displayName),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure {
+                android.widget.Toast.makeText(context, fontImportFailedText, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val readerTheme = remember(readerPrefs.themeName) { AppleBooksTheme.fromStored(readerPrefs.themeName) }
+    val layoutMode = remember(readerPrefs.layoutModeName) { ReaderLayoutMode.fromStored(readerPrefs.layoutModeName) }
+    val translationViewMode = remember(readerPrefs.translationViewMode) {
+        ReaderTranslationViewMode.fromStored(readerPrefs.translationViewMode)
+    }
+    val fastReadStyle = remember(readerPrefs.fastReadStyle) { FastReadSubStyle.fromStored(readerPrefs.fastReadStyle) }
+    val readerFontFamily = remember(readerPrefs.fontId, customFonts) {
+        ReaderFontManager.resolveFontFamily(context, readerPrefs.fontId)
+    }
+    val fontSizeSp = readerPrefs.fontSizeSp
+    val lineHeightMult = readerPrefs.lineHeightMult
+    val horizontalMarginDp = readerPrefs.horizontalMarginDp.dp
+    val boldText = readerPrefs.boldText || readerTheme.defaultBoldBoost
+    val justifyText = readerPrefs.justifyText
 
     // v3 数据库断点续读键（按 fileUrl 或 title 确定性映射到 64-bit ROWID）
     val progressKey = remember(fileUrl, title) {
@@ -389,16 +370,32 @@ fun DocumentViewerScreen(
         onDispose { allEntries.forEach { it.cancel() } }
     }
 
+    // Debounced translation completion tick so pagination & Fast Read re-measure cleanly once translations finish
+    var translationEpoch by remember(allEntries) { mutableIntStateOf(0) }
+    @OptIn(FlowPreview::class)
+    LaunchedEffect(allEntries) {
+        if (allEntries.isEmpty()) return@LaunchedEffect
+        allEntries.map { it.state }.merge()
+            .debounce(260L)
+            .collect {
+                translationEpoch++
+            }
+    }
+
     // 查找状态
     var findOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    var activeParagraphIndex by remember(progressKey) { mutableIntStateOf(0) }
     var matchCursor by remember { mutableIntStateOf(0) }
-    val matchRenderIndices = remember(renderBlocks, findQuery) {
+    val matchRenderIndices = remember(renderBlocks, findQuery, translationEpoch, translationViewMode) {
         val q = findQuery.trim()
         if (q.isEmpty()) emptyList()
         else renderBlocks.withIndex().mapNotNull { (idx, block) ->
-            if (block is RenderBlock.TextBlock && block.text.contains(q, ignoreCase = true)) idx else null
+            if (block is RenderBlock.TextBlock) {
+                val effective = resolveEffectiveParagraphText(block, translationViewMode)
+                if (block.text.contains(q, ignoreCase = true) || effective.contains(q, ignoreCase = true)) idx else null
+            } else null
         }
     }
 
@@ -411,6 +408,7 @@ fun DocumentViewerScreen(
     val allCopiedToast = stringResource(R.string.toast_document_full_copied)
     val txtSavedTemplate = stringResource(R.string.toast_document_txt_saved)
     val txtFailedText = stringResource(R.string.toast_document_txt_failed)
+    val decodedTitle = remember(title) { com.furflix.app.translate.data.HtmlEntities.decodeDisplayText(title) }
 
     BackHandler(enabled = previewImageBlock != null) { previewImageBlock = null }
 
@@ -418,39 +416,64 @@ fun DocumentViewerScreen(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val density = LocalDensity.current
             val textMeasurer = rememberTextMeasurer()
-            val viewportWidthPx = with(density) { (maxWidth - 40.dp).coerceAtLeast(220.dp).roundToPx() }
-            val viewportHeightPx = with(density) { (maxHeight - 148.dp).coerceAtLeast(240.dp).roundToPx() }
-            // ReadEra 级真像素精确断行分页（长段跨页自动无缝切分，零溢出）
+            val isDoublePage = layoutMode == ReaderLayoutMode.DOUBLE_PAGE
+            val effectiveDoubleOuter = horizontalMarginDp.coerceIn(10.dp, 26.dp)
+            val columnWidthPx = with(density) {
+                if (isDoublePage) {
+                    // Two columns + left/right outer margins + 12dp spine + 2*12dp inner gutters
+                    ((maxWidth - effectiveDoubleOuter * 2 - 36.dp) / 2f).coerceAtLeast(116.dp).roundToPx()
+                } else {
+                    (maxWidth - horizontalMarginDp * 2).coerceAtLeast(200.dp).roundToPx()
+                }
+            }
+            val viewportHeightPx = with(density) { (maxHeight - 156.dp).coerceAtLeast(220.dp).roundToPx() }
+            val effectivePageFontSp = if (isDoublePage && maxWidth < 520.dp) {
+                (fontSizeSp * 0.84f).coerceAtLeast(12f)
+            } else {
+                fontSizeSp
+            }
+
+            // 真像素精确断行分页（同步响应字体/字号/行距/页边距/粗体/单双页/翻译显示模式）
             val pages = remember(
                 renderBlocks,
-                viewportWidthPx,
+                columnWidthPx,
                 viewportHeightPx,
-                fontSizeSp,
+                effectivePageFontSp,
                 lineHeightMult,
-                useSerifFont
+                readerPrefs.fontId,
+                boldText,
+                translationViewMode,
+                translationEpoch
             ) {
                 paginateBlocksMeasured(
                     blocks = renderBlocks,
                     textMeasurer = textMeasurer,
-                    viewportWidthPx = viewportWidthPx,
+                    viewportWidthPx = columnWidthPx,
                     viewportHeightPx = viewportHeightPx,
-                    fontSizeSp = fontSizeSp,
+                    fontSizeSp = effectivePageFontSp,
                     lineHeightMult = lineHeightMult,
                     fontFamily = readerFontFamily,
-                    blockGapPx = with(density) { 12.dp.roundToPx() }
+                    boldText = boldText,
+                    translationMode = translationViewMode,
+                    blockGapPx = with(density) { (if (isDoublePage) 10.dp else 12.dp).roundToPx() }
                 )
             }
-            val pagerState = rememberPagerState(initialPage = 0, pageCount = { pages.size.coerceAtLeast(1) })
+            val spreadCount = remember(pages.size, isDoublePage) {
+                if (isDoublePage) ((pages.size + 1) / 2).coerceAtLeast(1) else pages.size.coerceAtLeast(1)
+            }
+            val pagerState = rememberPagerState(initialPage = 0, pageCount = { spreadCount })
 
             // 从 v3 数据库恢复上次阅读页码/滚动位置
-            LaunchedEffect(progressKey, pages.size, restoredProgress) {
+            LaunchedEffect(progressKey, pages.size, restoredProgress, isDoublePage) {
                 val saved = restoredProgress
                 if (!hasAppliedRestoredProgress && pages.isNotEmpty()) {
                     hasAppliedRestoredProgress = true
                     if (saved != null) {
-                        val targetPage = saved.pageIndex.coerceIn(0, pages.lastIndex)
-                        runCatching { pagerState.scrollToPage(targetPage) }
+                        val logicalPage = saved.pageIndex.coerceIn(0, pages.lastIndex)
+                        val targetPagerIdx = if (isDoublePage) (logicalPage / 2).coerceIn(0, spreadCount - 1) else logicalPage
+                        runCatching { pagerState.scrollToPage(targetPagerIdx) }
                         if (saved.scrollIndex > 0) {
+                            activeParagraphIndex = saved.scrollIndex
                             runCatching { listState.scrollToItem(saved.scrollIndex.coerceAtMost(renderBlocks.lastIndex.coerceAtLeast(0))) }
                         }
                     } else {
@@ -461,12 +484,15 @@ fun DocumentViewerScreen(
 
             // 阅读进度自动防抖落库 v3 数据库
             @OptIn(FlowPreview::class)
-            LaunchedEffect(progressKey, pages.size, currentChapterIndex) {
+            LaunchedEffect(progressKey, pages.size, currentChapterIndex, isDoublePage) {
                 if (pages.isEmpty()) return@LaunchedEffect
-                snapshotFlow { pagerState.currentPage to listState.firstVisibleItemIndex }
+                snapshotFlow {
+                    val logicalPg = if (isDoublePage) (pagerState.currentPage * 2).coerceAtMost(pages.lastIndex) else pagerState.currentPage
+                    Triple(logicalPg, listState.firstVisibleItemIndex, activeParagraphIndex)
+                }
                     .distinctUntilChanged()
                     .debounce(600L)
-                    .collect { (pg, scrollIdx) ->
+                    .collect { (pg, scrollIdx, paraIdx) ->
                         withContext(Dispatchers.IO) {
                             runCatching {
                                 val dao = FurFlixHistoryDatabase.getInstance(context).docReadingProgressDao()
@@ -476,7 +502,7 @@ fun DocumentViewerScreen(
                                         pageIndex = pg,
                                         totalPages = pages.size,
                                         chapterIndex = currentChapterIndex,
-                                        scrollIndex = scrollIdx,
+                                        scrollIndex = maxOf(scrollIdx, paraIdx),
                                         updatedSec = CompactBinaryCodec.msToEpochSec(System.currentTimeMillis())
                                     )
                                 )
@@ -486,16 +512,25 @@ fun DocumentViewerScreen(
             }
 
             fun jumpToRenderBlock(renderIndex: Int) {
-                if (layoutMode == ReaderLayoutMode.SCROLL) {
-                    scope.launch { runCatching { listState.animateScrollToItem(renderIndex) } }
-                } else {
-                    val targetBlock = renderBlocks.getOrNull(renderIndex) as? RenderBlock.TextBlock ?: return
-                    val pageIdx = pages.indexOfFirst { p ->
-                        p.blocks.any { it is RenderBlock.TextBlock && it.paragraphIndex == targetBlock.paragraphIndex }
+                val targetBlock = renderBlocks.getOrNull(renderIndex) as? RenderBlock.TextBlock
+                if (targetBlock != null) {
+                    activeParagraphIndex = targetBlock.paragraphIndex
+                }
+                when (layoutMode) {
+                    ReaderLayoutMode.SCROLL -> {
+                        scope.launch { runCatching { listState.animateScrollToItem(renderIndex) } }
                     }
-                    if (pageIdx >= 0) {
-                        scope.launch { runCatching { pagerState.animateScrollToPage(pageIdx) } }
+                    ReaderLayoutMode.PAGED, ReaderLayoutMode.DOUBLE_PAGE -> {
+                        if (targetBlock == null) return
+                        val pageIdx = pages.indexOfFirst { p ->
+                            p.blocks.any { it is RenderBlock.TextBlock && it.paragraphIndex == targetBlock.paragraphIndex }
+                        }
+                        if (pageIdx >= 0) {
+                            val pagerIdx = if (isDoublePage) (pageIdx / 2).coerceIn(0, spreadCount - 1) else pageIdx
+                            scope.launch { runCatching { pagerState.animateScrollToPage(pagerIdx) } }
+                        }
                     }
+                    ReaderLayoutMode.PARAGRAPH, ReaderLayoutMode.FAST_READ -> Unit
                 }
             }
 
@@ -505,13 +540,27 @@ fun DocumentViewerScreen(
                 jumpToRenderBlock(matchRenderIndices[matchCursor])
             }
 
+            val chapterSubtitle = when {
+                isResolvingSeries -> stringResource(
+                    R.string.comic_reader_resolving_count,
+                    chapters.size.coerceAtLeast(1)
+                )
+                chapters.size > 1 -> stringResource(
+                    R.string.doc_chapter_progress,
+                    currentChapterIndex + 1,
+                    chapters.size
+                )
+                sourceLabel != null -> sourceLabel
+                else -> null
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                // ── 顶栏 ──
+                // ── Apple Books 极简悬浮顶栏 ──
                 AnimatedVisibility(
                     visible = controlsVisible,
                     enter = expandVertically() + fadeIn(),
@@ -522,7 +571,7 @@ fun DocumentViewerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
                         ) {
                             IconButton(onClick = onClose) {
                                 Icon(
@@ -533,29 +582,16 @@ fun DocumentViewerScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = com.furflix.app.translate.data.HtmlEntities.decodeDisplayText(title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    text = decodedTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = readerTheme.text,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val subtitle = when {
-                                    isResolvingSeries -> stringResource(
-                                        R.string.comic_reader_resolving_count,
-                                        chapters.size.coerceAtLeast(1)
-                                    )
-                                    chapters.size > 1 -> stringResource(
-                                        R.string.doc_chapter_progress,
-                                        currentChapterIndex + 1,
-                                        chapters.size
-                                    )
-                                    sourceLabel != null -> sourceLabel
-                                    else -> null
-                                }
-                                if (subtitle != null) {
+                                if (chapterSubtitle != null) {
                                     Text(
-                                        text = subtitle,
+                                        text = chapterSubtitle,
                                         fontSize = 11.sp,
                                         color = readerTheme.secondary,
                                         maxLines = 1,
@@ -572,7 +608,7 @@ fun DocumentViewerScreen(
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = readerTheme.accent
                                         )
                                     } else {
                                         Icon(
@@ -587,12 +623,13 @@ fun DocumentViewerScreen(
                                 Icon(
                                     Icons.Default.FindInPage,
                                     contentDescription = stringResource(R.string.cd_document_find),
-                                    tint = if (findOpen) MaterialTheme.colorScheme.primary else readerTheme.text
+                                    tint = if (findOpen) readerTheme.accent else readerTheme.text
                                 )
                             }
                             IconButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(paragraphs.joinToString("\n\n")))
+                                    val copyLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
+                                    clipboard.setText(AnnotatedString(copyLines.joinToString("\n\n")))
                                     android.widget.Toast.makeText(context, allCopiedToast, android.widget.Toast.LENGTH_SHORT).show()
                                 },
                                 enabled = paragraphs.isNotEmpty()
@@ -606,7 +643,8 @@ fun DocumentViewerScreen(
                             IconButton(
                                 onClick = {
                                     scope.launch {
-                                        val saved = exportTextToDownloads(context, title, paragraphs)
+                                        val exportLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
+                                        val saved = exportTextToDownloads(context, title, exportLines)
                                         android.widget.Toast.makeText(
                                             context,
                                             if (saved != null) String.format(txtSavedTemplate, saved) else txtFailedText,
@@ -626,7 +664,7 @@ fun DocumentViewerScreen(
                                 Icon(
                                     Icons.Default.Translate,
                                     contentDescription = stringResource(R.string.document_translation_service),
-                                    tint = if (docOverride) MaterialTheme.colorScheme.primary else readerTheme.text
+                                    tint = if (docOverride) readerTheme.accent else readerTheme.text
                                 )
                             }
                         }
@@ -669,37 +707,80 @@ fun DocumentViewerScreen(
                             }
                         }
 
+                        // 翻译快捷栏（含 译文显示 一键切：原文 / 双语 / 仅译文 + 整篇翻译按钮）
                         if (!loading && !failed && !unsupported && !pdfNoTextLayer && paragraphs.isNotEmpty()) {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                                StoryReaderHeader(
-                                    entries = allEntries,
-                                    paragraphCount = paragraphs.size,
-                                    prefs = prefs,
-                                    settings = settings,
-                                    scope = scope,
-                                    blockEntries = blockEntriesList,
-                                    visibleRangeProvider = {
-                                        if (layoutMode == ReaderLayoutMode.PAGED) {
-                                            val curPage = pages.getOrNull(pagerState.currentPage)
-                                            val indices = curPage?.blocks?.filterIsInstance<RenderBlock.TextBlock>()?.map { it.paragraphIndex }.orEmpty()
-                                            if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
-                                        } else {
-                                            val vis = listState.layoutInfo.visibleItemsInfo
-                                            if (vis.isEmpty()) 0..0 else vis.first().index..vis.last().index
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 4.dp)
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StoryReaderHeader(
+                                        entries = allEntries,
+                                        paragraphCount = paragraphs.size,
+                                        prefs = prefs,
+                                        settings = settings,
+                                        scope = scope,
+                                        blockEntries = blockEntriesList,
+                                        visibleRangeProvider = {
+                                            when (layoutMode) {
+                                                ReaderLayoutMode.PAGED -> {
+                                                    val curPage = pages.getOrNull(pagerState.currentPage)
+                                                    val indices = curPage?.blocks?.filterIsInstance<RenderBlock.TextBlock>()?.map { it.paragraphIndex }.orEmpty()
+                                                    if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
+                                                }
+                                                ReaderLayoutMode.DOUBLE_PAGE -> {
+                                                    val leftIdx = pagerState.currentPage * 2
+                                                    val p1 = pages.getOrNull(leftIdx)?.blocks.orEmpty()
+                                                    val p2 = pages.getOrNull(leftIdx + 1)?.blocks.orEmpty()
+                                                    val indices = (p1 + p2).filterIsInstance<RenderBlock.TextBlock>().map { it.paragraphIndex }
+                                                    if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
+                                                }
+                                                ReaderLayoutMode.PARAGRAPH -> activeParagraphIndex..activeParagraphIndex
+                                                else -> {
+                                                    val vis = listState.layoutInfo.visibleItemsInfo
+                                                    if (vis.isEmpty()) 0..0 else vis.first().index..vis.last().index
+                                                }
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
+                                // 1-tap Original / Bilingual / Translation-Only pill
+                                Surface(
+                                    onClick = {
+                                        val nextMode = when (translationViewMode) {
+                                            ReaderTranslationViewMode.BILINGUAL -> ReaderTranslationViewMode.TRANSLATION_ONLY
+                                            ReaderTranslationViewMode.TRANSLATION_ONLY -> ReaderTranslationViewMode.ORIGINAL
+                                            ReaderTranslationViewMode.ORIGINAL -> ReaderTranslationViewMode.BILINGUAL
+                                        }
+                                        updateReaderPrefs(readerPrefs.copy(translationViewMode = nextMode.name))
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = readerTheme.accent.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.75.dp, readerTheme.accent.copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        text = stringResource(translationViewMode.labelRes),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = readerTheme.accent,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                         HorizontalDivider(color = readerTheme.divider, thickness = 0.75.dp)
                     }
                 }
 
-                // ── 主内容区 ──
+                // ── 主阅读区 ──
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
                         loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            CircularProgressIndicator(color = readerTheme.accent)
                         }
                         failed -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -715,7 +796,7 @@ fun DocumentViewerScreen(
                                 Icon(
                                     Icons.Default.Refresh,
                                     contentDescription = stringResource(R.string.downloads_retry),
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = readerTheme.accent,
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(20.dp))
@@ -737,12 +818,12 @@ fun DocumentViewerScreen(
                                     Surface(
                                         onClick = onSwitchToPdfPages,
                                         shape = RoundedCornerShape(20.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                        color = readerTheme.accent.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, readerTheme.accent.copy(alpha = 0.45f))
                                     ) {
                                         Text(
                                             text = stringResource(R.string.doc_open_pages),
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = readerTheme.accent,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 13.sp,
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -763,13 +844,12 @@ fun DocumentViewerScreen(
                                 )
                             }
                         }
-                        layoutMode == ReaderLayoutMode.PAGED -> {
-                            // ReadEra 风格翻页阅读器：HorizontalPager + 三区点击（左上一页 / 中控栏 / 右下一页）
+                        layoutMode == ReaderLayoutMode.PAGED || layoutMode == ReaderLayoutMode.DOUBLE_PAGE -> {
                             HorizontalPager(
                                 state = pagerState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .pointerInput(pages.size) {
+                                    .pointerInput(spreadCount, currentChapterIndex, chapters.size) {
                                         detectTapGestures { offset ->
                                             val ratio = if (size.width > 0) offset.x / size.width.toFloat() else 0.5f
                                             when {
@@ -781,7 +861,7 @@ fun DocumentViewerScreen(
                                                     }
                                                 }
                                                 ratio > 0.72f -> {
-                                                    if (pagerState.currentPage < pages.lastIndex) {
+                                                    if (pagerState.currentPage < spreadCount - 1) {
                                                         scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                                                     } else if (onSelectChapter != null && currentChapterIndex < chapters.lastIndex) {
                                                         onSelectChapter(currentChapterIndex + 1)
@@ -791,74 +871,141 @@ fun DocumentViewerScreen(
                                             }
                                         }
                                     }
-                            ) { pageIdx ->
-                                val page = pages.getOrNull(pageIdx)
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                                ) {
-                                    // 沉浸式细页眉
-                                    Text(
-                                        text = title,
-                                        fontSize = 11.sp,
-                                        color = readerTheme.secondary.copy(alpha = 0.72f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(bottom = 8.dp)
+                            ) { pagerIdx ->
+                                if (isDoublePage) {
+                                    val leftIdx = pagerIdx * 2
+                                    val rightIdx = leftIdx + 1
+                                    DoublePageSpreadView(
+                                        leftPage = pages.getOrNull(leftIdx),
+                                        rightPage = pages.getOrNull(rightIdx),
+                                        leftPageNumber = leftIdx + 1,
+                                        rightPageNumber = if (rightIdx < pages.size) rightIdx + 1 else null,
+                                        totalPages = pages.size.coerceAtLeast(1),
+                                        bookTitle = decodedTitle,
+                                        chapterSubtitle = chapterSubtitle,
+                                        highlightQuery = findQuery.trim(),
+                                        prefs = prefs,
+                                        translationMode = translationViewMode,
+                                        theme = readerTheme,
+                                        fontSizeSp = effectivePageFontSp,
+                                        lineHeightMult = lineHeightMult,
+                                        fontFamily = readerFontFamily,
+                                        boldText = boldText,
+                                        justifyText = justifyText,
+                                        outerMarginDp = effectiveDoubleOuter,
+                                        onTapText = { controlsVisible = !controlsVisible },
+                                        onTapImage = { previewImageBlock = it }
                                     )
-                                    // 单页内容（若译文展开超出一屏，允许页内微滚不裁切）
+                                } else {
+                                    val page = pages.getOrNull(pagerIdx)
                                     Column(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                            .verticalScroll(rememberScrollState()),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                            .fillMaxSize()
+                                            .padding(horizontal = horizontalMarginDp, vertical = 12.dp)
                                     ) {
-                                        page?.blocks?.forEach { block ->
-                                            RenderDocumentBlockItem(
-                                                block = block,
-                                                highlightQuery = findQuery.trim(),
-                                                prefs = prefs,
-                                                theme = readerTheme,
-                                                fontSizeSp = fontSizeSp,
-                                                lineHeightMult = lineHeightMult,
-                                                fontFamily = readerFontFamily,
-                                                onTapText = { controlsVisible = !controlsVisible },
-                                                onTapImage = { previewImageBlock = it }
+                                        // Apple Books centered subtle running header
+                                        Text(
+                                            text = decodedTitle,
+                                            fontSize = 11.sp,
+                                            color = readerTheme.secondary.copy(alpha = 0.68f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 10.dp)
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState()),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            page?.blocks?.forEach { block ->
+                                                RenderDocumentBlockItem(
+                                                    block = block,
+                                                    highlightQuery = findQuery.trim(),
+                                                    prefs = prefs,
+                                                    translationMode = translationViewMode,
+                                                    theme = readerTheme,
+                                                    fontSizeSp = fontSizeSp,
+                                                    lineHeightMult = lineHeightMult,
+                                                    fontFamily = readerFontFamily,
+                                                    boldText = boldText,
+                                                    justifyText = justifyText,
+                                                    onTapText = { controlsVisible = !controlsVisible },
+                                                    onTapImage = { previewImageBlock = it }
+                                                )
+                                            }
+                                        }
+                                        // Apple Books centered footer
+                                        val totalPages = pages.size.coerceAtLeast(1)
+                                        val pct = (((pagerIdx + 1).toFloat() / totalPages.toFloat()) * 100f).roundToInt()
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.doc_page_single_counter, pagerIdx + 1, totalPages),
+                                                fontSize = 11.sp,
+                                                color = readerTheme.secondary.copy(alpha = 0.78f)
+                                            )
+                                            Text(
+                                                text = "$pct%",
+                                                fontSize = 11.sp,
+                                                color = readerTheme.secondary.copy(alpha = 0.78f)
                                             )
                                         }
                                     }
-                                    // ReadEra 沉浸式底部页码与百分比
-                                    val totalPages = pages.size.coerceAtLeast(1)
-                                    val pct = (((pageIdx + 1).toFloat() / totalPages.toFloat()) * 100f).roundToInt()
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "${pageIdx + 1} / $totalPages",
-                                            fontSize = 11.sp,
-                                            color = readerTheme.secondary.copy(alpha = 0.78f)
-                                        )
-                                        Text(
-                                            text = "$pct%",
-                                            fontSize = 11.sp,
-                                            color = readerTheme.secondary.copy(alpha = 0.78f)
-                                        )
-                                    }
                                 }
                             }
+                        }
+                        layoutMode == ReaderLayoutMode.PARAGRAPH -> {
+                            AppleBooksParagraphModeView(
+                                renderBlocks = renderBlocks,
+                                initialParagraphIndex = activeParagraphIndex,
+                                highlightQuery = findQuery.trim(),
+                                prefs = prefs,
+                                translationMode = translationViewMode,
+                                theme = readerTheme,
+                                fontSizeSp = fontSizeSp,
+                                lineHeightMult = lineHeightMult,
+                                fontFamily = readerFontFamily,
+                                boldText = boldText,
+                                justifyText = justifyText,
+                                horizontalMarginDp = horizontalMarginDp,
+                                onFocusedParagraphChanged = { activeParagraphIndex = it },
+                                onToggleControls = { controlsVisible = !controlsVisible },
+                                onTapImage = { previewImageBlock = it }
+                            )
+                        }
+                        layoutMode == ReaderLayoutMode.FAST_READ -> {
+                            AppleBooksFastReadModeView(
+                                textBlocks = textBlocks,
+                                translationMode = translationViewMode,
+                                translationEpoch = translationEpoch,
+                                theme = readerTheme,
+                                fontSizeSp = fontSizeSp,
+                                lineHeightMult = lineHeightMult,
+                                fontFamily = readerFontFamily,
+                                boldText = boldText,
+                                wpm = readerPrefs.fastReadWpm,
+                                subStyle = fastReadStyle,
+                                onWpmChange = { updateReaderPrefs(readerPrefs.copy(fastReadWpm = it)) },
+                                onSubStyleChange = { updateReaderPrefs(readerPrefs.copy(fastReadStyle = it.name)) },
+                                onToggleControls = { controlsVisible = !controlsVisible }
+                            )
                         }
                         else -> {
                             // 连续滚动模式（图文混排）
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                                contentPadding = PaddingValues(horizontal = horizontalMarginDp, vertical = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 items(count = renderBlocks.size, key = { idx -> "rb$idx" }) { index ->
@@ -867,10 +1014,13 @@ fun DocumentViewerScreen(
                                         block = block,
                                         highlightQuery = findQuery.trim(),
                                         prefs = prefs,
+                                        translationMode = translationViewMode,
                                         theme = readerTheme,
                                         fontSizeSp = fontSizeSp,
                                         lineHeightMult = lineHeightMult,
                                         fontFamily = readerFontFamily,
+                                        boldText = boldText,
+                                        justifyText = justifyText,
                                         onTapText = { controlsVisible = !controlsVisible },
                                         onTapImage = { previewImageBlock = it }
                                     )
@@ -880,7 +1030,7 @@ fun DocumentViewerScreen(
                     }
                 }
 
-                // ── ReadEra 底部控制栏（进度滑块 + 翻页/滚动切换 + Aa 外观 + 目录/章节）──
+                // ── Apple Books 风格底部浮动控制区 ──
                 AnimatedVisibility(
                     visible = controlsVisible && !loading && !failed && !unsupported && !pdfNoTextLayer,
                     enter = expandVertically() + fadeIn(),
@@ -893,32 +1043,39 @@ fun DocumentViewerScreen(
                     ) {
                         HorizontalDivider(color = readerTheme.divider, thickness = 0.75.dp)
 
-                        // 页码进度滑块（翻页模式）或章节切换条
-                        if (layoutMode == ReaderLayoutMode.PAGED && pages.size > 1) {
+                        // 页码进度滑块（单页/双页翻页模式）
+                        if ((layoutMode == ReaderLayoutMode.PAGED || layoutMode == ReaderLayoutMode.DOUBLE_PAGE) && spreadCount > 1) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val currentLabel = if (isDoublePage) {
+                                    val l = pagerState.currentPage * 2 + 1
+                                    val r = (l + 1).coerceAtMost(pages.size)
+                                    if (r > l) "$l–$r" else "$l"
+                                } else {
+                                    "${pagerState.currentPage + 1}"
+                                }
                                 Text(
-                                    text = "${pagerState.currentPage + 1}",
+                                    text = currentLabel,
                                     fontSize = 11.sp,
                                     color = readerTheme.secondary,
-                                    modifier = Modifier.width(30.dp)
+                                    modifier = Modifier.width(38.dp)
                                 )
                                 Slider(
                                     value = pagerState.currentPage.toFloat(),
                                     onValueChange = { v ->
-                                        val target = v.roundToInt().coerceIn(0, pages.lastIndex)
+                                        val target = v.roundToInt().coerceIn(0, spreadCount - 1)
                                         if (target != pagerState.currentPage) {
                                             scope.launch { pagerState.scrollToPage(target) }
                                         }
                                     },
-                                    valueRange = 0f..pages.lastIndex.toFloat(),
+                                    valueRange = 0f..(spreadCount - 1).toFloat(),
                                     colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                                        thumbColor = readerTheme.accent,
+                                        activeTrackColor = readerTheme.accent,
                                         inactiveTrackColor = readerTheme.divider
                                     ),
                                     modifier = Modifier.weight(1f)
@@ -927,12 +1084,13 @@ fun DocumentViewerScreen(
                                     text = "${pages.size}",
                                     fontSize = 11.sp,
                                     color = readerTheme.secondary,
-                                    modifier = Modifier.width(30.dp)
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(34.dp)
                                 )
                             }
                         }
 
-                        // 底部操作按钮行
+                        // Apple Books 风格底部操作行（章节切换 / 阅读模式轮换 / 段落 / 快读 / Aa / 目录）
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -940,11 +1098,11 @@ fun DocumentViewerScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 上一章（系列模式）
                             if (chapters.size > 1 && onSelectChapter != null) {
                                 IconButton(
                                     onClick = { onSelectChapter(currentChapterIndex - 1) },
-                                    enabled = currentChapterIndex > 0
+                                    enabled = currentChapterIndex > 0,
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.ChevronLeft,
@@ -954,23 +1112,50 @@ fun DocumentViewerScreen(
                                 }
                             }
 
-                            // 翻页 / 滚动模式切换
+                            // 排版切换：单页 → 双页 → 滚动
+                            val pageLayoutActive = layoutMode == ReaderLayoutMode.PAGED ||
+                                layoutMode == ReaderLayoutMode.DOUBLE_PAGE ||
+                                layoutMode == ReaderLayoutMode.SCROLL
+                            val layoutButtonMode = if (pageLayoutActive) layoutMode else ReaderLayoutMode.PAGED
                             ReaderBottomToolButton(
-                                icon = if (layoutMode == ReaderLayoutMode.PAGED) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.ViewStream,
-                                label = stringResource(
-                                    if (layoutMode == ReaderLayoutMode.PAGED) R.string.doc_mode_paged else R.string.doc_mode_scroll
-                                ),
-                                tint = MaterialTheme.colorScheme.primary,
+                                icon = layoutButtonMode.icon,
+                                label = stringResource(layoutButtonMode.labelRes),
+                                tint = if (pageLayoutActive) readerTheme.accent else readerTheme.text,
                                 onClick = {
-                                    layoutModeName = if (layoutMode == ReaderLayoutMode.PAGED) {
-                                        ReaderLayoutMode.SCROLL.name
-                                    } else {
-                                        ReaderLayoutMode.PAGED.name
+                                    val next = when (layoutMode) {
+                                        ReaderLayoutMode.PAGED -> ReaderLayoutMode.DOUBLE_PAGE
+                                        ReaderLayoutMode.DOUBLE_PAGE -> ReaderLayoutMode.SCROLL
+                                        else -> ReaderLayoutMode.PAGED
                                     }
+                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
                                 }
                             )
 
-                            // Aa 阅读外观（主题/字号/行距）
+                            // Apple Books 段落模式直达按钮
+                            val isParagraphMode = layoutMode == ReaderLayoutMode.PARAGRAPH
+                            ReaderBottomToolButton(
+                                icon = ReaderLayoutMode.PARAGRAPH.icon,
+                                label = stringResource(R.string.doc_mode_paragraph),
+                                tint = if (isParagraphMode) readerTheme.accent else readerTheme.text,
+                                onClick = {
+                                    val next = if (isParagraphMode) ReaderLayoutMode.PAGED else ReaderLayoutMode.PARAGRAPH
+                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
+                                }
+                            )
+
+                            // Apple Books 快读模式直达按钮
+                            val isFastReadMode = layoutMode == ReaderLayoutMode.FAST_READ
+                            ReaderBottomToolButton(
+                                icon = ReaderLayoutMode.FAST_READ.icon,
+                                label = stringResource(R.string.doc_mode_fast_read),
+                                tint = if (isFastReadMode) readerTheme.accent else readerTheme.text,
+                                onClick = {
+                                    val next = if (isFastReadMode) ReaderLayoutMode.PAGED else ReaderLayoutMode.FAST_READ
+                                    updateReaderPrefs(readerPrefs.copy(layoutModeName = next.name))
+                                }
+                            )
+
+                            // Aa 主题与字体设置
                             ReaderBottomToolButton(
                                 icon = Icons.Default.FormatSize,
                                 label = stringResource(R.string.doc_appearance),
@@ -991,7 +1176,6 @@ fun DocumentViewerScreen(
                                 )
                             }
 
-                            // PDF 原版页面渲染视图切换
                             if (isPdf && onSwitchToPdfPages != null) {
                                 ReaderBottomToolButton(
                                     icon = Icons.Default.PictureAsPdf,
@@ -1001,11 +1185,11 @@ fun DocumentViewerScreen(
                                 )
                             }
 
-                            // 下一章（系列模式）
                             if (chapters.size > 1 && onSelectChapter != null) {
                                 IconButton(
                                     onClick = { onSelectChapter(currentChapterIndex + 1) },
-                                    enabled = currentChapterIndex < chapters.lastIndex
+                                    enabled = currentChapterIndex < chapters.lastIndex,
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.ChevronRight,
@@ -1019,125 +1203,43 @@ fun DocumentViewerScreen(
                 }
             }
 
-            // ── 外观设置弹窗（ReadEra 风格：4 套主题 + 字号 + 行距）──
+            // ── Apple Books `Aa` 主题、字体、双页/段落/快读、译文显示设置面板 ──
             if (showAppearanceSheet) {
-                ModalBottomSheet(
-                    onDismissRequest = { showAppearanceSheet = false },
-                    containerColor = readerTheme.surface,
-                    contentColor = readerTheme.text
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 28.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.doc_appearance),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = readerTheme.text
+                AppleBooksAppearanceSheet(
+                    readerPrefs = readerPrefs,
+                    theme = readerTheme,
+                    customFonts = customFonts,
+                    onUpdatePrefs = ::updateReaderPrefs,
+                    onImportCustomFont = {
+                        fontPickerLauncher.launch(
+                            arrayOf(
+                                "font/ttf",
+                                "font/otf",
+                                "application/x-font-ttf",
+                                "application/x-font-opentype",
+                                "application/octet-stream",
+                                "*/*"
+                            )
                         )
-                        // 主题色块
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            ReaderTheme.entries.forEach { t ->
-                                val selected = t == readerTheme
-                                Surface(
-                                    onClick = { themeName = t.name },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = t.bg,
-                                    border = BorderStroke(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else t.divider
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = stringResource(t.labelRes),
-                                        color = t.text,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
-                                    )
+                    },
+                    onDeleteCustomFont = { fontId ->
+                        scope.launch {
+                            val deleted = ReaderFontManager.deleteCustomFont(context, fontId)
+                            if (deleted) {
+                                customFonts = withContext(Dispatchers.IO) { ReaderFontManager.listCustomFonts(context) }
+                                if (readerPrefs.fontId == fontId) {
+                                    updateReaderPrefs(readerPrefs.copy(fontId = ReaderFontManager.FONT_LXGW_WENKAI))
                                 }
+                                android.widget.Toast.makeText(context, fontDeletedText, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
-                        // 字体族切换（无衬线 / 书卷衬线）
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.doc_font_family),
-                                fontSize = 13.sp,
-                                color = readerTheme.text,
-                                modifier = Modifier.width(56.dp)
-                            )
-                            listOf(
-                                false to stringResource(R.string.doc_font_sans),
-                                true to stringResource(R.string.doc_font_serif)
-                            ).forEach { (serif, label) ->
-                                val selected = useSerifFont == serif
-                                Surface(
-                                    onClick = { useSerifFont = serif },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else readerTheme.bg,
-                                    border = BorderStroke(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else readerTheme.divider
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontFamily = if (serif) FontFamily.Serif else FontFamily.SansSerif,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else readerTheme.text,
-                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp)
-                                    )
-                                }
-                            }
-                        }
-                        // 字号
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(stringResource(R.string.doc_font_size), fontSize = 13.sp, color = readerTheme.text)
-                                Text("${fontSizeSp.roundToInt()} sp", fontSize = 12.sp, color = readerTheme.secondary)
-                            }
-                            Slider(
-                                value = fontSizeSp,
-                                onValueChange = { fontSizeSp = it },
-                                valueRange = 13f..26f
-                            )
-                        }
-                        // 行距
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(stringResource(R.string.doc_line_spacing), fontSize = 13.sp, color = readerTheme.text)
-                                Text(String.format("%.1f×", lineHeightMult), fontSize = 12.sp, color = readerTheme.secondary)
-                            }
-                            Slider(
-                                value = lineHeightMult,
-                                onValueChange = { lineHeightMult = it },
-                                valueRange = 1.3f..2.1f
-                            )
-                        }
-                    }
-                }
+                    },
+                    onOpenTranslationSettings = {
+                        showAppearanceSheet = false
+                        showTranslationSettings = true
+                    },
+                    onDismiss = { showAppearanceSheet = false }
+                )
             }
 
             // ── 目录 / 章节列表弹窗 ──
@@ -1149,8 +1251,9 @@ fun DocumentViewerScreen(
                 }
                 ModalBottomSheet(
                     onDismissRequest = { showTocSheet = false },
-                    containerColor = readerTheme.surface,
-                    contentColor = readerTheme.text
+                    containerColor = readerTheme.sheetBg,
+                    contentColor = readerTheme.text,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -1178,7 +1281,7 @@ fun DocumentViewerScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(
-                                                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                if (isCurrent) readerTheme.accent.copy(alpha = 0.14f)
                                                 else Color.Transparent
                                             )
                                             .clickable {
@@ -1191,14 +1294,14 @@ fun DocumentViewerScreen(
                                         Text(
                                             text = "${idx + 1}",
                                             fontSize = 12.sp,
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else readerTheme.secondary,
+                                            color = if (isCurrent) readerTheme.accent else readerTheme.secondary,
                                             modifier = Modifier.width(28.dp)
                                         )
                                         Text(
                                             text = ch.title,
                                             fontSize = 14.sp,
                                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else readerTheme.text,
+                                            color = if (isCurrent) readerTheme.accent else readerTheme.text,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1302,23 +1405,26 @@ private fun ReaderBottomToolButton(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
         Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(Modifier.height(2.dp))
-        Text(text = label, fontSize = 10.sp, color = tint, maxLines = 1)
+        Text(text = label, fontSize = 10.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun RenderDocumentBlockItem(
+internal fun RenderDocumentBlockItem(
     block: RenderBlock,
     highlightQuery: String,
-    prefs: com.furflix.app.translate.data.TranslationUiPrefs,
-    theme: ReaderTheme,
+    prefs: TranslationUiPrefs,
+    translationMode: ReaderTranslationViewMode,
+    theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
     fontFamily: FontFamily,
+    boldText: Boolean,
+    justifyText: Boolean,
     onTapText: () -> Unit,
     onTapImage: (RenderBlock.ImageBlock) -> Unit
 ) {
@@ -1349,6 +1455,7 @@ private fun RenderDocumentBlockItem(
                         Text(
                             text = block.caption,
                             fontSize = 12.sp,
+                            fontFamily = fontFamily,
                             color = theme.secondary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
@@ -1364,10 +1471,13 @@ private fun RenderDocumentBlockItem(
                 highlightQuery = highlightQuery,
                 entries = block.entries,
                 prefs = prefs,
+                translationMode = translationMode,
                 theme = theme,
                 fontSizeSp = fontSizeSp,
                 lineHeightMult = lineHeightMult,
                 fontFamily = fontFamily,
+                boldText = boldText,
+                justifyText = justifyText,
                 onTap = onTapText
             )
         }
@@ -1375,10 +1485,9 @@ private fun RenderDocumentBlockItem(
 }
 
 /**
- * 对标 ReadEra 的真像素级排版分页器：
- * 使用 Compose [TextMeasurer] 在真实视口宽度、字号、字体族与行距下测量每一段文本的实际渲染高度，
- * 当超长段落装不下当前页剩余空间时，直接在精确行边界切分到下一页，做到整页严丝合缝铺满、
- * 零截断且无需页内二次滚动。
+ * 真像素级排版分页器：
+ * 在真实视口/双页单栏宽度、字号、字体族、粗体、行距与译文模式下测量每段高度，
+ * 当超长段落装不下当前页剩余空间时按精确行边界切分到下一页，做到单双页均零截断。
  */
 private fun paginateBlocksMeasured(
     blocks: List<RenderBlock>,
@@ -1388,11 +1497,13 @@ private fun paginateBlocksMeasured(
     fontSizeSp: Float,
     lineHeightMult: Float,
     fontFamily: FontFamily,
+    boldText: Boolean,
+    translationMode: ReaderTranslationViewMode,
     blockGapPx: Int
 ): List<ReaderPage> {
     if (blocks.isEmpty()) return emptyList()
-    val safeW = viewportWidthPx.coerceAtLeast(180)
-    val safeH = viewportHeightPx.coerceAtLeast(220)
+    val safeW = viewportWidthPx.coerceAtLeast(110)
+    val safeH = viewportHeightPx.coerceAtLeast(200)
     val constraints = Constraints(maxWidth = safeW)
 
     val pages = ArrayList<ReaderPage>()
@@ -1412,7 +1523,7 @@ private fun paginateBlocksMeasured(
     for (block in blocks) {
         when (block) {
             is RenderBlock.ImageBlock -> {
-                val imgHeightPx = (safeH * 0.62f).roundToInt().coerceAtLeast(180)
+                val imgHeightPx = (safeH * 0.56f).roundToInt().coerceAtLeast(160)
                 if (curBlocks.isNotEmpty() && usedHeightPx + blockGapPx + imgHeightPx > safeH) {
                     flushPage()
                 }
@@ -1433,9 +1544,33 @@ private fun paginateBlocksMeasured(
                 val style = TextStyle(
                     fontSize = effSp.sp,
                     lineHeight = (effSp * lineHeightMult).sp,
-                    fontWeight = if (block.isHeading) FontWeight.Bold else FontWeight.Normal,
+                    fontWeight = when {
+                        block.isHeading -> FontWeight.Bold
+                        boldText -> FontWeight.SemiBold
+                        else -> FontWeight.Normal
+                    },
                     fontFamily = fontFamily
                 )
+                // Estimate height using effective translated text when translation is ready so bilingual/translation-only doesn't overflow
+                val measuredSource = resolveEffectiveParagraphText(block, translationMode)
+                val useSplitOriginal = measuredSource == block.text
+                if (!useSplitOriginal) {
+                    val layout = textMeasurer.measure(
+                        text = AnnotatedString(measuredSource),
+                        style = style,
+                        constraints = constraints
+                    )
+                    val totalH = layout.size.height + if (translationMode == ReaderTranslationViewMode.BILINGUAL) blockGapPx else 0
+                    val gap = if (curBlocks.isEmpty()) 0 else blockGapPx
+                    if (curBlocks.isNotEmpty() && usedHeightPx + gap + totalH > safeH) {
+                        flushPage()
+                    }
+                    if (firstParaIdx < 0) firstParaIdx = block.paragraphIndex
+                    curBlocks.add(block)
+                    usedHeightPx += (if (curBlocks.size == 1) 0 else blockGapPx) + totalH
+                    continue
+                }
+
                 var remainingText = block.text
                 var isFirstSlice = true
                 while (remainingText.isNotEmpty()) {
@@ -1456,7 +1591,6 @@ private fun paginateBlocksMeasured(
                         remainingText = ""
                     } else {
                         val availH = safeH - usedHeightPx - gap
-                        // 找当前页能完整放下的最后一行
                         var fitLines = 0
                         for (ln in 0 until layout.lineCount) {
                             if (layout.getLineBottom(ln) <= availH.toFloat()) {
@@ -1470,7 +1604,6 @@ private fun paginateBlocksMeasured(
                                 flushPage()
                                 continue
                             } else {
-                                // 单行都超过整屏的极端情况，至少放 1 行保证推进
                                 fitLines = 1
                             }
                         }
@@ -1499,6 +1632,22 @@ private fun paginateBlocksMeasured(
     return pages
 }
 
+private fun highlightAnnotated(text: String, highlightQuery: String, highlightColor: Color): AnnotatedString {
+    if (highlightQuery.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        val q = highlightQuery.lowercase()
+        val lower = text.lowercase()
+        var from = 0
+        while (true) {
+            val hit = lower.indexOf(q, from)
+            if (hit < 0) break
+            addStyle(SpanStyle(background = highlightColor), hit, hit + q.length)
+            from = hit + q.length
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentParagraph(
@@ -1507,42 +1656,36 @@ private fun DocumentParagraph(
     headingLevel: Int,
     highlightQuery: String,
     entries: List<TranslationEntry>,
-    prefs: com.furflix.app.translate.data.TranslationUiPrefs,
-    theme: ReaderTheme,
+    prefs: TranslationUiPrefs,
+    translationMode: ReaderTranslationViewMode,
+    theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
     fontFamily: FontFamily,
+    boldText: Boolean,
+    justifyText: Boolean,
     onTap: () -> Unit
 ) {
-    val annotated: AnnotatedString = remember(paragraph, highlightQuery) {
-        if (highlightQuery.isEmpty()) {
-            AnnotatedString(paragraph)
-        } else {
-            buildAnnotatedString {
-                append(paragraph)
-                val q = highlightQuery.lowercase()
-                val lower = paragraph.lowercase()
-                var from = 0
-                while (true) {
-                    val hit = lower.indexOf(q, from)
-                    if (hit < 0) break
-                    addStyle(
-                        SpanStyle(background = Color(0xFF3D6BFF).copy(alpha = 0.45f)),
-                        hit,
-                        hit + q.length
-                    )
-                    from = hit + q.length
-                }
-            }
-        }
+    val highlightBg = theme.accent.copy(alpha = 0.36f)
+    val annotated = remember(paragraph, highlightQuery, highlightBg) {
+        highlightAnnotated(paragraph, highlightQuery, highlightBg)
     }
 
     val states = entries.map { it.state.collectAsStateWithLifecycle().value }
     val allSuccess = states.isNotEmpty() && states.all { it is TranslationUiState.Success }
-    val translationShowing = allSuccess &&
-        states.all { (it as TranslationUiState.Success).showing }
-    val translationOnly = prefs.displayMode(TranslationCategory.DESCRIPTION) ==
-        TranslationDisplayMode.TRANSLATION_ONLY
+    val anyLoading = states.any { it is TranslationUiState.Loading }
+    val failure = states.filterIsInstance<TranslationUiState.Failed>().firstOrNull()
+    val translationShowing = allSuccess && states.all { (it as TranslationUiState.Success).showing }
+    val translatedText = remember(allSuccess, translationShowing, states) {
+        if (allSuccess && translationShowing) {
+            states.joinToString(" ") { (it as TranslationUiState.Success).translated }.trim()
+        } else {
+            ""
+        }
+    }
+    val annotatedTranslated = remember(translatedText, highlightQuery, highlightBg) {
+        highlightAnnotated(translatedText, highlightQuery, highlightBg)
+    }
 
     val effectiveSize = if (isHeading) {
         (fontSizeSp + when (headingLevel) {
@@ -1554,33 +1697,79 @@ private fun DocumentParagraph(
         fontSizeSp.sp
     }
     val effectiveLineHeight = (effectiveSize.value * lineHeightMult).sp
+    val effectiveWeight = when {
+        isHeading -> FontWeight.Bold
+        boldText -> FontWeight.SemiBold
+        else -> FontWeight.Normal
+    }
+    val textAlign = if (justifyText && !isHeading) TextAlign.Justify else TextAlign.Start
+
+    // 统一排版样式：原文与译文完全共享字号、字体族（含霞鹜文楷与自定义 TTF）、行距、粗体与对齐设置
+    val primaryStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = effectiveSize,
+        lineHeight = effectiveLineHeight,
+        fontFamily = fontFamily,
+        fontWeight = effectiveWeight,
+        textAlign = textAlign,
+        color = theme.text
+    )
+    val bilingualTranslationStyle = primaryStyle.copy(
+        color = if (theme.isDark) theme.text.copy(alpha = 0.82f) else theme.secondary
+    )
+
+    val showTranslation = translationMode != ReaderTranslationViewMode.ORIGINAL &&
+        (prefs.enabled || translationShowing || anyLoading || failure != null)
+    val hideOriginalForTranslationOnly = translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY &&
+        translatedText.isNotEmpty()
 
     Column(
-        modifier = Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onTap
-        )
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap
+            )
     ) {
         SelectionContainer {
-            Column {
-                if (!(translationOnly && translationShowing)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (!hideOriginalForTranslationOnly) {
                     Text(
                         text = annotated,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = effectiveSize,
-                            lineHeight = effectiveLineHeight,
-                            fontFamily = fontFamily,
-                            fontWeight = if (isHeading) FontWeight.Bold else FontWeight.Normal,
-                            color = theme.text
-                        )
+                        style = primaryStyle,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-                StoryParagraph(
-                    paragraph = "",
-                    entries = entries,
-                    prefs = prefs
-                )
+                if (showTranslation) {
+                    when {
+                        anyLoading && !allSuccess -> {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "…",
+                                style = bilingualTranslationStyle.copy(color = theme.secondary.copy(alpha = 0.6f))
+                            )
+                        }
+                        translatedText.isNotEmpty() -> {
+                            if (!hideOriginalForTranslationOnly) {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Text(
+                                text = annotatedTranslated,
+                                style = if (hideOriginalForTranslationOnly) primaryStyle else bilingualTranslationStyle,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        failure != null -> {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = com.furflix.app.translate.ui.translationErrorText(failure),
+                                fontSize = 11.sp,
+                                fontFamily = fontFamily,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1590,7 +1779,7 @@ private suspend fun exportTextToDownloads(
     context: android.content.Context,
     title: String,
     paragraphs: List<String>
-): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+): String? = withContext(Dispatchers.IO) {
     val safeTitle = title.trim()
         .replace(Regex("[^\\w\\u4e00-\\u9fff\\- ]"), "_")
         .trim().ifBlank { "document" }.take(60)

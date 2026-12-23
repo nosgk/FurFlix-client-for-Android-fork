@@ -274,6 +274,87 @@ class RecommendationSignalStore private constructor(private val appContext: Cont
         _stateRevision.update { it + 1L }
     }
 
+    /**
+     * Batch-imports historical favorites into taste seeds (`interactedAtMs = null`, `source = FAVORITED`,
+     * `engaged = true`) in a single Room transaction. Because imported seeds carry no synthetic
+     * timestamp, they enrich local recommendation preferences (artists, tags, species, themes,
+     * content types) without fabricating fake "today" drain spikes in activity analytics.
+     *
+     * @return number of unique submissions added or enriched in the store.
+     */
+    suspend fun importFavoritesBatch(submissions: List<Submission>): Int {
+        val valid = submissions
+            .asSequence()
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.id.trim() }
+            .toList()
+        if (valid.isEmpty()) return 0
+
+        var touchedCount = 0
+        mutate(enforceBudget = true) { cur ->
+            val byId = LinkedHashMap<String, RecommendationSeed>(cur.seeds.size + valid.size)
+            val anonymous = ArrayList<RecommendationSeed>()
+            for (seed in cur.seeds) {
+                val sid = seed.submissionId?.trim().orEmpty()
+                if (sid.isEmpty()) anonymous.add(seed) else byId[sid] = seed
+            }
+            val changedEntities = ArrayList<RecSeedEntity>(valid.size)
+            for (sub in valid) {
+                val cleanId = sub.id.trim()
+                val rawIncoming = LocalRecommendationEngine.seedFromSubmission(
+                    sub,
+                    RecommendationSignalSource.FAVORITED,
+                    0L
+                ).copy(interactedAtMs = null, engaged = true)
+                val prev = byId[cleanId]
+                val merged = if (prev != null) {
+                    val chosenSource = if (prev.source.priority >= rawIncoming.source.priority) {
+                        prev.source
+                    } else {
+                        rawIncoming.source
+                    }
+                    val mergedTags = (rawIncoming.tags + prev.tags)
+                        .distinct()
+                        .take(RecommendationRecordOps.MAX_STORED_TAGS_PER_RECORD)
+                    prev.copy(
+                        source = chosenSource,
+                        tags = mergedTags,
+                        artist = rawIncoming.artist.ifBlank { prev.artist },
+                        artistDisplay = rawIncoming.artistDisplay.ifBlank { prev.artistDisplay },
+                        species = rawIncoming.species.ifBlank { prev.species },
+                        theme = rawIncoming.theme.ifBlank { prev.theme },
+                        category = rawIncoming.category.ifBlank { prev.category },
+                        title = rawIncoming.title.ifBlank { prev.title },
+                        engaged = true,
+                        bounceCount = 0,
+                        fileType = rawIncoming.fileType.ifBlank { prev.fileType },
+                        rating = rawIncoming.rating.ifBlank { prev.rating }
+                    )
+                } else {
+                    rawIncoming
+                }
+                if (merged != prev) {
+                    byId[cleanId] = merged
+                    changedEntities.add(toSeedEntity(merged))
+                    touchedCount++
+                }
+            }
+            if (changedEntities.isEmpty()) {
+                cur to null
+            } else {
+                val nextSeeds = ArrayList<RecommendationSeed>(byId.size + anonymous.size).apply {
+                    addAll(byId.values)
+                    addAll(anonymous)
+                }
+                cur.copy(seeds = nextSeeds) to {
+                    seedDao.upsertAllSync(changedEntities)
+                }
+            }
+        }
+        KnownFavoritesStore.getInstance(appContext).markAll(valid.map { it.id.trim() })
+        return touchedCount
+    }
+
     suspend fun recordSubmission(
         submission: Submission,
         source: RecommendationSignalSource,

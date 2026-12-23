@@ -288,12 +288,14 @@ fun PawPullRefreshBox(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     topPadding: Dp = 10.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val pullState = rememberJellyPullRefreshState(
         isRefreshing = isRefreshing,
-        onRefresh = onRefresh
+        onRefresh = onRefresh,
+        enabled = enabled
     )
 
     Box(modifier.nestedScroll(pullState.nestedScrollConnection)) {

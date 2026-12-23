@@ -45,7 +45,8 @@ internal fun rememberResolvedCardImage(
     displayUrl: String,
     requestWidth: Int,
     requestHeight: Int,
-    thumbFidelity: Boolean
+    thumbFidelity: Boolean,
+    interpolation: Int = LocalImageInterpolation.current
 ): ResolvedCardImage {
     HeroUpgradeRegistry.ensureLoaded(context)
     val heroVersion by HeroUpgradeRegistry.version.collectAsState()
@@ -113,28 +114,39 @@ internal fun rememberResolvedCardImage(
         requestWidth,
         requestHeight,
         thumbFidelity,
+        interpolation,
         bypassCache
     ) {
         val data: Any = activeLocalUri ?: (upgradedHeroUrl ?: retryState.effectiveUrl)
+        val targetW = if (thumbFidelity) (requestWidth * 2).coerceAtMost(2048) else requestWidth
+        val targetH = if (thumbFidelity) (requestHeight * 2).coerceAtMost(2048) else requestHeight
+        val decodeSize = if (thumbFidelity && activeLocalUri == null && upgradedHeroUrl == null) {
+            coil3.size.Size.ORIGINAL
+        } else {
+            coil3.size.Size(targetW, targetH)
+        }
         ImageRequest.Builder(context)
             .data(data)
-            .size(requestWidth, requestHeight)
             .apply {
                 when {
                     activeLocalUri != null -> {
-                        memoryCacheKey("card_local:${requestWidth}x${requestHeight}:$submissionId")
+                        memoryCacheKey(
+                            imageQualityMemoryKey("card_local:${targetW}x${targetH}:$submissionId", thumbFidelity, interpolation)
+                        )
                     }
                     upgradedHeroUrl != null -> {
                         // Share diskCacheKey with ProgressiveHeroImage / ZoomableImageViewer,
                         // keep card-sized RAM entry separate, and forbid network fetch so an
                         // evicted disk entry falls back cleanly to thumbnail.
                         diskCacheKey(upgradedHeroUrl)
-                        memoryCacheKey("card_hero:${requestWidth}x${requestHeight}:$upgradedHeroUrl")
+                        memoryCacheKey(
+                            imageQualityMemoryKey("card_hero:${targetW}x${targetH}:$upgradedHeroUrl", thumbFidelity, interpolation)
+                        )
                         networkCachePolicy(CachePolicy.DISABLED)
                     }
                     targetBaseUrl.isNotEmpty() -> {
                         diskCacheKey(targetBaseUrl)
-                        if (!thumbFidelity) memoryCacheKey(targetBaseUrl)
+                        memoryCacheKey(imageQualityMemoryKey(targetBaseUrl, thumbFidelity, interpolation))
                         if (bypassCache) {
                             memoryCachePolicy(CachePolicy.WRITE_ONLY)
                             diskCachePolicy(CachePolicy.WRITE_ONLY)
@@ -150,7 +162,11 @@ internal fun rememberResolvedCardImage(
                 }
             }
             .crossfade(if (activeLocalUri != null || upgradedHeroUrl != null) 120 else 220)
-            .applyFidelity(thumbFidelity)
+            .applyImageQuality(
+                fidelity = thumbFidelity,
+                size = decodeSize,
+                interpolation = interpolation
+            )
             .build()
     }
 

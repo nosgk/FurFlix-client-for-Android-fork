@@ -39,6 +39,58 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
         val updatedAtMs: Long
     )
 
+    /**
+     * Synchronous hot in-memory lookup so screens returning from backstack (e.g. PostDetail ->
+     * ComicWaterfallReaderScreen) can initialize their full page list on Frame 0 without collapsing
+     * LazyColumn to 1 item and resetting scroll position.
+     */
+    fun peekByPostId(postId: String): ComicSeriesResolveState? {
+        val cleanId = postId.trim()
+        if (cleanId.isEmpty()) return null
+        val postKey = CompactBinaryCodec.submissionIdToKey(cleanId)
+        synchronized(memLock) {
+            val sid = postToSeriesId[postKey] ?: return null
+            val hit = memBySeriesId[sid] ?: return null
+            return if (System.currentTimeMillis() - hit.updatedAtMs <= CACHE_TTL_MS) {
+                hit.state
+            } else {
+                null
+            }
+        }
+    }
+
+    /**
+     * Updates the hot in-memory map immediately (without waiting for disk I/O) so navigating away
+     * and back preserves the resolved series pages synchronously.
+     */
+    fun putMemorySnapshot(startPostId: String, state: ComicSeriesResolveState) {
+        if (state.pages.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val firstId = state.pages.first().id.trim()
+        val authorSlug = state.pages.firstNotNullOfOrNull { it.authorUsername.trim().takeIf { u -> u.isNotEmpty() } }
+            ?: state.author.trim().lowercase()
+        val normTitle = ComicSeriesParser.normalizeSeriesKey(state.seriesTitle)
+        val rawSeriesKey = if (normTitle.isNotEmpty() && authorSlug.isNotEmpty()) {
+            "$authorSlug::$normTitle"
+        } else {
+            "series::${firstId.ifEmpty { startPostId.trim() }}"
+        }
+        val seriesId = CompactBinaryCodec.stablePositiveKey(rawSeriesKey)
+        synchronized(memLock) {
+            memBySeriesId[seriesId] = CachedSeriesEntry(seriesId, state, nowMs)
+            state.pages.forEach { p ->
+                val clean = p.id.trim()
+                if (clean.isNotEmpty()) {
+                    postToSeriesId[CompactBinaryCodec.submissionIdToKey(clean)] = seriesId
+                }
+            }
+            val startClean = startPostId.trim()
+            if (startClean.isNotEmpty()) {
+                postToSeriesId[CompactBinaryCodec.submissionIdToKey(startClean)] = seriesId
+            }
+        }
+    }
+
     suspend fun lookupByPostId(postId: String): ComicSeriesResolveState? = withContext(Dispatchers.IO) {
         val cleanId = postId.trim()
         if (cleanId.isEmpty()) return@withContext null

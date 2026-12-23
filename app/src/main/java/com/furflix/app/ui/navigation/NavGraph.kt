@@ -333,6 +333,16 @@ fun FurFlixNavGraph(
                     watchlistViewModel.favoritesList.collectAsState().value
                 }
                 onLoadMore = {}
+            } else if (source.startsWith("comic_")) {
+                val comicStartId = source.removePrefix("comic_")
+                val comicCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+                submissions = androidx.compose.runtime.remember(comicStartId) {
+                    com.furflix.app.data.local.ComicSeriesCache.getInstance(comicCtx)
+                        .peekByPostId(comicStartId)
+                        ?.pages
+                        .orEmpty()
+                }
+                onLoadMore = {}
             } else if (source.startsWith("tag_")) {
                 val tag = source.removePrefix("tag_")
                 val searchRoute = Routes.tagSearch("@keywords $tag")
@@ -437,7 +447,7 @@ fun FurFlixNavGraph(
                 startPostId = postId,
                 viewModel = mainViewModel,
                 onBack = { navController.popBackStack() },
-                onOpenPostDetail = { id -> navController.navigate(Routes.postDetail(id, "main")) },
+                onOpenPostDetail = { id -> navController.navigate(Routes.postDetail(id, "comic_$postId")) },
                 onNavigateToUser = { username -> navController.navigate(Routes.userProfile(username)) }
             )
         }

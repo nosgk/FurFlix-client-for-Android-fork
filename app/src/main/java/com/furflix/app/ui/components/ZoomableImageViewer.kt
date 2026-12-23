@@ -168,27 +168,28 @@ fun ZoomableImageViewer(
         val viewerModelData = localSource ?: retryState.effectiveUrl
         val bypassCache = localSource == null && (retryState.attempt > 0 || retryState.manualRound > 0)
         val viewerRequest = remember(context, viewerModelData, canonicalUrl, detailQuality, fidelity, bypassCache) {
+            val decodeSize = effectiveDetailDecodeSize(detailQuality, fidelity)
             ImageRequest.Builder(context)
                 .data(viewerModelData)
                 .apply {
                     if (localSource == null && canonicalUrl.isNotEmpty()) {
                         diskCacheKey(canonicalUrl)
+                        memoryCacheKey(imageQualityMemoryKey("viewer:$canonicalUrl:$decodeSize", fidelity, FurRepository.IMAGE_INTERPOLATION_AUTO))
+                    } else if (localSource != null) {
+                        memoryCacheKey(imageQualityMemoryKey("viewer_local:$localSource:$decodeSize", fidelity, FurRepository.IMAGE_INTERPOLATION_AUTO))
                     }
                     if (bypassCache) {
                         memoryCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                         diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY)
                     }
-                    when {
-                        detailQuality == FurRepository.DETAIL_QUALITY_ORIGINAL ->
-                            size(coil3.size.Size.ORIGINAL)
-                        detailQuality != FurRepository.DETAIL_QUALITY_AUTO ->
-                            size(coil3.size.Size(detailQuality, detailQuality))
-                        else -> Unit
-                    }
                 }
-                .applyImageQuality(fidelity)
-                // CPU 重采样要读回像素，硬件位图读不回（getPixels 直接抛异常），
-                // 所以这个查看器的解码一律走可读的软件位图
+                // 全屏缩放查看器由下方的亚像素 LOD 瓦片按 interpolation 实时重采样，
+                // 这里保留完整源位图并启用高保真 ARGB_8888 解码（禁止 HARDWARE 位图以便 getPixels）
+                .applyImageQuality(
+                    fidelity = fidelity,
+                    size = decodeSize,
+                    interpolation = FurRepository.IMAGE_INTERPOLATION_AUTO
+                )
                 .allowHardware(false)
                 .build()
         }
@@ -389,12 +390,12 @@ private fun buildVisibleTile(
 
     val outW = (w * s).roundToInt().coerceIn(1, 4096)
     val outH = (h * s).roundToInt().coerceIn(1, 4096)
-    val resampled = BitmapResampler.resample(
+    val resampled = BitmapResampler.resampleSubpixel(
         src = bmp,
-        srcLeft = left.toInt(),
-        srcTop = top.toInt(),
-        srcWidth = w.toInt().coerceAtLeast(1),
-        srcHeight = h.toInt().coerceAtLeast(1),
+        srcLeft = left.toDouble(),
+        srcTop = top.toDouble(),
+        srcWidth = w.toDouble(),
+        srcHeight = h.toDouble(),
         outWidth = outW,
         outHeight = outH,
         algo = algo

@@ -438,6 +438,38 @@ fun PostDetailScreen(
                 downloadCompletedRecently = false
             }
         }
+        val downloadRegistryVersion by com.furflix.app.data.local.DownloadedMediaRegistry.version.collectAsState()
+        val alreadyDownloaded = remember(currentPostId, downloadRegistryVersion, downloadCompletedRecently) {
+            downloadCompletedRecently || com.furflix.app.data.local.DownloadedMediaRegistry.lookup(currentPostId) != null
+        }
+        val downloadFailed = myDownloadTask?.status == DownloadStatus.FAILED
+        val downloadBusy = myDownloadTask?.status == DownloadStatus.QUEUED ||
+            myDownloadTask?.status == DownloadStatus.RUNNING
+        val downloadProgressPercent = myDownloadTask?.takeIf { downloadBusy && it.totalBytes > 0L }?.let { task ->
+            ((task.bytes * 100L) / task.totalBytes).toInt().coerceIn(0, 99)
+        }
+        val downloadIcon = when {
+            downloadCompletedRecently -> Icons.Default.Check
+            downloadFailed -> Icons.Default.ErrorOutline
+            alreadyDownloaded && !downloadBusy -> Icons.Default.DownloadDone
+            else -> Icons.Default.Download
+        }
+        val triggerDownload: (Submission) -> Unit = { sub ->
+            markEngaged()
+            if (isVideoEmbedSubmission(sub)) {
+                openExternalVideoUrl(
+                    context,
+                    sub.externalUrl.ifBlank { "https://www.furaffinity.net/view/$currentPostId/" }
+                )
+            } else if (sub.fullImageUrl.isNotEmpty() || sub.fileUrl.isNotEmpty()) {
+                val failed = myDownloadTask?.takeIf { it.status == DownloadStatus.FAILED }
+                when {
+                    failed != null -> DownloadManager.retry(failed.id)
+                    !downloadBusy -> viewModel.downloadImage(sub)
+                    else -> Unit
+                }
+            }
+        }
 
         // 点空白处切换底栏显隐：tap 不被子级 clickable 消费时冒泡到这里
         // （图片/按钮/卡片等可点元素不受影响），沉浸式看图再点一下唤回。
@@ -903,6 +935,17 @@ fun PostDetailScreen(
                                     if (!sub.isFavorited) markEngaged()
                                     viewModel.toggleFavorite(currentPostId)
                                 },
+                                downloadIcon = if (isVideoEmbedSubmission(sub)) Icons.Default.OpenInNew else downloadIcon,
+                                downloadActive = !isVideoEmbedSubmission(sub) && (alreadyDownloaded || downloadBusy),
+                                downloadFailed = !isVideoEmbedSubmission(sub) && downloadFailed,
+                                downloadLabel = when {
+                                    isVideoEmbedSubmission(sub) -> stringResource(R.string.link_open)
+                                    downloadFailed -> stringResource(R.string.action_retry)
+                                    downloadBusy -> downloadProgressPercent?.let { "$it%" } ?: "…"
+                                    alreadyDownloaded -> stringResource(R.string.post_downloaded_short)
+                                    else -> stringResource(R.string.cd_download)
+                                },
+                                onDownloadClick = { triggerDownload(sub) },
                                 onCommentsClick = {
                                     markEngaged()
                                     detailsExpanded = true
@@ -1161,14 +1204,6 @@ fun PostDetailScreen(
 
             // Glass action bar
             val shareViaText = stringResource(R.string.share_via)
-            val downloadFailed = myDownloadTask?.status == DownloadStatus.FAILED
-            val downloadBusy = myDownloadTask?.status == DownloadStatus.QUEUED ||
-                myDownloadTask?.status == DownloadStatus.RUNNING
-            val downloadIcon = when {
-                downloadCompletedRecently -> Icons.Default.Check
-                downloadFailed -> Icons.Default.ErrorOutline
-                else -> Icons.Default.Download
-            }
             val isVideoEmbed = submission?.let { isVideoEmbedSubmission(it) } == true
             val bottomBarItems = listOf(
                 GlassActionItem(androidx.compose.ui.res.stringResource(id = R.string.action_back), Icons.AutoMirrored.Filled.ArrowBack, Color(0xFF00E5FF)),
@@ -1247,24 +1282,7 @@ fun PostDetailScreen(
                                 }
                                 3 -> {
                                     val sub = submission ?: return@GlassActionBar
-                                    markEngaged()
-                                    if (isVideoEmbedSubmission(sub)) {
-                                        openExternalVideoUrl(
-                                            context,
-                                            sub.externalUrl.ifBlank { "https://www.furaffinity.net/view/$currentPostId/" }
-                                        )
-                                        return@GlassActionBar
-                                    }
-                                    // 下载方式决定实际 URL（复制展示文件/下载原图），任务已按
-                                    // submissionId 归属本页；失败任务直接重试，不比 URL
-                                    if (sub.fullImageUrl.isNotEmpty() || sub.fileUrl.isNotEmpty()) {
-                                        val failed = myDownloadTask?.takeIf { it.status == DownloadStatus.FAILED }
-                                        when {
-                                            failed != null -> DownloadManager.retry(failed.id)
-                                            !downloadBusy -> viewModel.downloadImage(sub)
-                                            else -> Unit
-                                        }
-                                    }
+                                    triggerDownload(sub)
                                 }
                             }
                         }
@@ -2152,8 +2170,14 @@ private fun FoldersSection(
 private fun StatsRow(
     sub: Submission,
     onToggleFavorite: () -> Unit,
+    downloadIcon: ImageVector = Icons.Default.Download,
+    downloadActive: Boolean = false,
+    downloadFailed: Boolean = false,
+    downloadLabel: String = stringResource(R.string.cd_download),
+    onDownloadClick: () -> Unit = {},
     onCommentsClick: () -> Unit = {}
 ) {
+    val downloadColor = if (downloadFailed) Color(0xFFFF5252) else Color(0xFF4CD964)
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     if (glassEnabled) {
         LiquidGlassStatsBar(
@@ -2173,6 +2197,14 @@ private fun StatsRow(
                     onClick = onToggleFavorite
                 ),
                 LiquidGlassStatItem(
+                    icon = downloadIcon,
+                    value = downloadLabel,
+                    contentDescription = stringResource(R.string.cd_download),
+                    color = downloadColor,
+                    isActive = downloadActive,
+                    onClick = onDownloadClick
+                ),
+                LiquidGlassStatItem(
                     icon = Icons.Default.ChatBubbleOutline,
                     value = formatCount(sub.comments),
                     contentDescription = stringResource(R.string.post_comments),
@@ -2187,17 +2219,10 @@ private fun StatsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (glassEnabled) {
-                    Modifier.liquidGlassCard(baseCorner = 18.dp)
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CardBackground)
-                        .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
-                }
-            )
-            .padding(vertical = 14.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardBackground)
+            .border(1.dp, BorderDark, RoundedCornerShape(16.dp))
+            .padding(horizontal = 4.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2212,19 +2237,22 @@ private fun StatsRow(
             value = formatCount(sub.favorites),
             color = if (sub.isFavorited) Pink else SubtleGray,
             onClick = {
-                if (glassEnabled) performGlassClick(view)
                 onToggleFavorite()
             }
+        )
+        StatDivider()
+        StatBarItem(
+            icon = downloadIcon,
+            value = downloadLabel,
+            color = if (downloadActive || downloadFailed) downloadColor else SubtleGray,
+            onClick = onDownloadClick
         )
         StatDivider()
         StatBarItem(
             icon = Icons.Default.ChatBubbleOutline,
             value = formatCount(sub.comments),
             color = Gold,
-            onClick = {
-                if (glassEnabled) performGlassClick(view)
-                onCommentsClick()
-            }
+            onClick = onCommentsClick
         )
     }
 }
@@ -2242,20 +2270,22 @@ private fun StatBarItem(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        modifier = modifier.padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
         Icon(
             icon,
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(17.dp),
             tint = color
         )
-        Spacer(modifier = Modifier.width(7.dp))
+        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = value,
-            fontSize = 15.sp,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -2744,10 +2774,18 @@ private fun AuthorGalleryTile(
 ) {
     val context = LocalContext.current
     val tilePx = with(LocalDensity.current) { 104.dp.toPx() }
-    // 104dp 卡片在高分屏上 ≈ 312px，自动档封顶 300px（直命中 FA @200/@300 CDN，杜绝无谓拉 @400）
-    val autoCapPx = if (quality == DynamicThumbnail.TIER_AUTO) minOf(tilePx, 300f) else tilePx
-    val thumbUrl = remember(submission.thumbnailUrl, autoCapPx, quality) {
-        DynamicThumbnail(submission.thumbnailUrl).bestThumbnailUrl(autoCapPx, autoCapPx, quality)
+    val thumbFidelity = com.furflix.app.ui.components.thumbnailFidelity()
+    val interpolation = com.furflix.app.ui.components.LocalImageInterpolation.current
+    // 104dp 卡片在高分屏上 ≈ 312px，自动档默认封顶 300px；开启缩略图高保真后放开协商抬档
+    val autoCapPx = if (quality == DynamicThumbnail.TIER_AUTO && !thumbFidelity) minOf(tilePx, 300f) else tilePx
+    val thumbUrl = remember(submission.thumbnailUrl, autoCapPx, quality, thumbFidelity) {
+        com.furflix.app.ui.components.negotiateThumbnailUrl(
+            thumbnailUrl = submission.thumbnailUrl,
+            displayWidthPx = autoCapPx,
+            displayHeightPx = autoCapPx,
+            quality = quality,
+            thumbFidelity = thumbFidelity
+        )
     }
     Box(
         modifier = Modifier
@@ -2769,7 +2807,8 @@ private fun AuthorGalleryTile(
             displayUrl = thumbUrl,
             requestWidth = tilePxInt,
             requestHeight = tilePxInt,
-            thumbFidelity = false
+            thumbFidelity = thumbFidelity,
+            interpolation = interpolation
         )
         AsyncImage(
             model = tileImage.request,
@@ -2777,6 +2816,7 @@ private fun AuthorGalleryTile(
             contentDescription = submission.title,
             placeholder = DetailTilePlaceholder,
             error = DetailTilePlaceholder,
+            filterQuality = com.furflix.app.ui.components.imageFilterQuality(interpolation),
             onError = { tileImage.onDecodeError() },
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop

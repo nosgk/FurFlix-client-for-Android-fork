@@ -310,7 +310,7 @@ private fun CollapsedPagerPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        if (state.isPreloading || state.isPreloadingCurrentPage || state.isPageLoading || state.isAppendingNextPage) {
+        if (state.isPreloading || state.isPreloadingCurrentPage || state.isPageLoading || state.isAppendingNextPage || state.isPrependingPrevPage) {
             CircularProgressIndicator(
                 modifier = Modifier.size(12.dp),
                 strokeWidth = 1.8.dp,
@@ -361,8 +361,10 @@ private fun ExpandedPagerCard(
         mutableStateOf(displayPage.toString())
     }
 
+    val navBusy = state.isPageLoading || state.isAppendingNextPage || state.isPrependingPrevPage
+
     fun submitJump() {
-        if (state.isPageLoading) return
+        if (navBusy) return
         val parsed = jumpInput.trim().toIntOrNull()
         val clamped = GalleryPaginationLogic.clampJumpPage(parsed)
         jumpInput = clamped.toString()
@@ -398,7 +400,7 @@ private fun ExpandedPagerCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (state.isPageLoading) {
+            if (state.isPageLoading || state.isAppendingNextPage || state.isPrependingPrevPage) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(13.dp),
                     strokeWidth = 1.8.dp,
@@ -461,13 +463,13 @@ private fun ExpandedPagerCard(
             PagerStepIconButton(
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.gallery_pager_prev),
-                enabled = (displayPage > 1) && !state.isPageLoading,
+                enabled = (displayPage > 1) && !navBusy,
                 onClick = onPrevPage
             )
             PagerStepIconButton(
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = stringResource(R.string.gallery_pager_next),
-                enabled = (state.hasNext || displayPage < state.currentPage) && !state.isPageLoading,
+                enabled = (state.hasNext || displayPage < state.currentPage) && !navBusy,
                 onClick = onNextPage
             )
 
@@ -488,7 +490,7 @@ private fun ExpandedPagerCard(
                     onValueChange = { raw ->
                         jumpInput = raw.filter { it.isDigit() }.take(6)
                     },
-                    enabled = !state.isPageLoading,
+                    enabled = !navBusy,
                     singleLine = true,
                     textStyle = TextStyle(
                         fontSize = 12.sp,
@@ -531,7 +533,7 @@ private fun ExpandedPagerCard(
 
             FilledTonalButton(
                 onClick = { submitJump() },
-                enabled = !state.isPageLoading,
+                enabled = !navBusy,
                 shape = RoundedCornerShape(7.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier

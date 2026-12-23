@@ -157,6 +157,9 @@ class UserViewModel(
             onPageAppended = { payload ->
                 _submissions.value = (_submissions.value + payload.submissions).distinctBy { it.id }
             },
+            onPagePrepended = { payload ->
+                _submissions.value = (payload.submissions + _submissions.value).distinctBy { it.id }
+            },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
             },
@@ -195,6 +198,7 @@ class UserViewModel(
 
     fun nextGalleryPage() = galleryPager.nextPage()
     fun appendNextGalleryPage() = galleryPager.appendNextPage()
+    fun prependPrevGalleryPage() = galleryPager.prependPrevPage()
     fun reportVisibleGalleryPage(page: Int) = galleryPager.reportVisiblePage(page)
     fun prevGalleryPage() = galleryPager.prevPage()
     fun jumpToGalleryPage(page: Int) = galleryPager.jumpToPage(page)

@@ -622,10 +622,19 @@ fun HomeScreen(
                     isRefreshing = false
                 }
             }
+            val activeContinuousHasPrevPages = autoAppendNextPage && when (pagerState.currentPage) {
+                MainViewModel.TAB_BROWSE -> {
+                    val activePag = if (browseFeedMode == BrowseFeedMode.FOLLOWING) latestPagination else browsePagination
+                    activePag.loadedStartPage > 1
+                }
+                MainViewModel.TAB_SEARCH -> searchPagination.loadedStartPage > 1
+                else -> false
+            }
             val homePullState = com.furflix.app.ui.components.rememberJellyPullRefreshState(
                 isRefreshing = isRefreshing,
-                // 「我的」页(page 2)有自己的 PawPullRefreshBox：外层不再参与，避免双重爪印
-                enabled = pagerState.currentPage != MainViewModel.TAB_PROFILE,
+                // 「我的」页(page 2)有自己的 PawPullRefreshBox：外层不再参与，避免双重爪印；
+                // 连页模式下若前面仍有更早页未补齐到第 1 页，关闭下拉刷新以便向上连续回翻。
+                enabled = pagerState.currentPage != MainViewModel.TAB_PROFILE && !activeContinuousHasPrevPages,
                 onRefresh = {
                     isRefreshing = true
                     when (pagerState.currentPage) {
@@ -1034,7 +1043,8 @@ fun HomeScreen(
                                     itemCount = submissions.size,
                                     indexOffset = headerOffset,
                                     indexMap = browseIndexMap,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) }
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) },
+                                    onPrependPrevPage = { viewModel.prependPrevPageForTab(page) }
                                 )
                                 VisiblePageTrackerEffect(
                                     handle = timelineHandle,
@@ -1213,7 +1223,8 @@ fun HomeScreen(
                                     itemCount = submissions.size,
                                     indexOffset = headerOffset,
                                     indexMap = browseIndexMap,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) }
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) },
+                                    onPrependPrevPage = { viewModel.prependPrevPageForTab(page) }
                                 )
                                 VisiblePageTrackerEffect(
                                     handle = timelineHandle,
@@ -1399,7 +1410,8 @@ fun HomeScreen(
                                     itemCount = submissions.size,
                                     indexOffset = headerOffset,
                                     indexMap = browseIndexMap,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) }
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(page) },
+                                    onPrependPrevPage = { viewModel.prependPrevPageForTab(page) }
                                 )
                                 VisiblePageTrackerEffect(
                                     handle = timelineHandle,
@@ -1980,7 +1992,8 @@ fun HomeScreen(
                                     handle = timelineHandle,
                                     itemCount = searchSubmissions.size,
                                     indexMap = searchIndexMap,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) },
+                                    onPrependPrevPage = { viewModel.prependPrevPageForTab(MainViewModel.TAB_SEARCH) }
                                 )
                                 VisiblePageTrackerEffect(
                                     handle = timelineHandle,
@@ -2125,7 +2138,8 @@ fun HomeScreen(
                                     handle = timelineHandle,
                                     itemCount = searchSubmissions.size,
                                     indexMap = searchIndexMap,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) },
+                                    onPrependPrevPage = { viewModel.prependPrevPageForTab(MainViewModel.TAB_SEARCH) }
                                 )
                                 VisiblePageTrackerEffect(
                                     handle = timelineHandle,
@@ -2276,7 +2290,8 @@ fun HomeScreen(
                                     handle = timelineHandle,
                                     itemCount = searchSubmissions.size,
                                     indexMap = searchIndexMap,
-                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) }
+                                    onAppendNextPage = { viewModel.appendNextPageForTab(MainViewModel.TAB_SEARCH) },
+                                    onPrependPrevPage = { viewModel.prependPrevPageForTab(MainViewModel.TAB_SEARCH) }
                                 )
                                 VisiblePageTrackerEffect(
                                     handle = timelineHandle,

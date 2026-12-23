@@ -181,4 +181,45 @@ class PixelResamplerTest {
             com.furflix.app.data.repository.FurRepository.IMAGE_INTERPOLATION_LANCZOS
         )
     }
+
+    /** 亚像素区域重采样：支持小数起点/跨度，且完整覆盖源图与整图重采样一致。 */
+    @Test
+    fun subpixelRegionResamplingMatchesFullAndProducesSmoothTransition() {
+        val src = IntArray(8 * 4) { i ->
+            val x = i % 8
+            if (x < 4) argb(255, 20, 40, 60) else argb(255, 220, 200, 180)
+        }
+        for (algo in algos) {
+            val full = PixelResampler.resample(src, 8, 4, 16, 8, algo)!!
+            val regionFull = PixelResampler.resampleRegion(
+                srcPixels = src,
+                srcW = 8,
+                srcH = 4,
+                srcStartX = 0.0,
+                srcStartY = 0.0,
+                srcSpanX = 8.0,
+                srcSpanY = 4.0,
+                outW = 16,
+                outH = 8,
+                algo = algo
+            )!!
+            assertEquals("algo=$algo", full.toList(), regionFull.toList())
+
+            val subCrop = PixelResampler.resampleRegion(
+                srcPixels = src,
+                srcW = 8,
+                srcH = 4,
+                srcStartX = 2.5,
+                srcStartY = 0.5,
+                srcSpanX = 3.0,
+                srcSpanY = 2.0,
+                outW = 12,
+                outH = 8,
+                algo = algo
+            )!!
+            assertEquals(12 * 8, subCrop.size)
+            assertTrue("algo=$algo 左边界应偏暗", red(subCrop[0]) < 80)
+            assertTrue("algo=$algo 右边界应偏亮", red(subCrop[11]) > 170)
+        }
+    }
 }

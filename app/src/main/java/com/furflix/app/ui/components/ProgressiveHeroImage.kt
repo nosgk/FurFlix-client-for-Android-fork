@@ -97,13 +97,14 @@ fun ProgressiveImageContent(
         val imageModifier = if (fixedSized) Modifier.matchParentSize() else Modifier.fillMaxWidth()
         val heroContext = LocalContext.current
         val fidelity = LocalImageFidelity.current
-        val placeholderRequest = remember(heroContext, placeholderUrl, resolvedLocal, fidelity, listThumbnailUrl) {
+        val interpolation = LocalImageInterpolation.current
+        val placeholderRequest = remember(heroContext, placeholderUrl, resolvedLocal, fidelity, interpolation, listThumbnailUrl) {
             if (placeholderUrl != null && resolvedLocal == null) {
                 ImageRequest.Builder(heroContext)
                     .data(placeholderUrl)
                     .diskCacheKey(placeholderUrl)
+                    .memoryCacheKey(imageQualityMemoryKey(placeholderUrl, fidelity, interpolation))
                     .apply {
-                        if (!fidelity) memoryCacheKey(placeholderUrl)
                         if (!listThumbnailUrl.isNullOrBlank()) {
                             httpHeaders(
                                 coil3.network.NetworkHeaders.Builder()
@@ -115,7 +116,7 @@ fun ProgressiveImageContent(
                             )
                         }
                     }
-                    .applyImageQuality(fidelity)
+                    .applyImageQuality(fidelity = fidelity, interpolation = interpolation)
                     .build()
             } else {
                 null
@@ -131,7 +132,7 @@ fun ProgressiveImageContent(
                 contentDescription = null,
                 contentScale = contentScale,
                 // 占位只在原图就位前短暂可见：插值档位跟随全局，放大时同样平滑
-                filterQuality = imageFilterQuality(LocalImageInterpolation.current),
+                filterQuality = imageFilterQuality(interpolation),
                 modifier = imageModifier
             )
         }
@@ -140,13 +141,8 @@ fun ProgressiveImageContent(
         RetrySubcomposeAsyncImage(
             state = retryState,
             dataOverride = resolvedLocal,
-            requestSize = remember(detailQuality, maxWidth, maxHeight, density.density, ratio) {
-                when {
-                    detailQuality == com.furflix.app.data.repository.FurRepository.DETAIL_QUALITY_AUTO -> null
-                    detailQuality == com.furflix.app.data.repository.FurRepository.DETAIL_QUALITY_ORIGINAL ->
-                        coil3.size.Size.ORIGINAL
-                    else -> coil3.size.Size(detailQuality, detailQuality)
-                }
+            requestSize = remember(detailQuality, fidelity) {
+                effectiveDetailDecodeSize(detailQuality, fidelity)
             },
             modifier = imageModifier.then(
                 if (onImageClick != null) Modifier.clickable(onClick = onImageClick) else Modifier

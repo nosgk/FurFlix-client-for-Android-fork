@@ -339,6 +339,7 @@ fun TagSearchScreen(
 
                 PawPullRefreshBox(
                     isRefreshing = isLoading,
+                    enabled = !(autoAppendNextPage && paginationState.loadedStartPage > 1),
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
@@ -470,7 +471,8 @@ fun TagSearchScreen(
                         handle = timelineHandle,
                         itemCount = submissions.size,
                         indexMap = tagIndexMap,
-                        onAppendNextPage = { viewModel.appendNextPage() }
+                        onAppendNextPage = { viewModel.appendNextPage() },
+                        onPrependPrevPage = { viewModel.prependPrevPage() }
                     )
                     VisiblePageTrackerEffect(
                         handle = timelineHandle,
@@ -583,7 +585,8 @@ fun TagSearchScreen(
                                 handle = timelineHandle,
                                 itemCount = submissions.size,
                                 indexMap = tagIndexMap,
-                                onAppendNextPage = { viewModel.appendNextPage() }
+                                onAppendNextPage = { viewModel.appendNextPage() },
+                                onPrependPrevPage = { viewModel.prependPrevPage() }
                             )
                             VisiblePageTrackerEffect(
                                 handle = timelineHandle,
@@ -692,7 +695,8 @@ fun TagSearchScreen(
                                 handle = timelineHandle,
                                 itemCount = submissions.size,
                                 indexMap = tagIndexMap,
-                                onAppendNextPage = { viewModel.appendNextPage() }
+                                onAppendNextPage = { viewModel.appendNextPage() },
+                                onPrependPrevPage = { viewModel.prependPrevPage() }
                             )
                             VisiblePageTrackerEffect(
                                 handle = timelineHandle,
@@ -789,7 +793,8 @@ fun TagSearchScreen(
                                 handle = timelineHandle,
                                 itemCount = submissions.size,
                                 indexMap = tagIndexMap,
-                                onAppendNextPage = { viewModel.appendNextPage() }
+                                onAppendNextPage = { viewModel.appendNextPage() },
+                                onPrependPrevPage = { viewModel.prependPrevPage() }
                             )
                             VisiblePageTrackerEffect(
                                 handle = timelineHandle,

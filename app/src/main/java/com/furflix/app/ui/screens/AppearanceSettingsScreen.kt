@@ -611,17 +611,22 @@ fun AppearanceSettingsScreen(
                         ),
                         selected = imageInterpolation,
                         compactText = true,
-                        onSelect = { mode -> scope.launch { repository.saveImageInterpolation(mode) } }
+                        onSelect = { mode ->
+                            scope.launch {
+                                repository.saveImageInterpolation(mode)
+                                ImageLoaderFactory.clearMemoryCache()
+                            }
+                        }
                     )
                 }
 
                 CardInnerDivider()
 
-                // 高保真解码（行点击与开关共用回调，均重置 ImageLoaderFactory 使缓存立即刷新）
+                // 高保真解码（行点击与开关共用回调，清空内存解码缓存使新配置即时生效且不删磁盘原图）
                 val toggleFidelity: (Boolean) -> Unit = { enabled ->
                     scope.launch {
                         repository.saveImageFidelity(enabled)
-                        ImageLoaderFactory.reset()
+                        ImageLoaderFactory.clearMemoryCache()
                     }
                 }
                 AppearanceSwitchRow(
@@ -633,14 +638,14 @@ fun AppearanceSettingsScreen(
                     onCheckedChange = toggleFidelity
                 )
 
-                // 子开关：缩略图网格同步高保真（修复行点击遗漏 reset() 的问题）
+                // 子开关：缩略图网格同步高保真
                 AnimatedVisibility(visible = imageFidelity) {
                     Column {
                         CardInnerDivider()
                         val toggleThumbFidelity: (Boolean) -> Unit = { enabled ->
                             scope.launch {
                                 repository.saveImageFidelityThumbnails(enabled)
-                                ImageLoaderFactory.reset()
+                                ImageLoaderFactory.clearMemoryCache()
                             }
                         }
                         Row(

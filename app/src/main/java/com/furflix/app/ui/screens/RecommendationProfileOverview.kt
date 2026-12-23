@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Lock
@@ -112,6 +113,7 @@ internal fun ProfileOverviewBento(
     onNavigateToTag: (String) -> Unit,
     onNavigateToUser: (String) -> Unit,
     onShareText: (String) -> Unit,
+    onRequestImportFavorites: () -> Unit = {},
     onRequestClear: () -> Unit
 ) {
     var showLineChart by rememberSaveable { mutableStateOf(false) }
@@ -816,16 +818,28 @@ internal fun ProfileOverviewBento(
                     modifier = Modifier.weight(1f)
                 )
             }
-            ToolQuickTile(
-                title = stringResource(R.string.user_profile_tool_share),
-                subtitle = "${insight.weekBriefScore}/100 · $wLabel",
-                icon = Icons.Default.Share,
-                iconBg = palette.chartColors.getOrElse(1) { palette.reserveDrain }.copy(alpha = 0.25f),
-                iconTint = palette.textPrimary,
-                palette = palette,
-                onClick = { onShareText(quickShareText) },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToolQuickTile(
+                    title = stringResource(R.string.user_profile_tool_import_favs),
+                    subtitle = stringResource(R.string.user_profile_tool_import_favs_sub),
+                    icon = Icons.Default.CloudDownload,
+                    iconBg = palette.accent.copy(alpha = 0.22f),
+                    iconTint = palette.accentStrong,
+                    palette = palette,
+                    onClick = onRequestImportFavorites,
+                    modifier = Modifier.weight(1f)
+                )
+                ToolQuickTile(
+                    title = stringResource(R.string.user_profile_tool_share),
+                    subtitle = "${insight.weekBriefScore}/100 · $wLabel",
+                    icon = Icons.Default.Share,
+                    iconBg = palette.chartColors.getOrElse(1) { palette.reserveDrain }.copy(alpha = 0.25f),
+                    iconTint = palette.textPrimary,
+                    palette = palette,
+                    onClick = { onShareText(quickShareText) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 

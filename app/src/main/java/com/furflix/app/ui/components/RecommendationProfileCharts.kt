@@ -678,7 +678,7 @@ fun ToolQuickTile(
     }
 }
 
-/** Multi-segment horizontal flowing wavy bar used for rating breakdown (General / Mature / Adult). */
+/** Multi-segment horizontal wavy bar that ripples on initial reveal and smoothly flattens into straight segments. */
 @Composable
 fun MultiSegmentCapsuleBar(
     segments: List<Pair<Float, Color>>,
@@ -694,13 +694,7 @@ fun MultiSegmentCapsuleBar(
         animationSpec = tween(680, easing = FastOutSlowInEasing),
         label = "multiSegReveal"
     )
-    val infinite = rememberInfiniteTransition(label = "multiSegWave")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing), RepeatMode.Restart),
-        label = "multiSegPhase"
-    )
+    val (phase, ampScale) = rememberEntranceWaveState(rippleDurationMs = 1500, settleDurationMs = 850)
     val segPath = remember { Path() }
     Canvas(modifier = modifier.fillMaxWidth().height(height.coerceAtLeast(10.dp))) {
         val midY = size.height / 2f
@@ -717,34 +711,43 @@ fun MultiSegmentCapsuleBar(
         val nonZero = segments.filter { it.first > 0f }
         val gap = if (nonZero.size > 1) 5.dp.toPx() else 0f
         val availW = (size.width - gap * (nonZero.size - 1)).coerceAtLeast(1f)
-        val amp = 2.2.dp.toPx().coerceAtMost((size.height - sw) / 2f).coerceAtLeast(0.8f)
+        val amp = 2.2.dp.toPx().coerceAtMost((size.height - sw) / 2f).coerceAtLeast(0.8f) * ampScale
         val wl = 15.dp.toPx()
         var xStart = 0f
         for ((value, color) in nonZero) {
             val rawW = ((value / total) * availW * anim).coerceAtLeast(sw * 1.2f)
             val segW = rawW.coerceAtMost((size.width - xStart).coerceAtLeast(0f))
             if (segW > 2f) {
-                segPath.reset()
-                val taper = (wl * 0.35f).coerceAtMost(segW * 0.35f)
-                var dx = 0f
-                while (dx <= segW) {
-                    val env = when {
-                        taper <= 0.1f -> 1f
-                        dx < taper -> (dx / taper).coerceIn(0f, 1f)
-                        segW - dx < taper -> ((segW - dx) / taper).coerceIn(0f, 1f)
-                        else -> 1f
+                if (amp <= 0.08f) {
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(xStart, midY - sw / 2f),
+                        size = Size(segW, sw),
+                        cornerRadius = CornerRadius(sw / 2f, sw / 2f)
+                    )
+                } else {
+                    segPath.reset()
+                    val taper = (wl * 0.35f).coerceAtMost(segW * 0.35f)
+                    var dx = 0f
+                    while (dx <= segW) {
+                        val env = when {
+                            taper <= 0.1f -> 1f
+                            dx < taper -> (dx / taper).coerceIn(0f, 1f)
+                            segW - dx < taper -> ((segW - dx) / taper).coerceIn(0f, 1f)
+                            else -> 1f
+                        }
+                        val gx = xStart + dx
+                        val y = midY + sin((gx / wl) * 2.0 * PI - phase).toFloat() * amp * env
+                        if (dx == 0f) segPath.moveTo(gx, y) else segPath.lineTo(gx, y)
+                        dx += 2.2f
                     }
-                    val gx = xStart + dx
-                    val y = midY + sin((gx / wl) * 2.0 * PI - phase).toFloat() * amp * env
-                    if (dx == 0f) segPath.moveTo(gx, y) else segPath.lineTo(gx, y)
-                    dx += 2.2f
+                    segPath.lineTo(xStart + segW, midY)
+                    drawPath(
+                        path = segPath,
+                        color = color,
+                        style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
                 }
-                segPath.lineTo(xStart + segW, midY)
-                drawPath(
-                    path = segPath,
-                    color = color,
-                    style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
             }
             xStart += segW + gap
         }

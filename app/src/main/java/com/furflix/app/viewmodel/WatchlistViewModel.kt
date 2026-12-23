@@ -136,6 +136,13 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
                         .markAll(payload.submissions.map { it.id })
                 }
             },
+            onPagePrepended = { payload ->
+                _favoritesList.value = (payload.submissions + _favoritesList.value).distinctBy { it.id }
+                if (payload.submissions.isNotEmpty()) {
+                    com.furflix.app.data.local.KnownFavoritesStore.getInstance(getApplication())
+                        .markAll(payload.submissions.map { it.id })
+                }
+            },
             onLoadingChanged = { loading ->
                 if (loading || _isLoading.value) _isLoading.value = loading
             },
@@ -167,6 +174,7 @@ class WatchlistViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateWarmingSpec(spec: ThumbnailWarmingSpec) = favoritesPager.updateWarmingSpec(spec)
     fun nextFavoritesPage() = favoritesPager.nextPage()
     fun appendNextFavoritesPage() = favoritesPager.appendNextPage()
+    fun prependPrevFavoritesPage() = favoritesPager.prependPrevPage()
     fun reportVisibleFavoritesPage(page: Int) = favoritesPager.reportVisiblePage(page)
     fun prevFavoritesPage() = favoritesPager.prevPage()
     fun jumpToFavoritesPage(page: Int) = favoritesPager.jumpToPage(page)

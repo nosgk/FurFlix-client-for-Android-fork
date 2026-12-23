@@ -883,9 +883,11 @@ fun LiquidGlassStatsBar(
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val compact = items.size >= 4
             items.forEachIndexed { index, item ->
                 LiquidGlassStatButton(
                     item = item,
+                    compact = compact,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -906,6 +908,7 @@ fun LiquidGlassStatsBar(
 @Composable
 private fun LiquidGlassStatButton(
     item: LiquidGlassStatItem,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val interactive = item.onClick != null
@@ -931,7 +934,7 @@ private fun LiquidGlassStatButton(
                     Modifier
                 }
             )
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = if (compact) 4.dp else 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -955,15 +958,15 @@ private fun LiquidGlassStatButton(
                     contentDescription = item.contentDescription,
                     tint = motion.iconColor,
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(if (compact) 17.dp else 18.dp)
                         .scale(motion.scale)
                 )
             }
         }
-        Spacer(modifier = Modifier.width(7.dp))
+        Spacer(modifier = Modifier.width(if (compact) 5.dp else 7.dp))
         Text(
             text = item.value,
-            fontSize = 14.5.sp,
+            fontSize = if (compact) 13.sp else 14.5.sp,
             fontWeight = FontWeight.Bold,
             color = Color.White.copy(alpha = if (interactive) 0.96f else 0.86f),
             maxLines = 1,
