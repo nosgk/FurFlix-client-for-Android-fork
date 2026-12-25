@@ -1,68 +1,132 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FurFlix APK for Android 8+ | FurAffinity App</title>
-  <meta name="description" content="Download the FurFlix APK for Android 8.0 and later. Install or update the unofficial FurAffinity app and browse artwork with tag autocomplete and offline downloads.">
-  <link rel="canonical" href="https://furrychx.github.io/FurFlix-client-for-Android/android.html">
-  <link rel="icon" href="screenshots/icon.png">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>安装与校验指南 — FurFlix for Android</title>
+  <meta name="description" content="下载、校验 SHA-256 并安装或覆盖升级 FurFlix Android APK（支持 Android 8.0+ arm64-v8a）。">
+  <link rel="canonical" href="https://nosgk.github.io/FurFlix-client-for-Android-fork/android.html">
+  <link rel="icon" type="image/png" href="screenshots/icon.png">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="FurFlix APK for Android 8+">
-  <meta property="og:description" content="Install or update FurFlix, an unofficial FurAffinity app with tag search and offline downloads.">
-  <meta property="og:url" content="https://furrychx.github.io/FurFlix-client-for-Android/android.html">
-  <meta property="og:image" content="https://furrychx.github.io/FurFlix-client-for-Android/screenshots/icon.png">
-  <style>
-    :root { color-scheme: dark; font: 100%/1.6 system-ui, sans-serif; background: #100e19; color: #f7f3fc; }
-    body { margin: 0; }
-    header, main, footer { width: min(100% - 2rem, 60rem); margin-inline: auto; }
-    header, footer { padding-block: 1.25rem; }
-    main { padding-block: 1rem 2.5rem; }
-    h1, h2 { line-height: 1.15; }
-    h1 { font-size: clamp(2.15rem, 6vw, 3.8rem); margin: .45em 0 .3em; }
-    h2 { font-size: 1.5rem; margin-top: 0; }
-    p, li { color: #ddd4e9; }
-    a { color: #e0bdff; }
-    a:focus-visible { outline: 2px solid #f0d5ff; outline-offset: 4px; }
-    .lead { max-width: 40rem; font-size: 1.1rem; }
-    .download { display: inline-block; padding: .75rem 1.15rem; border-radius: .65rem; background: #e0bdff; color: #1d1028; font-weight: 700; text-decoration: none; }
-    .card { margin-top: 2rem; padding: clamp(1rem, 4vw, 2rem); border: 1px solid #433452; border-radius: 1rem; background: #191425; }
-    li + li { margin-top: .55rem; }
-    .example { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); align-items: start; gap: 1.5rem; }
-    figure { margin: 0; }
-    img { display: block; max-width: 100%; height: auto; border-radius: .6rem; }
-    figcaption { color: #ddd4e9; font-size: .9rem; margin-top: .4rem; }
-    footer { border-top: 1px solid #433452; }
-    @media (max-width: 38rem) { .example { grid-template-columns: 1fr; } figure { max-width: 16rem; } }
-  </style>
+  <meta property="og:title" content="安装与校验指南 — FurFlix for Android">
+  <meta property="og:description" content="下载最新签名 APK，校验 SHA-256 并平滑安装或覆盖升级 FurFlix。">
+  <meta property="og:url" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/android.html">
+  <meta property="og:image" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/screenshots/hero-banner.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site/styles.css">
 </head>
 <body>
-  <header><nav aria-label="Main navigation"><a href="./">FurFlix home</a></nav></header>
-  <main>
-    <h1>FurFlix APK for Android 8+</h1>
-    <p class="lead">FurFlix is an unofficial FurAffinity app for Android. Browse artwork, find submissions with tag autocomplete, and save images for offline viewing.</p>
-    <a class="download" href="https://github.com/FurrychX/FurFlix-client-for-Android/releases/latest">Get the latest APK on GitHub</a>
+  <header class="site-header">
+    <div class="container">
+      <nav class="nav-shell" aria-label="主导航">
+        <a class="brand-link" href="./">
+          <img src="screenshots/icon.png" alt="FurFlix 图标" width="32" height="32">
+          <span>FurFlix</span>
+          <span class="brand-tag" data-release-version>v1.1.4</span>
+        </a>
+        <div class="nav-links">
+          <a href="./#features" data-i18n="nav_features">核心特性</a>
+          <a href="./#gallery" data-i18n="nav_gallery">实景预览</a>
+          <a href="./#specs" data-i18n="nav_specs">技术规格</a>
+          <a href="android.html" data-i18n="nav_install" style="color:var(--ink);">安装指南</a>
+        </div>
+        <div class="nav-controls">
+          <button id="lang-toggle" class="ctrl-pill" type="button" aria-label="切换语言">EN</button>
+          <button id="theme-toggle" class="ctrl-pill ctrl-icon-only" type="button" aria-label="切换明暗主题"></button>
+          <a class="btn btn-primary btn-nav-dl" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk" data-i18n="nav_download">下载 APK</a>
+        </div>
+      </nav>
+    </div>
+  </header>
 
-    <section class="card" aria-labelledby="install">
-      <h2 id="install">Install or update FurFlix</h2>
-      <ol>
-        <li>On the latest GitHub release, open <strong>Assets</strong> and download the <strong>.apk</strong> file.</li>
-        <li>Open the file on your Android phone. If Android asks for permission to install from your browser or file manager, follow the on-screen prompt.</li>
-        <li>Tap <strong>Install</strong> for a new installation or <strong>Update</strong> if FurFlix is already installed.</li>
-      </ol>
+  <main>
+    <section class="guide-hero">
+      <div class="container">
+        <a href="./" style="display:inline-block;margin-bottom:20px;font-size:13.5px;color:var(--accent);font-weight:600;" data-i18n="g_back_home">← 返回 FurFlix 官网首页</a>
+        <div class="hero-eyebrow" data-i18n="guide_eyebrow">INSTALLATION & VERIFICATION</div>
+        <h1 class="hero-title" style="max-width:780px;" data-i18n="guide_title">下载、校验与安装 FurFlix APK</h1>
+        <p class="hero-lead" style="max-width:680px;" data-i18n="guide_lead">
+          适用于 Android 8.0 (API 26) 及以上设备，所有正式版均采用固定证书签名，更新时可直接覆盖安装并保留全部数据与偏好设置。
+        </p>
+
+        <div class="hero-cta-row">
+          <a id="guide-dl-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>
+            <span data-i18n="dl_btn_primary">直接下载 APK</span>
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="dl_btn_all">全部发行版本</a>
+        </div>
+
+        <div class="release-meta">
+          <span data-release-filename>FurFlix-v1.1.4-arm64-v8a.apk</span>
+          <span class="dot" aria-hidden="true"></span>
+          <span data-release-size>16.0 MB</span>
+          <span class="dot" aria-hidden="true"></span>
+          <span data-release-date>2026-12-23</span>
+        </div>
+      </div>
     </section>
 
-    <section class="card example" aria-labelledby="search">
-      <div>
-        <h2 id="search">Find FurAffinity artwork by tag</h2>
-        <p>Open search and start typing a tag. Pick a suggestion, then narrow the results by rating, category, or date. When you find a submission you like, open it and download the image to view it offline.</p>
+    <section class="section" style="padding-top:56px;">
+      <div class="container">
+        <div class="step-grid">
+          <article class="step-card">
+            <div class="step-index">STEP 01</div>
+            <h3 data-i18n="g_s1_t">下载 arm64-v8a 安装包</h3>
+            <p data-i18n="g_s1_d">点击上方按钮直接获取最新正式版 APK（约 17 MB），也可在 GitHub Releases 页面同步下载对应的 .sha256 校验文件。</p>
+          </article>
+          <article class="step-card">
+            <div class="step-index">STEP 02</div>
+            <h3 data-i18n="g_s2_t">允许安装未知来源应用</h3>
+            <p data-i18n="g_s2_d">在手机文件管理器或浏览器中点击已下载的 APK。如系统首次提示安装权限，请按屏幕指引授予当前浏览器或文件管理器权限。</p>
+          </article>
+          <article class="step-card">
+            <div class="step-index">STEP 03</div>
+            <h3 data-i18n="g_s3_t">安装或无缝覆盖升级</h3>
+            <p data-i18n="g_s3_d">首次使用点击「安装」；若已安装本分支旧版本，直接点击「更新」即可保留登录态、缓存、主题与阅读进度。</p>
+          </article>
+        </div>
+
+        <div class="checksum-box" style="max-width:780px;">
+          <div class="checksum-head">
+            <span data-i18n="g_verify_t" style="color:var(--ink);font-size:15px;">可选：验证安装包 SHA-256 完整性</span>
+            <button id="copy-sha-btn" class="copy-btn" type="button" data-i18n="dl_copy">复制</button>
+          </div>
+          <p style="margin:0 0 12px;font-size:14px;color:var(--ink-secondary);" data-i18n="g_verify_d">
+            在电脑终端或 Termux 中运行以下命令，核对输出是否与发行说明中的哈希一致：
+          </p>
+          <pre class="code-cmd">sha256sum <span data-release-filename>FurFlix-v1.1.4-arm64-v8a.apk</span></pre>
+          <p class="checksum-code" style="margin-top:12px;margin-bottom:0;" data-release-sha>264e64222b995bf9a9cbb63444228686c9208d86cd3f96a17a53983270987476</p>
+        </div>
       </div>
-      <figure>
-        <img src="screenshots/tagsearch.png" alt="Tag autocomplete in the FurFlix Android app" loading="lazy">
-        <figcaption>Tag suggestions in FurFlix.</figcaption>
-      </figure>
     </section>
   </main>
-  <footer><a href="https://github.com/FurrychX/FurFlix-client-for-Android">FurFlix source code and issue tracker</a></footer>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <img src="screenshots/icon.png" alt="FurFlix" width="28" height="28" style="border-radius:8px;">
+          <div>
+            <strong style="color:var(--ink);">FurFlix for Android</strong>
+            <div class="mono" style="font-size:12px;">nosgk / FurFlix-client-for-Android-fork</div>
+          </div>
+        </div>
+        <div class="footer-links">
+          <a href="./" data-i18n="g_back_home">← 返回首页</a>
+          <a href="https://github.com/nosgk/FurFlix-client-for-Android-fork" target="_blank" rel="noopener noreferrer" data-i18n="foot_repo">GitHub 源码</a>
+          <a href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases" target="_blank" rel="noopener noreferrer" data-i18n="foot_releases">历史版本</a>
+        </div>
+      </div>
+      <p class="footer-disclaimer" data-i18n="foot_disclaimer">
+        FurFlix 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。
+      </p>
+    </div>
+  </footer>
+
+  <script src="site/app.js" defer></script>
 </body>
 </html>
