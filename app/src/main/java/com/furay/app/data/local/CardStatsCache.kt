@@ -1,0 +1,286 @@
+package com.furay.app.data.local
+
+import android.content.Context
+import com.furay.app.data.local.db.CompactBinaryCodec
+import com.furay.app.data.local.db.DbStringInterner
+import com.furay.app.data.local.db.FurayHistoryDatabase
+import com.furay.app.data.local.db.StorageBudgetManager
+import com.furay.app.data.local.db.SubmissionStatsEntity
+import com.furay.app.data.log.AppLog
+import com.furay.app.data.model.CardStats
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * v3 浏览历史与卡片统计仓：
+ * - 基于 v3 紧凑 Room 数据库（[FurayHistoryDatabase]：`INTEGER PRIMARY KEY` ROWID、bit-packed flags、
+ *   4 字节 epoch 秒、FA 预设字典 Deflate 压缩），容量无限并由「存储 → 本地缓存上限」统一管理；
+ * - 单事务批量落盘，无旧版 DataStore/v1 迁移包袱，启动水合速度最大化；
+ * - 纯逻辑保留在 [upsert]/[upsertAll] 供无 Android 依赖的 JVM 单测直接覆盖。
+ */
+class CardStatsCache private constructor(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val db = FurayHistoryDatabase.getInstance(appContext)
+    private val dao = db.submissionStatsDao()
+    private val interner = DbStringInterner.getInstance(appContext)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheLock = Any()
+    private val persistMutex = Mutex()
+    private val _state = MutableStateFlow<Map<String, CardStats>>(emptyMap())
+    private val hydrated = CompletableDeferred<Unit>()
+    private val pendingWriteIds = LinkedHashSet<String>()
+    private var lastSeqSec = 0
+    private var persistJob: Job? = null
+
+    init {
+        scope.launch {
+            runCatching {
+                hydrateFromDb()
+            }.onFailure { e ->
+                AppLog.warning("CardStatsCache", "DB hydration failed: ${e.javaClass.simpleName}")
+            }
+            hydrated.complete(Unit)
+        }
+    }
+
+    private fun hydrateFromDb() {
+        interner.ensureLoaded()
+        val existingRows = dao.getAllOrderedSync()
+        val loaded = LinkedHashMap<String, CardStats>(existingRows.size + 64)
+        var maxUpdatedSec = 0
+        CompactBinaryCodec.withBatchDecoder { decoder ->
+            for (row in existingRows) {
+                if (row.updatedSec > maxUpdatedSec) maxUpdatedSec = row.updatedSec
+                val idStr = row.submissionId.toString()
+                loaded[idStr] = CompactBinaryCodec.decodeCardStats(
+                    bytes = row.payload,
+                    visited = row.isVisited,
+                    favorited = row.isFavorited,
+                    fetchedAt = CompactBinaryCodec.epochSecToMs(row.fetchedSec),
+                    interner = interner,
+                    knownSubmissionId = row.submissionId,
+                    decoder = decoder
+                )
+            }
+        }
+        synchronized(cacheLock) {
+            lastSeqSec = maxOf(lastSeqSec, maxUpdatedSec)
+            _state.value = if (_state.value.isNotEmpty()) {
+                upsertAll(loaded, _state.value, limit = UNLIMITED)
+            } else {
+                loaded
+            }
+        }
+    }
+
+    private fun nextSeqSec(): Int {
+        val nowSec = CompactBinaryCodec.msToEpochSec(System.currentTimeMillis())
+        lastSeqSec = if (nowSec >= lastSeqSec) nowSec else lastSeqSec
+        return lastSeqSec
+    }
+
+    private fun toEntity(id: String, stats: CardStats, updatedSec: Int): SubmissionStatsEntity {
+        val idKey = CompactBinaryCodec.submissionIdToKey(id)
+        return SubmissionStatsEntity(
+            submissionId = idKey,
+            flags = SubmissionStatsEntity.packFlags(stats.visited, stats.favorited),
+            fetchedSec = CompactBinaryCodec.msToEpochSec(stats.fetchedAt),
+            updatedSec = updatedSec,
+            payload = CompactBinaryCodec.encodeCardStats(stats, interner, knownSubmissionId = idKey)
+        )
+    }
+
+    /** 内存热流：由 v3 Room DB 初始化，增量变更零全量反序列化。 */
+    val flow: Flow<Map<String, CardStats>> = _state.asStateFlow()
+
+    /** 一次性快照（统计预热入口用于 TTL/visited 判定，首次加载后直接命中内存）。 */
+    suspend fun snapshot(): Map<String, CardStats> {
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
+        return _state.value
+    }
+
+    suspend fun put(id: String, stats: CardStats) {
+        if (id.isBlank()) return
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
+        synchronized(cacheLock) {
+            _state.value = upsert(_state.value, id, stats, limit = UNLIMITED)
+            pendingWriteIds.remove(id)
+            pendingWriteIds.add(id)
+            persistJob?.cancel()
+            persistJob = null
+        }
+        flushPendingWrites()
+    }
+
+    /**
+     * 批量写入：立即更新内存态让卡片零延迟刷新，仅将本次变动行单事务批量写入 SQLite。
+     */
+    suspend fun putAll(entries: Map<String, CardStats>, preserveVisited: Boolean = false) {
+        if (entries.isEmpty()) return
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
+        synchronized(cacheLock) {
+            _state.value = upsertAll(
+                _state.value,
+                entries,
+                limit = UNLIMITED,
+                preserveVisited = preserveVisited
+            )
+            for (id in entries.keys) {
+                if (id.isNotBlank()) {
+                    pendingWriteIds.remove(id)
+                    pendingWriteIds.add(id)
+                }
+            }
+            if (preserveVisited) {
+                persistJob?.cancel()
+                persistJob = scope.launch {
+                    delay(PERSIST_DEBOUNCE_MS)
+                    flushPendingWrites()
+                }
+            } else {
+                persistJob?.cancel()
+                persistJob = null
+            }
+        }
+        if (!preserveVisited) {
+            flushPendingWrites()
+        }
+    }
+
+    private suspend fun flushPendingWrites() {
+        var persistedAny = false
+        withContext(Dispatchers.IO) {
+            persistMutex.withLock {
+                val batch: List<Pair<String, CardStats>> = synchronized(cacheLock) {
+                    if (pendingWriteIds.isEmpty()) return@withLock
+                    val cur = _state.value
+                    val list = pendingWriteIds.mapNotNull { id -> cur[id]?.let { id to it } }
+                    pendingWriteIds.clear()
+                    list
+                }
+                if (batch.isEmpty()) return@withLock
+                runCatching {
+                    val seqSec = nextSeqSec()
+                    val entities = batch.map { (id, stats) -> toEntity(id, stats, seqSec) }
+                    db.runInTransaction { dao.upsertAllSync(entities) }
+                    persistedAny = true
+                }.onFailure { e ->
+                    AppLog.warning("CardStatsCache", "Failed to persist stats batch: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
+        // Must run AFTER releasing persistMutex to prevent re-entrant Mutex deadlock with reloadFromDatabase()
+        if (persistedAny) {
+            StorageBudgetManager.scheduleBudgetCheck(appContext)
+        }
+    }
+
+    suspend fun reloadFromDatabase() = withContext(Dispatchers.IO) {
+        if (!hydrated.isCompleted) kotlinx.coroutines.withTimeoutOrNull(HYDRATE_TIMEOUT_MS) { hydrated.await() }
+        persistMutex.withLock {
+            interner.ensureLoaded()
+            val rows = dao.getAllOrderedSync()
+            val reloaded = LinkedHashMap<String, CardStats>(rows.size + 16)
+            CompactBinaryCodec.withBatchDecoder { decoder ->
+                for (row in rows) {
+                    reloaded[row.submissionId.toString()] = CompactBinaryCodec.decodeCardStats(
+                        bytes = row.payload,
+                        visited = row.isVisited,
+                        favorited = row.isFavorited,
+                        fetchedAt = CompactBinaryCodec.epochSecToMs(row.fetchedSec),
+                        interner = interner,
+                        knownSubmissionId = row.submissionId,
+                        decoder = decoder
+                    )
+                }
+            }
+            synchronized(cacheLock) {
+                _state.value = reloaded
+            }
+        }
+    }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        synchronized(cacheLock) {
+            persistJob?.cancel()
+            persistJob = null
+            pendingWriteIds.clear()
+            _state.value = emptyMap()
+        }
+        hydrated.complete(Unit)
+        persistMutex.withLock {
+            runCatching {
+                dao.deleteAllSync()
+                db.reclaimSpace()
+            }
+        }
+    }
+
+    companion object {
+        private const val PERSIST_DEBOUNCE_MS = 350L
+        private const val HYDRATE_TIMEOUT_MS = 8_000L
+
+        /** 保留给既有单测默认参数；运行时使用 [UNLIMITED] 并由本地缓存上限统一管理。 */
+        const val MAX_ENTRIES = 800
+        const val UNLIMITED = Int.MAX_VALUE
+
+        /** 命中即挪到末尾（最新）；超限优先淘汰未到访的预热条目，visited 历史最后淘汰 */
+        fun upsert(
+            existing: Map<String, CardStats>,
+            id: String,
+            stats: CardStats,
+            limit: Int = MAX_ENTRIES
+        ): Map<String, CardStats> = upsertAll(existing, mapOf(id to stats), limit)
+
+        /**
+         * 批量版 upsert：逐条沿用 [upsert] 的"命中即最新 + 未到访先淘汰"次序。
+         */
+        fun upsertAll(
+            existing: Map<String, CardStats>,
+            entries: Map<String, CardStats>,
+            limit: Int = MAX_ENTRIES,
+            preserveVisited: Boolean = false
+        ): Map<String, CardStats> {
+            if (entries.isEmpty()) return existing
+            val ordered = LinkedHashMap(existing)
+            for ((id, incoming) in entries) {
+                val merged = if (preserveVisited && !incoming.visited) {
+                    ordered[id]?.takeIf { it.visited }?.let { incoming.copy(visited = true) } ?: incoming
+                } else {
+                    incoming
+                }
+                ordered.remove(id)
+                ordered[id] = merged
+            }
+            while (ordered.size > limit) {
+                val victim = ordered.entries.firstOrNull { !it.value.visited }?.key
+                    ?: ordered.keys.firstOrNull()
+                    ?: break
+                ordered.remove(victim)
+            }
+            return ordered
+        }
+
+        @Volatile
+        private var INSTANCE: CardStatsCache? = null
+
+        fun getInstance(context: Context): CardStatsCache {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: CardStatsCache(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+    }
+}

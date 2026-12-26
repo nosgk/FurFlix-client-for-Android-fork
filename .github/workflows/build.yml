@@ -176,7 +176,7 @@ jobs:
               -alias furflix-release \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass furflixkey -keypass furflixkey \
-              -dname "CN=FurFlix, OU=FurFlix, O=FurFlix, C=US"
+              -dname "CN=Furay, OU=Furay, O=Furay, C=US"
             echo "mode=ephemeral-self-signed" >> "$GITHUB_OUTPUT"
           fi
 
@@ -226,12 +226,12 @@ jobs:
 
           if [ "$BUILD_TYPE" = "debug" ]; then
             source_apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
-            apk_file="FurFlix-${TAG}-debug.apk"
-            artifact_name="FurFlix-${TAG}-debug"
+            apk_file="Furay-${TAG}-debug.apk"
+            artifact_name="Furay-${TAG}-debug"
           else
             source_apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print | sort | awk 'NR==1{line=$0} END{print line}')
-            apk_file="FurFlix-${TAG}-arm64-v8a.apk"
-            artifact_name="FurFlix-${TAG}-arm64-v8a"
+            apk_file="Furay-${TAG}-arm64-v8a.apk"
+            artifact_name="Furay-${TAG}-arm64-v8a"
           fi
 
           if [ -z "$source_apk" ] || [ ! -f "$source_apk" ]; then
@@ -304,9 +304,9 @@ jobs:
           if [ -n "$RELEASE_TITLE" ]; then
             title=$(printf '%s' "$RELEASE_TITLE" | tr '\r\n' ' ')
           elif [ "$BUILD_TYPE" = "debug" ]; then
-            title="FurFlix ${TAG} (debug)"
+            title="Furay ${TAG} (debug)"
           else
-            title="FurFlix ${TAG}"
+            title="Furay ${TAG}"
           fi
           echo "title=$title" >> "$GITHUB_OUTPUT"
 

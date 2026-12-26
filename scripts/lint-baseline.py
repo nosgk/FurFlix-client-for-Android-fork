@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-FurFlix 静态自检 —— 零依赖基线扫描(阶段 3)。
+Furay 静态自检 —— 零依赖基线扫描(阶段 3)。
 
 用途:
   在确认 detekt / ktlint 的 Gradle 插件版本矩阵(AGP 9 内置 Kotlin + KGP 2.4.20)
@@ -172,7 +172,7 @@ def scan(path: str) -> List[dict]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description='FurFlix 静态自检(零依赖)')
+    ap = argparse.ArgumentParser(description='Furay 静态自检(零依赖)')
     ap.add_argument('--root', default='app/src/main', help='扫描根目录')
     ap.add_argument('--format', choices=['text', 'json'], default='text')
     ap.add_argument('--strict', action='store_true',
