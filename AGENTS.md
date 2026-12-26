@@ -1,10 +1,10 @@
-# AGENTS.md — FurFlix Android 客户端协作规范
+# AGENTS.md — Furay Android 客户端协作规范
 
 面向在本仓库工作的所有协作者与 agent。
 
 ## 项目概览
 
-- Kotlin 2.x + Jetpack Compose(Material 3),单模块 `:app`,包名 `com.furflix.app`
+- Kotlin 2.x + Jetpack Compose(Material 3),单模块 `:app`,包名 `com.furay.app`
 - minSdk 26 / targetSdk 36 / compileSdk 37,AGP 9.4.1,Compose BOM 2026.09
 - 上游:FurrychX/FurFlix-client-for-Androi
 - 本 fork 的主线差异化工作:技术栈升级、专业化高级功能增强与**简体中文本地化**(规划细则文档按开发

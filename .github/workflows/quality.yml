@@ -75,8 +75,8 @@ jobs:
           python3 - <<'PY'
           import os
 
-          MAIN = 'app/src/main/java/com/furflix/app'
-          TEST = 'app/src/test/java/com/furflix/app'
+          MAIN = 'app/src/main/java/com/furay/app'
+          TEST = 'app/src/test/java/com/furay/app'
           CRITICAL = {
               'viewmodel', 'data/repository', 'data/download', 'data/selection',
               'data/remote', 'data/local', 'translate/data', 'translate/ui',

@@ -13,7 +13,7 @@ val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
 val hasSigning = !keystoreFile.isNullOrEmpty() && !keystorePassword.isNullOrEmpty()
 
 android {
-    namespace = "com.furflix.app"
+    namespace = "com.furay.app"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -33,7 +33,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.furflix.app"
+        applicationId = "com.furay.app"
         minSdk = 26
         targetSdk = 36
         // 独立版本线:与上游(FurrychX)的 versionCode/versionName 完全脱钩,

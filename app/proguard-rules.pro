@@ -1,4 +1,4 @@
-# Proguard rules for FurFlix
+# Proguard rules for Furay
 
 # 发布构建剥离调试日志(ISSUES S-001 / S-002)。
 # Log.d / Log.v 是纯调试输出,且多处会打印完整 URL 与页面片段等敏感上下文
@@ -59,48 +59,48 @@
 -dontwarn org.bouncycastle.**
 
 # Keep data models
--keep class com.furflix.app.data.model.** { *; }
+-keep class com.furay.app.data.model.** { *; }
 
 # Keep Kotlin serialization
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
--keepclassmembers @kotlinx.serialization.Serializable class com.furflix.app.data.model.** {
+-keepclassmembers @kotlinx.serialization.Serializable class com.furay.app.data.model.** {
     *** Companion;
 }
--keepclasseswithmembers class com.furflix.app.data.model.**$Companion {
+-keepclasseswithmembers class com.furay.app.data.model.**$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
 
 # Translation feature: kotlinx.serialization models live outside data.model
--keepclassmembers class com.furflix.app.translate.** {
+-keepclassmembers class com.furay.app.translate.** {
     *** Companion;
 }
--keepclasseswithmembers class com.furflix.app.translate.**$Companion {
+-keepclasseswithmembers class com.furay.app.translate.**$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.furflix.app.translate.**$$serializer { *; }
+-keep,includedescriptorclasses class com.furay.app.translate.**$$serializer { *; }
 
 # Liquid Glass: kotlinx.serialization models embedded in DataStore and JSON settings backup
--keepclassmembers class com.furflix.app.ui.glass.LiquidGlassConfig {
+-keepclassmembers class com.furay.app.ui.glass.LiquidGlassConfig {
     *** Companion;
 }
--keepclasseswithmembers class com.furflix.app.ui.glass.LiquidGlassConfig$Companion {
+-keepclasseswithmembers class com.furay.app.ui.glass.LiquidGlassConfig$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.furflix.app.ui.glass.LiquidGlassConfig$$serializer { *; }
--keep enum com.furflix.app.ui.glass.LiquidGlassPreset { *; }
--keep enum com.furflix.app.ui.glass.LiquidGlassTint { *; }
+-keep,includedescriptorclasses class com.furay.app.ui.glass.LiquidGlassConfig$$serializer { *; }
+-keep enum com.furay.app.ui.glass.LiquidGlassPreset { *; }
+-keep enum com.furay.app.ui.glass.LiquidGlassTint { *; }
 
 # Theme & Monet: kotlinx.serialization models embedded in DataStore and JSON settings backup
--keepclassmembers class com.furflix.app.ui.theme.ThemeConfig {
+-keepclassmembers class com.furay.app.ui.theme.ThemeConfig {
     *** Companion;
 }
--keepclasseswithmembers class com.furflix.app.ui.theme.ThemeConfig$Companion {
+-keepclasseswithmembers class com.furay.app.ui.theme.ThemeConfig$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.furflix.app.ui.theme.ThemeConfig$$serializer { *; }
--keep enum com.furflix.app.ui.theme.WallpaperMode { *; }
--keep enum com.furflix.app.ui.theme.ThemeAccentSource { *; }
--keep enum com.furflix.app.ui.theme.ThemePaletteStyle { *; }
--keep enum com.furflix.app.ui.theme.ThemeColorSpec { *; }
+-keep,includedescriptorclasses class com.furay.app.ui.theme.ThemeConfig$$serializer { *; }
+-keep enum com.furay.app.ui.theme.WallpaperMode { *; }
+-keep enum com.furay.app.ui.theme.ThemeAccentSource { *; }
+-keep enum com.furay.app.ui.theme.ThemePaletteStyle { *; }
+-keep enum com.furay.app.ui.theme.ThemeColorSpec { *; }

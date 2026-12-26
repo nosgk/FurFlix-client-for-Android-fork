@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FurFlix 简体中文翻译。键与 values/strings.xml 一一对应、顺序镜像,缺键自动回落英文。
+<!-- Furay 简体中文翻译。键与 values/strings.xml 一一对应、顺序镜像,缺键自动回落英文。
      占位符 %s 与默认文件保持一致;译者说明(ctx)以注释写在对应键上方。 -->
 <resources>
     <!-- 品牌名不译,仅保证键集与默认文件对齐 -->
-    <string name="app_name">FurFlix</string>
+    <string name="app_name">Furay</string>
 
     <!-- Navigation tabs -->
     <string name="nav_tab_browse">浏览</string>
@@ -163,7 +163,7 @@
     <string name="settings_app_icon_restart_confirm">切换图标后应用将重启以生效</string>
 
     <!-- About (this fork) -->
-    <string name="about_developer_title">关于 FurFlix</string>
+    <string name="about_developer_title">关于 Furay</string>
     <!-- ctx: 非官方 FA 客户端;本仓库是社区 fork -->
     <string name="about_fork_role">非官方 FurAffinity 客户端 · 社区分支</string>
     <string name="about_fork_bio">聚焦现代技术栈、更深的 FA 集成、精细的浏览体验与简体中文本地化的分支版本。上游项目由 Pavel (Furrych) 开发——感谢其打下的出色基础。</string>
@@ -1401,7 +1401,7 @@
     <string name="user_profile_brief_picker_confirm">应用</string>
     <string name="user_profile_brief_prev">上一周期</string>
     <string name="user_profile_brief_next">下一周期</string>
-    <string name="user_profile_brief_share_text">FurFlix 简报（%1$s）\n战绩评分：%2$d/100（%3$s）\n赏图时长：%4$s · 收藏/下载：%5$d · 浏览：%6$d\n精液储量：%7$d%%（%8$d/%9$d mL）\n最爱画师：%10$s · 最爱标签：%11$s</string>
+    <string name="user_profile_brief_share_text">Furay 简报（%1$s）\n战绩评分：%2$d/100（%3$s）\n赏图时长：%4$s · 收藏/下载：%5$d · 浏览：%6$d\n精液储量：%7$d%%（%8$d/%9$d mL）\n最爱画师：%10$s · 最爱标签：%11$s</string>
     <string name="user_profile_none_yet">暂无</string>
     <string name="user_profile_brief_share_cd">分享简报</string>
     <string name="user_profile_history_sessions">互动次数</string>
@@ -1431,7 +1431,7 @@
     <string name="user_profile_sub_burst">精液池</string>
     <string name="user_profile_sub_custom_tags">自定义偏好标签</string>
     <string name="user_profile_badge_custom">自定义</string>
-    <string name="user_profile_brief_share_text_mode">FurFlix 简报（%1$s）\n战绩评分：%2$d/100（%3$s）\n赏图时长：%4$s · 收藏/下载：%5$d · 浏览：%6$d\n%7$s：%8$d%%（%9$d/%10$d mL）\n最爱画师：%11$s · 最爱标签：%12$s</string>
+    <string name="user_profile_brief_share_text_mode">Furay 简报（%1$s）\n战绩评分：%2$d/100（%3$s）\n赏图时长：%4$s · 收藏/下载：%5$d · 浏览：%6$d\n%7$s：%8$d%%（%9$d/%10$d mL）\n最爱画师：%11$s · 最爱标签：%12$s</string>
     <!-- ctx: 自律模式专属状态与文案 -->
     <string name="user_profile_discipline_badge">自律修炼 · 仅本机</string>
     <string name="user_profile_discipline_state_zen">禅定满格</string>
@@ -1685,6 +1685,11 @@
     <string name="doc_prev_chapter">上一章</string>
     <string name="doc_next_chapter">下一章</string>
     <string name="cd_translate">翻译</string>
+    <string name="doc_more_actions">更多操作</string>
+    <string name="doc_action_layout">排版</string>
+    <string name="doc_action_bilingual_short">双语</string>
+    <string name="doc_action_guide_short">行引导</string>
+    <string name="doc_reader_remaining_min">剩余 %d 分钟</string>
 
     <!-- 详情页下载统计项与用户画像收藏夹导入 -->
     <string name="post_downloaded_short">已下载</string>

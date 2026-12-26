@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FurFlix"
+rootProject.name = "Furay"
 include(":app")

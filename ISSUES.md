@@ -1,4 +1,4 @@
-# FurFlix Android — 结构化问题清单
+# Furay Android — 结构化问题清单
 
 > 生成阶段:阶段 1(全量扫描)
 > 生成日期:2026-10-10
@@ -257,7 +257,7 @@ K-004/K-005(UI 默认态与右栏顺序)、K-006(搜索面板观感)。
 - area: ui / data
 - evidence:
   - `CloudflareGateDialog.kt:129,155` 直接调用
-    `com.furflix.app.data.remote.UserAgent.update` / `CloudflareGate.resolve`。
+    `com.furay.app.data.remote.UserAgent.update` / `CloudflareGate.resolve`。
   - `DownloadManager.kt:240` 直接引用 `data.remote.UserAgent.current()`。
   - 缺少 `domain` 层:无 `usecase`/`repository interface` 抽象。
 - decision: 抽接口层(阶段 4 后半)
