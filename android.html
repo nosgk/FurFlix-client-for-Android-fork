@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>安装与校验指南 — FurFlix for Android</title>
-  <meta name="description" content="下载、校验 SHA-256 并安装或覆盖升级 FurFlix Android APK（支持 Android 8.0+ arm64-v8a）。">
+  <title>安装与校验指南 — Furay for Android</title>
+  <meta name="description" content="下载、校验 SHA-256 并安装或覆盖升级 Furay Android APK（支持 Android 8.0+ arm64-v8a）。">
   <link rel="canonical" href="https://nosgk.github.io/FurFlix-client-for-Android-fork/android.html">
   <link rel="icon" type="image/png" href="screenshots/icon.png">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="安装与校验指南 — FurFlix for Android">
-  <meta property="og:description" content="下载最新签名 APK，校验 SHA-256 并平滑安装或覆盖升级 FurFlix。">
+  <meta property="og:title" content="安装与校验指南 — Furay for Android">
+  <meta property="og:description" content="下载最新签名 APK，校验 SHA-256 并平滑安装或覆盖升级 Furay。">
   <meta property="og:url" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/android.html">
   <meta property="og:image" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/screenshots/hero-banner.png">
 
@@ -23,8 +23,8 @@
     <div class="container">
       <nav class="nav-shell" aria-label="主导航">
         <a class="brand-link" href="./">
-          <img src="screenshots/icon.png" alt="FurFlix 图标" width="32" height="32">
-          <span>FurFlix</span>
+          <img src="screenshots/icon.png" alt="Furay 图标" width="32" height="32">
+          <span>Furay</span>
           <span class="brand-tag" data-release-version>v1.1.4</span>
         </a>
         <div class="nav-links">
@@ -36,7 +36,7 @@
         <div class="nav-controls">
           <button id="lang-toggle" class="ctrl-pill" type="button" aria-label="切换语言">EN</button>
           <button id="theme-toggle" class="ctrl-pill ctrl-icon-only" type="button" aria-label="切换明暗主题"></button>
-          <a class="btn btn-primary btn-nav-dl" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk" data-i18n="nav_download">下载 APK</a>
+          <a class="btn btn-primary btn-nav-dl" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest" data-i18n="nav_download">下载 APK</a>
         </div>
       </nav>
     </div>
@@ -45,15 +45,15 @@
   <main>
     <section class="guide-hero">
       <div class="container">
-        <a href="./" style="display:inline-block;margin-bottom:20px;font-size:13.5px;color:var(--accent);font-weight:600;" data-i18n="g_back_home">← 返回 FurFlix 官网首页</a>
+        <a href="./" style="display:inline-block;margin-bottom:20px;font-size:13.5px;color:var(--accent);font-weight:600;" data-i18n="g_back_home">← 返回 Furay 官网首页</a>
         <div class="hero-eyebrow" data-i18n="guide_eyebrow">INSTALLATION & VERIFICATION</div>
-        <h1 class="hero-title" style="max-width:780px;" data-i18n="guide_title">下载、校验与安装 FurFlix APK</h1>
+        <h1 class="hero-title" style="max-width:780px;" data-i18n="guide_title">下载、校验与安装 Furay APK</h1>
         <p class="hero-lead" style="max-width:680px;" data-i18n="guide_lead">
           适用于 Android 8.0 (API 26) 及以上设备，所有正式版均采用固定证书签名，更新时可直接覆盖安装并保留全部数据与偏好设置。
         </p>
 
         <div class="hero-cta-row">
-          <a id="guide-dl-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk">
+          <a id="guide-dl-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>
             <span data-i18n="dl_btn_primary">直接下载 APK</span>
           </a>
@@ -61,7 +61,7 @@
         </div>
 
         <div class="release-meta">
-          <span data-release-filename>FurFlix-v1.1.4-arm64-v8a.apk</span>
+          <span data-release-filename>Furay-v1.1.4-arm64-v8a.apk</span>
           <span class="dot" aria-hidden="true"></span>
           <span data-release-size>16.0 MB</span>
           <span class="dot" aria-hidden="true"></span>
@@ -98,7 +98,7 @@
           <p style="margin:0 0 12px;font-size:14px;color:var(--ink-secondary);" data-i18n="g_verify_d">
             在电脑终端或 Termux 中运行以下命令，核对输出是否与发行说明中的哈希一致：
           </p>
-          <pre class="code-cmd">sha256sum <span data-release-filename>FurFlix-v1.1.4-arm64-v8a.apk</span></pre>
+          <pre class="code-cmd">sha256sum <span data-release-filename>Furay-v1.1.4-arm64-v8a.apk</span></pre>
           <p class="checksum-code" style="margin-top:12px;margin-bottom:0;" data-release-sha>264e64222b995bf9a9cbb63444228686c9208d86cd3f96a17a53983270987476</p>
         </div>
       </div>
@@ -109,10 +109,10 @@
     <div class="container">
       <div class="footer-grid">
         <div style="display:flex;align-items:center;gap:12px;">
-          <img src="screenshots/icon.png" alt="FurFlix" width="28" height="28" style="border-radius:8px;">
+          <img src="screenshots/icon.png" alt="Furay" width="28" height="28" style="border-radius:8px;">
           <div>
-            <strong style="color:var(--ink);">FurFlix for Android</strong>
-            <div class="mono" style="font-size:12px;">nosgk / FurFlix-client-for-Android-fork</div>
+            <strong style="color:var(--ink);">Furay for Android</strong>
+            <div class="mono" style="font-size:12px;">com.furay.app · Open Source Android Client</div>
           </div>
         </div>
         <div class="footer-links">
@@ -122,7 +122,7 @@
         </div>
       </div>
       <p class="footer-disclaimer" data-i18n="foot_disclaimer">
-        FurFlix 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。
+        Furay 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。
       </p>
     </div>
   </footer>

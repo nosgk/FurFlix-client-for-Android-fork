@@ -1,5 +1,5 @@
 /* ==========================================================================
-   FurFlix Official Website — Interactive Behavior & Live GitHub Release Sync
+   Furay Official Website — Interactive Behavior & Live GitHub Release Sync
    ========================================================================== */
 
 (() => {
@@ -9,8 +9,8 @@
   const FALLBACK_RELEASE = {
     tag: 'v1.1.4',
     date: '2026-12-23',
-    assetName: 'FurFlix-v1.1.4-arm64-v8a.apk',
-    downloadUrl: `https://github.com/${REPO}/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk`,
+    assetName: 'Furay-v1.1.4-arm64-v8a.apk',
+    downloadUrl: `https://github.com/${REPO}/releases/latest`,
     releaseUrl: `https://github.com/${REPO}/releases/latest`,
     sizeText: '16.0 MB',
     sha256: '264e64222b995bf9a9cbb63444228686c9208d86cd3f96a17a53983270987476',
@@ -136,8 +136,8 @@
       priv_l2: '✓ 固定 PKCS12 证书签名，GitHub Actions 每次发布公开证书指纹',
       priv_l3: '✓ 开源代码完全透明，随时支持独立审计与自行编译',
 
-      dl_kicker: 'GET FURFLIX',
-      dl_title: '立即获取 FurFlix 安卓版',
+      dl_kicker: 'GET FURAY',
+      dl_title: '立即获取 Furay 安卓版',
       dl_sub: '单包仅约 17 MB，支持覆盖安装平滑升级。每次正式发布均附带 SHA-256 校验文件。',
       dl_btn_primary: '直接下载 APK',
       dl_btn_all: '全部发行版本',
@@ -156,11 +156,11 @@
       foot_changelog: '更新日志',
       foot_upstream: '上游项目',
       foot_disclaimer:
-        'FurFlix 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。',
+        'Furay 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。',
 
       // android.html strings
       guide_eyebrow: 'INSTALLATION & VERIFICATION',
-      guide_title: '下载、校验与安装 FurFlix APK',
+      guide_title: '下载、校验与安装 Furay APK',
       guide_lead: '适用于 Android 8.0 (API 26) 及以上设备，所有正式版均采用固定证书签名，更新时可直接覆盖安装并保留全部数据与偏好设置。',
       g_s1_t: '下载 arm64-v8a 安装包',
       g_s1_d: '点击下方按钮直接获取最新正式版 APK（约 17 MB），也可在 GitHub Releases 页面同步下载对应的 .sha256 校验文件。',
@@ -170,7 +170,7 @@
       g_s3_d: '首次使用点击「安装」；若已安装本分支旧版本，直接点击「更新」即可保留登录态、缓存、主题与阅读进度。',
       g_verify_t: '可选：验证安装包 SHA-256 完整性',
       g_verify_d: '在电脑终端或 Termux 中运行以下命令，核对输出是否与发行说明中的哈希一致：',
-      g_back_home: '← 返回 FurFlix 官网首页',
+      g_back_home: '← 返回 Furay 官网首页',
     },
     en: {
       nav_features: 'Features',
@@ -283,13 +283,13 @@
       priv_badge: 'PRIVACY AUDITED · ZERO TELEMETRY',
       priv_title: 'Zero Trackers, 100% On-Device Data',
       priv_body:
-        'FurFlix bundles zero analytics, crash reporters, or third-party tracking SDKs. Viewing history, favorites, and recommendation profiles stay strictly on your device.',
+        'Furay bundles zero analytics, crash reporters, or third-party tracking SDKs. Viewing history, favorites, and recommendation profiles stay strictly on your device.',
       priv_l1: '✓ Network requests go solely to furaffinity.net (plus opt-in translation providers)',
       priv_l2: '✓ Consistent PKCS12 release signing with public certificate fingerprints in CI logs',
       priv_l3: '✓ Open source and auditable — build it yourself or verify official SHA-256 checksums',
 
-      dl_kicker: 'GET FURFLIX',
-      dl_title: 'Install FurFlix for Android',
+      dl_kicker: 'GET FURAY',
+      dl_title: 'Install Furay for Android',
       dl_sub: 'Compact ~17 MB signed release APK with seamless in-place updates and published SHA-256 verification.',
       dl_btn_primary: 'Download APK Directly',
       dl_btn_all: 'All Releases',
@@ -311,17 +311,17 @@
         'This community fork is an independent open-source client, unrelated to upstream donation channels or personal accounts, and not affiliated with FurAffinity or IMVU Inc.',
 
       guide_eyebrow: 'INSTALLATION & VERIFICATION',
-      guide_title: 'Install or Update FurFlix APK',
+      guide_title: 'Install or Update Furay APK',
       guide_lead: 'For Android 8.0 (API 26) and later. Every official release uses a consistent signing certificate so updates install cleanly right over previous versions.',
       g_s1_t: 'Download the arm64-v8a APK',
       g_s1_d: 'Grab the latest signed release APK (~17 MB) using the button below, along with its matching .sha256 file on GitHub Releases if you want to verify integrity.',
       g_s2_t: 'Allow Unknown Sources',
       g_s2_d: 'Open the downloaded .apk file on your phone. If Android prompts for install permission for your browser or file manager, grant it on screen.',
       g_s3_t: 'Install or Upgrade In-Place',
-      g_s3_d: 'Tap Install on a fresh setup, or Update if FurFlix is already installed — your login session, downloads, themes, and reading progress stay intact.',
+      g_s3_d: 'Tap Install on a fresh setup, or Update if Furay is already installed — your login session, downloads, themes, and reading progress stay intact.',
       g_verify_t: 'Optional: Verify SHA-256 Checksum',
       g_verify_d: 'Run this command in your terminal or Termux and confirm the digest matches the release checksum:',
-      g_back_home: '← Back to FurFlix Home',
+      g_back_home: '← Back to Furay Home',
     },
   };
 
@@ -329,16 +329,16 @@
      Theme & Language Persistence
      ------------------------------------------------------------------------ */
   const root = document.documentElement;
-  let currentLang = localStorage.getItem('furflix_lang') || 'zh';
+  let currentLang = localStorage.getItem('furay_lang') || 'zh';
   if (!I18N[currentLang]) currentLang = 'zh';
 
-  const savedTheme = localStorage.getItem('furflix_theme');
+  const savedTheme = localStorage.getItem('furay_theme');
   const initialTheme = savedTheme || 'dark';
   root.setAttribute('data-theme', initialTheme);
 
   function applyLanguage(lang) {
     currentLang = I18N[lang] ? lang : 'zh';
-    localStorage.setItem('furflix_lang', currentLang);
+    localStorage.setItem('furay_lang', currentLang);
     root.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
     const dict = I18N[currentLang];
     document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -365,7 +365,7 @@
     themeToggle.addEventListener('click', () => {
       const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       root.setAttribute('data-theme', next);
-      localStorage.setItem('furflix_theme', next);
+      localStorage.setItem('furay_theme', next);
       updateThemeButton();
     });
   }

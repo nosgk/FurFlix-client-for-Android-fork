@@ -1,9 +1,9 @@
 <div align="center">
   <br>
   <a href="https://nosgk.github.io/FurFlix-client-for-Android-fork/">
-    <img src="screenshots/icon.png" width="112" height="112" alt="FurFlix for Android">
+    <img src="screenshots/icon.png" width="112" height="112" alt="Furay for Android">
   </a>
-  <h1>FurFlix for Android</h1>
+  <h1>Furay for Android</h1>
   <p>
     <strong>为 FurAffinity 重塑的现代原生安卓客户端（社区增强分支）</strong><br>
     <sub>Jetpack Compose · iOS 26 液态玻璃 · Apple Books 级阅读器 · 5 引擎在线双语翻译 · 零遥测</sub>
@@ -36,13 +36,13 @@
 
 <p align="center">
   <a href="https://nosgk.github.io/FurFlix-client-for-Android-fork/">
-    <img src="screenshots/hero-banner.png" width="100%" alt="FurFlix v1.1.4 Hero Showcase — 瀑布流浏览、Apple Books 双语阅读器与 iOS 26 液态玻璃工作室">
+    <img src="screenshots/hero-banner.png" width="100%" alt="Furay v1.1.4 Hero Showcase — 瀑布流浏览、Apple Books 双语阅读器与 iOS 26 液态玻璃工作室">
   </a>
 </p>
 
 <br>
 
-> **FurFlix（社区分支）** 基于上游 [FurrychX/FurFlix-client-for-Android](https://github.com/FurrychX/FurFlix-client-for-Android) 深度重构演进，完全以 **Kotlin 2.5 + Jetpack Compose (Material 3)** 原生构建。本分支围绕 **iOS 26 液态玻璃光学视觉、Apple Books 级文档与漫画阅读、端侧个性推荐、多引擎在线双语翻译、现代 HTTP/3 抓取栈与完整简体中文本地化** 持续打磨，最终产物保持约 **17 MB** 精简体积且**不含任何遥测追踪**。
+> **Furay（社区分支）** 基于上游 [FurrychX/FurFlix-client-for-Android](https://github.com/FurrychX/FurFlix-client-for-Android) 深度重构演进，完全以 **Kotlin 2.5 + Jetpack Compose (Material 3)** 原生构建。本分支围绕 **iOS 26 液态玻璃光学视觉、Apple Books 级文档与漫画阅读、端侧个性推荐、多引擎在线双语翻译、现代 HTTP/3 抓取栈与完整简体中文本地化** 持续打磨，最终产物保持约 **17 MB** 精简体积且**不含任何遥测追踪**。
 >
 > *本项目为第三方独立开源客户端，与 FurAffinity 及 IMVU Inc. 无任何隶属关系。*
 
@@ -148,7 +148,7 @@
 
 ## 下载与安装
 
-- **正式签名安装包（推荐）**：前往 [GitHub Releases 最新版本](https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest) 下载 `FurFlix-v*-arm64-v8a.apk`（仅约 **17 MB**）与配套 `.sha256` 校验文件。
+- **正式签名安装包（推荐）**：前往 [GitHub Releases 最新版本](https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest) 下载 `Furay-v*-arm64-v8a.apk`（仅约 **17 MB**）与配套 `.sha256` 校验文件。
 - **安装与更新步骤**：详见官方网站 [Android 安装与校验指南](https://nosgk.github.io/FurFlix-client-for-Android-fork/android.html)。
 - **签名一致性审计**：CI 发布使用固定 PKCS12 密钥签名并在日志中打印证书指纹，支持无缝覆盖升级。
 - **支持语言**：English · Русский · Українська · 简体中文（支持 Android 13+ 系统级单应用语言设置）。

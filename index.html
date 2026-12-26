@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FurFlix for Android — 重塑 FurAffinity 移动浏览与阅读体验</title>
+  <title>Furay for Android — 重塑 FurAffinity 移动浏览与阅读体验</title>
 
   <!-- SEO & Canonical -->
-  <meta name="description" content="FurFlix 安卓社区增强版：原生 Kotlin 2.5 + Jetpack Compose 构建，融合 iOS 26 液态玻璃光学材质、Apple Books 级双语阅读器、端侧推荐画像、5 引擎在线翻译与零遥测隐私架构。">
+  <meta name="description" content="Furay 安卓社区增强版：原生 Kotlin 2.5 + Jetpack Compose 构建，融合 iOS 26 液态玻璃光学材质、Apple Books 级双语阅读器、端侧推荐画像、5 引擎在线翻译与零遥测隐私架构。">
   <meta name="author" content="nosgk">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nosgk.github.io/FurFlix-client-for-Android-fork/">
@@ -15,8 +15,8 @@
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="FurFlix for Android">
-  <meta property="og:title" content="FurFlix for Android — 重塑 FurAffinity 移动浏览与阅读体验">
+  <meta property="og:site_name" content="Furay for Android">
+  <meta property="og:title" content="Furay for Android — 重塑 FurAffinity 移动浏览与阅读体验">
   <meta property="og:description" content="iOS 26 液态玻璃、Apple Books 级阅读器、5 引擎双语翻译、20 万离线标签与零遥测隐私架构。支持 Android 8.0+。">
   <meta property="og:url" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/">
   <meta property="og:image" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/screenshots/hero-banner.png">
@@ -26,7 +26,7 @@
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="FurFlix for Android — FurAffinity 原生安卓客户端">
+  <meta name="twitter:title" content="Furay for Android — FurAffinity 原生安卓客户端">
   <meta name="twitter:description" content="Kotlin 2.5 · Jetpack Compose · iOS 26 液态玻璃 · Apple Books 阅读器 · 5 引擎翻译 · 零遥测。">
   <meta name="twitter:image" content="https://nosgk.github.io/FurFlix-client-for-Android-fork/screenshots/hero-banner.png">
 
@@ -37,11 +37,11 @@
     "@graph": [
       {
         "@type": "SoftwareApplication",
-        "name": "FurFlix for Android",
-        "alternateName": "FurFlix 社区增强分支",
+        "name": "Furay for Android",
+        "alternateName": "Furay 社区增强分支",
         "url": "https://nosgk.github.io/FurFlix-client-for-Android-fork/",
         "installUrl": "https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest",
-        "downloadUrl": "https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk",
+        "downloadUrl": "https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest",
         "softwareVersion": "1.1.4",
         "operatingSystem": "Android 8.0 (API 26) and later",
         "applicationCategory": "MultimediaApplication",
@@ -56,7 +56,7 @@
       },
       {
         "@type": "WebSite",
-        "name": "FurFlix for Android",
+        "name": "Furay for Android",
         "url": "https://nosgk.github.io/FurFlix-client-for-Android-fork/"
       }
     ]
@@ -77,8 +77,8 @@
     <div class="container">
       <nav class="nav-shell" aria-label="主导航">
         <a class="brand-link" href="./" id="nav-brand">
-          <img src="screenshots/icon.png" alt="FurFlix 图标" width="32" height="32">
-          <span>FurFlix</span>
+          <img src="screenshots/icon.png" alt="Furay 图标" width="32" height="32">
+          <span>Furay</span>
           <span class="brand-tag" data-release-version>v1.1.4</span>
         </a>
 
@@ -111,7 +111,7 @@
             </p>
 
             <div class="hero-cta-row">
-              <a id="hero-download-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk">
+              <a id="hero-download-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>
                 <span data-i18n="hero_cta_dl">下载最新 APK</span>
               </a>
@@ -152,12 +152,12 @@
             <div class="phone-frame-wrap">
               <div class="phone-chassis" id="hero-phone-chassis">
                 <div class="phone-viewport" id="hero-phone-viewport" role="button" tabindex="0" aria-label="放大查看应用截图">
-                  <img src="screenshots/browse.png" alt="FurFlix 瀑布流浏览与液态玻璃底栏" class="is-active" width="760" height="1687">
-                  <img src="screenshots/detail.png" alt="FurFlix 作品详情、双语翻译与楼中楼评论" loading="lazy" width="760" height="1687">
-                  <img src="screenshots/reader.png" alt="FurFlix Apple Books 风格文档阅读器" loading="lazy" width="760" height="1687">
-                  <img src="screenshots/search.png" alt="FurFlix Lucene 高级搜索与离线标签补全" loading="lazy" width="760" height="1687">
-                  <img src="screenshots/userprofile.png" alt="FurFlix 画师主页与树状文件夹" loading="lazy" width="760" height="1687">
-                  <img src="screenshots/liquidglass.png" alt="FurFlix iOS 26 液态玻璃工作室与 Monet 动态配色" loading="lazy" width="760" height="1687">
+                  <img src="screenshots/browse.png" alt="Furay 瀑布流浏览与液态玻璃底栏" class="is-active" width="760" height="1687">
+                  <img src="screenshots/detail.png" alt="Furay 作品详情、双语翻译与楼中楼评论" loading="lazy" width="760" height="1687">
+                  <img src="screenshots/reader.png" alt="Furay Apple Books 风格文档阅读器" loading="lazy" width="760" height="1687">
+                  <img src="screenshots/search.png" alt="Furay Lucene 高级搜索与离线标签补全" loading="lazy" width="760" height="1687">
+                  <img src="screenshots/userprofile.png" alt="Furay 画师主页与树状文件夹" loading="lazy" width="760" height="1687">
+                  <img src="screenshots/liquidglass.png" alt="Furay iOS 26 液态玻璃工作室与 Monet 动态配色" loading="lazy" width="760" height="1687">
                 </div>
               </div>
             </div>
@@ -220,9 +220,9 @@
                     <span class="gp-meta" id="gp-preset-meta">折射 82% · 模糊 34%</span>
                   </div>
                   <div class="gp-dock">
-                    <img id="gp-dock-icon" class="gp-dock-icon" src="site/icons/preview_icon_dark.webp" alt="当前预览的 FurFlix 启动图标" width="52" height="52">
+                    <img id="gp-dock-icon" class="gp-dock-icon" src="site/icons/preview_icon_dark.webp" alt="当前预览的 Furay 启动图标" width="52" height="52">
                     <div>
-                      <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;">FurFlix · <span id="gp-icon-name">深色</span></div>
+                      <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;">Furay · <span id="gp-icon-name">深色</span></div>
                       <div style="font-size:12.5px;opacity:0.82;margin-top:2px;" data-i18n="gp_subtitle">AGSL 光学透镜折射 · Material 3</div>
                     </div>
                   </div>
@@ -492,13 +492,13 @@
       <div class="container">
         <div class="download-panel reveal">
           <div>
-            <div class="section-kicker" data-i18n="dl_kicker">GET FURFLIX</div>
-            <h2 id="download-heading" class="dl-title" data-i18n="dl_title">立即获取 FurFlix 安卓版</h2>
+            <div class="section-kicker" data-i18n="dl_kicker">GET FURAY</div>
+            <h2 id="download-heading" class="dl-title" data-i18n="dl_title">立即获取 Furay 安卓版</h2>
             <p class="dl-sub" data-i18n="dl_sub">
               单包仅约 17 MB，支持覆盖安装平滑升级。每次正式发布均附带 SHA-256 校验文件。
             </p>
             <div class="hero-cta-row" style="margin-bottom:0;">
-              <a id="dl-primary-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/download/v1.1.4/FurFlix-v1.1.4-arm64-v8a.apk">
+              <a id="dl-primary-btn" class="btn btn-primary" data-release-apk-link href="https://github.com/nosgk/FurFlix-client-for-Android-fork/releases/latest">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>
                 <span data-i18n="dl_btn_primary">直接下载 APK</span>
               </a>
@@ -530,10 +530,10 @@
     <div class="container">
       <div class="footer-grid">
         <div style="display:flex;align-items:center;gap:12px;">
-          <img src="screenshots/icon.png" alt="FurFlix" width="28" height="28" style="border-radius:8px;">
+          <img src="screenshots/icon.png" alt="Furay" width="28" height="28" style="border-radius:8px;">
           <div>
-            <strong style="color:var(--ink);">FurFlix for Android</strong>
-            <div class="mono" style="font-size:12px;">nosgk / FurFlix-client-for-Android-fork</div>
+            <strong style="color:var(--ink);">Furay for Android</strong>
+            <div class="mono" style="font-size:12px;">com.furay.app · Open Source Android Client</div>
           </div>
         </div>
         <div class="footer-links">
@@ -545,7 +545,7 @@
         </div>
       </div>
       <p class="footer-disclaimer" data-i18n="foot_disclaimer">
-        FurFlix 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。
+        Furay 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。
       </p>
     </div>
   </footer>
