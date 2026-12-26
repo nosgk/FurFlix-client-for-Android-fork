@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">FurFlix</string>
+    <string name="app_name">Furay</string>
 
     <!-- Navigation tabs -->
     <string name="nav_tab_browse">Browse</string>
@@ -158,7 +158,7 @@
     <string name="settings_app_icon_restart_confirm">The app will restart to apply the new icon</string>
 
     <!-- About (this fork) -->
-    <string name="about_developer_title">About FurFlix</string>
+    <string name="about_developer_title">About Furay</string>
     <string name="about_fork_role">Unofficial FurAffinity client · community fork</string>
     <string name="about_fork_bio">A fork focused on a modern tech stack, deeper FA integration, refined browsing UX, and Simplified Chinese localization. Upstream by Pavel (Furrych) — many thanks for the great foundation.</string>
     <string name="about_project_section">Project</string>
@@ -1356,7 +1356,7 @@
     <string name="user_profile_brief_picker_confirm">Apply</string>
     <string name="user_profile_brief_prev">Previous period</string>
     <string name="user_profile_brief_next">Next period</string>
-    <string name="user_profile_brief_share_text">FurFlix Brief (%1$s)\nScore: %2$d/100 (%3$s)\nReading time: %4$s · Saved: %5$d · Viewed: %6$d\nReserve tank: %7$d%% (%8$d/%9$d mL)\nTop artist: %10$s · Top tag: %11$s</string>
+    <string name="user_profile_brief_share_text">Furay Brief (%1$s)\nScore: %2$d/100 (%3$s)\nReading time: %4$s · Saved: %5$d · Viewed: %6$d\nReserve tank: %7$d%% (%8$d/%9$d mL)\nTop artist: %10$s · Top tag: %11$s</string>
     <string name="user_profile_none_yet">None yet</string>
     <string name="user_profile_brief_share_cd">Share brief</string>
     <string name="user_profile_history_sessions">Sessions</string>
@@ -1384,7 +1384,7 @@
     <string name="user_profile_sub_burst">Cum pool</string>
     <string name="user_profile_sub_custom_tags">Custom tags</string>
     <string name="user_profile_badge_custom">Custom</string>
-    <string name="user_profile_brief_share_text_mode">FurFlix Brief (%1$s)\nScore: %2$d/100 (%3$s)\nReading time: %4$s · Saved: %5$d · Viewed: %6$d\n%7$s: %8$d%% (%9$d/%10$d mL)\nTop artist: %11$s · Top tag: %12$s</string>
+    <string name="user_profile_brief_share_text_mode">Furay Brief (%1$s)\nScore: %2$d/100 (%3$s)\nReading time: %4$s · Saved: %5$d · Viewed: %6$d\n%7$s: %8$d%% (%9$d/%10$d mL)\nTop artist: %11$s · Top tag: %12$s</string>
     <string name="user_profile_discipline_badge">Zen mode · local est.</string>
     <string name="user_profile_discipline_state_zen">Zen master</string>
     <string name="user_profile_discipline_state_steady">Holding strong</string>
@@ -1608,6 +1608,11 @@
     <string name="doc_prev_chapter">Previous chapter</string>
     <string name="doc_next_chapter">Next chapter</string>
     <string name="cd_translate">Translate</string>
+    <string name="doc_more_actions">More actions</string>
+    <string name="doc_action_layout">Layout</string>
+    <string name="doc_action_bilingual_short">Bilingual</string>
+    <string name="doc_action_guide_short">Line Guide</string>
+    <string name="doc_reader_remaining_min">%d min left</string>
 
     <!-- Post Detail Download Stat & User Profile Favorites Import -->
     <string name="post_downloaded_short">Saved</string>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">FurFlix</string>
+    <string name="app_name">Furay</string>
 
     <string name="nav_tab_browse">Лента</string>
     <string name="nav_tab_latest">Новое</string>
@@ -40,7 +40,7 @@
     <string name="settings_app_icon">Иконка приложения</string>
 
     <!-- About (this fork) -->
-    <string name="about_developer_title">О FurFlix</string>
+    <string name="about_developer_title">О Furay</string>
     <string name="about_fork_role">Неофициальный клиент FurAffinity · форк сообщества</string>
     <string name="about_fork_bio">Форк с упором на современный стек технологий, более глубокую интеграцию с FA, улучшенный просмотр и китайскую локализацию. Upstream-проект — Pavel (Furrych), спасибо за отличную основу.</string>
     <string name="about_project_section">Проект</string>
