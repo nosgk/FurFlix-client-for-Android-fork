@@ -1494,13 +1494,19 @@ class GalleryPaginationController(
             forYou: Boolean = false,
             extraForYouKey: String = ""
         ): String {
-            val mapStr = filters.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
+            val norm = filters.toBrowseOnlyFilters()
+            val mapStr = norm.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
+            val multiGenderSuffix = if (norm.genders.size > 1) {
+                "|genders=${norm.genders.joinToString(",")}"
+            } else {
+                ""
+            }
             val forYouSuffix = if (forYou) {
                 if (extraForYouKey.isNotEmpty()) "|mode=for_you|$extraForYouKey" else "|mode=for_you"
             } else {
                 ""
             }
-            return "browse|$mapStr|nsfw=$nsfw$forYouSuffix"
+            return "browse|$mapStr$multiGenderSuffix|nsfw=$nsfw$forYouSuffix"
         }
 
         fun latestContextKey(nsfw: Boolean): String = "latest|nsfw=$nsfw"

@@ -230,6 +230,13 @@ fun HomeScreen(
     val searchResetEpoch by viewModel.searchResetEpoch.collectAsState()
     val recommendationTypeFilters by viewModel.recommendationTypeFilters.collectAsState()
     val recommendationDateRange by viewModel.recommendationDateRange.collectAsState()
+    val browseFilters by viewModel.browseFilters.collectAsState()
+    var showBrowseFilters by remember { mutableStateOf(false) }
+    LaunchedEffect(browseFeedMode) {
+        if (browseFeedMode != BrowseFeedMode.ALL) {
+            showBrowseFilters = false
+        }
+    }
     // 预取用的自适应列数估算；卡片自己还会按实测宽度协商，这里只是把该暖的档位暖对
     val estimatedMasonryLanes = if (gridColumnsPref <= 0) {
         (LocalConfiguration.current.screenWidthDp / 160).coerceIn(2, 5)
@@ -634,8 +641,10 @@ fun HomeScreen(
             val homePullState = com.furay.app.ui.components.rememberJellyPullRefreshState(
                 isRefreshing = isRefreshing,
                 // 「我的」页(page 2)有自己的 PawPullRefreshBox：外层不再参与，避免双重爪印；
-                // 连页模式下若前面仍有更早页未补齐到第 1 页，关闭下拉刷新以便向上连续回翻。
-                enabled = pagerState.currentPage != MainViewModel.TAB_PROFILE && !activeContinuousHasPrevPages,
+                // 连页模式下若前面仍有更早页未补齐到第 1 页，或浏览高级筛选面板展开时，关闭下拉刷新。
+                enabled = pagerState.currentPage != MainViewModel.TAB_PROFILE &&
+                    !activeContinuousHasPrevPages &&
+                    !(pagerState.currentPage == MainViewModel.TAB_BROWSE && showBrowseFilters),
                 onRefresh = {
                     isRefreshing = true
                     when (pagerState.currentPage) {
@@ -694,8 +703,21 @@ fun HomeScreen(
                         val tabRestoredFromCache = if (isFollowingMode) latestRestored else browseRestored
                         val showBrowseRecHeader = true
                         val isForYouMode = browseFeedMode == BrowseFeedMode.FOR_YOU
+                        val isAllBrowseMode = browseFeedMode == BrowseFeedMode.ALL
+                        val activeBrowseFilterCount = browseFilters.browseFilterCount(nsfwEnabled)
+                        val browseHasSecondaryChips = isAllBrowseMode && (
+                            browseFilters.genders.isNotEmpty() ||
+                                !browseFilters.ratingGeneral ||
+                                browseFilters.ratingMature != nsfwEnabled ||
+                                browseFilters.ratingAdult != nsfwEnabled ||
+                                browseFilters.perpage != com.furay.app.data.SEARCH_PAGE_SIZE
+                            )
                         val headerOffset = 1
-                        val headerClearance = if (isForYouMode) 94.dp else 54.dp
+                        val headerClearance = when (browseFeedMode) {
+                            BrowseFeedMode.FOR_YOU -> 94.dp
+                            BrowseFeedMode.ALL -> if (browseHasSecondaryChips) 128.dp else 94.dp
+                            BrowseFeedMode.FOLLOWING -> 54.dp
+                        }
                         val galleryKey = when (browseFeedMode) {
                             BrowseFeedMode.FOR_YOU -> "home_browse_for_you"
                             BrowseFeedMode.FOLLOWING -> "home_latest"
@@ -703,21 +725,43 @@ fun HomeScreen(
                         }
                         val tabResetEpoch = if (isFollowingMode) latestResetEpoch else browseResetEpoch
 
+                        androidx.activity.compose.BackHandler(
+                            enabled = pagerState.currentPage == MainViewModel.TAB_BROWSE &&
+                                isAllBrowseMode &&
+                                showBrowseFilters
+                        ) {
+                            showBrowseFilters = false
+                        }
+
+                        val renderBrowseHeader: @Composable (Boolean, Modifier) -> Unit = { restoredHint, headerModifier ->
+                            BrowseRecommendationHeader(
+                                mode = browseFeedMode,
+                                status = recommendationStatus,
+                                isLoading = tabIsLoading,
+                                restoredFromCache = restoredHint,
+                                onModeChange = viewModel::setBrowseFeedMode,
+                                onRefresh = { viewModel.loadBrowse() },
+                                selectedTypes = recommendationTypeFilters,
+                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
+                                dateRange = recommendationDateRange,
+                                onDateRangeChange = viewModel::setRecommendationDateRange,
+                                browseFilters = browseFilters,
+                                nsfwEnabled = nsfwEnabled,
+                                currentBrowsePage = browsePagination.currentPage,
+                                isBrowseFilterPanelOpen = showBrowseFilters,
+                                onToggleBrowseFilterPanel = { showBrowseFilters = !showBrowseFilters },
+                                onBrowseFiltersChange = viewModel::updateBrowseFilters,
+                                onResetBrowseFilters = viewModel::resetBrowseFilters,
+                                modifier = headerModifier
+                            )
+                        }
+
                         Box(modifier = Modifier.fillMaxSize()) {
                         if (isFollowingMode && !isLoggedIn) {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                BrowseRecommendationHeader(
-                                    mode = browseFeedMode,
-                                    status = recommendationStatus,
-                                    isLoading = tabIsLoading,
-                                    restoredFromCache = false,
-                                    onModeChange = viewModel::setBrowseFeedMode,
-                                    onRefresh = { viewModel.loadBrowse() },
-                                    selectedTypes = recommendationTypeFilters,
-                                    onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                    dateRange = recommendationDateRange,
-                                    onDateRangeChange = viewModel::setRecommendationDateRange,
-                                    modifier = Modifier.padding(
+                                renderBrowseHeader(
+                                    false,
+                                    Modifier.padding(
                                         start = gridPadding,
                                         end = gridPadding,
                                         top = gridPadding + topBarClearance
@@ -743,19 +787,11 @@ fun HomeScreen(
                                     )
                                 )
                                 if (showBrowseRecHeader) {
-                                    BrowseRecommendationHeader(
-                                        mode = browseFeedMode,
-                                        status = recommendationStatus,
-                                        isLoading = tabIsLoading,
-                                        restoredFromCache = false,
-                                        onModeChange = viewModel::setBrowseFeedMode,
-                                        onRefresh = { viewModel.loadBrowse() },
-                                        selectedTypes = recommendationTypeFilters,
-                                        onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                        dateRange = recommendationDateRange,
-                                        onDateRangeChange = viewModel::setRecommendationDateRange,
-                                        modifier = Modifier
+                                    renderBrowseHeader(
+                                        false,
+                                        Modifier
                                             .align(Alignment.TopCenter)
+                                            .zIndex(2f)
                                             .padding(
                                                 start = gridPadding,
                                                 end = gridPadding,
@@ -780,19 +816,11 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (showBrowseRecHeader) {
-                                    BrowseRecommendationHeader(
-                                        mode = browseFeedMode,
-                                        status = recommendationStatus,
-                                        isLoading = tabIsLoading,
-                                        restoredFromCache = false,
-                                        onModeChange = viewModel::setBrowseFeedMode,
-                                        onRefresh = { viewModel.loadBrowse() },
-                                        selectedTypes = recommendationTypeFilters,
-                                        onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                        dateRange = recommendationDateRange,
-                                        onDateRangeChange = viewModel::setRecommendationDateRange,
-                                        modifier = Modifier
+                                    renderBrowseHeader(
+                                        false,
+                                        Modifier
                                             .align(Alignment.TopCenter)
+                                            .zIndex(2f)
                                             .padding(
                                                 start = gridPadding,
                                                 end = gridPadding,
@@ -842,19 +870,11 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (showBrowseRecHeader) {
-                                    BrowseRecommendationHeader(
-                                        mode = browseFeedMode,
-                                        status = recommendationStatus,
-                                        isLoading = tabIsLoading,
-                                        restoredFromCache = false,
-                                        onModeChange = viewModel::setBrowseFeedMode,
-                                        onRefresh = { viewModel.loadBrowse() },
-                                        selectedTypes = recommendationTypeFilters,
-                                        onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                        dateRange = recommendationDateRange,
-                                        onDateRangeChange = viewModel::setRecommendationDateRange,
-                                        modifier = Modifier
+                                    renderBrowseHeader(
+                                        false,
+                                        Modifier
                                             .align(Alignment.TopCenter)
+                                            .zIndex(2f)
                                             .padding(
                                                 start = gridPadding,
                                                 end = gridPadding,
@@ -884,13 +904,25 @@ fun HomeScreen(
                                         modifier = Modifier.padding(horizontal = 32.dp)
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
-                                    Button(
-                                        onClick = {
-                                            viewModel.loadBrowse()
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(stringResource(R.string.action_retry))
+                                        if (isAllBrowseMode && activeBrowseFilterCount > 0) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.resetBrowseFilters() }
+                                            ) {
+                                                Text(stringResource(R.string.search_clear_all))
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                viewModel.loadBrowse()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                        ) {
+                                            Text(stringResource(R.string.action_retry))
+                                        }
                                     }
                                 }
                             }
@@ -965,18 +997,9 @@ fun HomeScreen(
                                             key = "browse_rec_header",
                                             contentType = "header"
                                         ) {
-                                            BrowseRecommendationHeader(
-                                                mode = browseFeedMode,
-                                                status = recommendationStatus,
-                                                isLoading = tabIsLoading,
-                                                restoredFromCache = tabRestoredFromCache,
-                                                onModeChange = viewModel::setBrowseFeedMode,
-                                                onRefresh = { viewModel.loadBrowse() },
-                                                selectedTypes = recommendationTypeFilters,
-                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                                dateRange = recommendationDateRange,
-                                                onDateRangeChange = viewModel::setRecommendationDateRange,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                            renderBrowseHeader(
+                                                tabRestoredFromCache,
+                                                Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                             )
                                         }
                                     }
@@ -1135,18 +1158,7 @@ fun HomeScreen(
                                             key = "browse_rec_header",
                                             contentType = "header"
                                         ) {
-                                            BrowseRecommendationHeader(
-                                                mode = browseFeedMode,
-                                                status = recommendationStatus,
-                                                isLoading = tabIsLoading,
-                                                restoredFromCache = tabRestoredFromCache,
-                                                onModeChange = viewModel::setBrowseFeedMode,
-                                                onRefresh = { viewModel.loadBrowse() },
-                                                selectedTypes = recommendationTypeFilters,
-                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                                dateRange = recommendationDateRange,
-                                                onDateRangeChange = viewModel::setRecommendationDateRange
-                                            )
+                                            renderBrowseHeader(tabRestoredFromCache, Modifier)
                                         }
                                     }
                                     staggeredItems(
@@ -1325,18 +1337,7 @@ fun HomeScreen(
                                             key = "browse_rec_header",
                                             contentType = "header"
                                         ) {
-                                            BrowseRecommendationHeader(
-                                                mode = browseFeedMode,
-                                                status = recommendationStatus,
-                                                isLoading = tabIsLoading,
-                                                restoredFromCache = tabRestoredFromCache,
-                                                onModeChange = viewModel::setBrowseFeedMode,
-                                                onRefresh = { viewModel.loadBrowse() },
-                                                selectedTypes = recommendationTypeFilters,
-                                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                                dateRange = recommendationDateRange,
-                                                onDateRangeChange = viewModel::setRecommendationDateRange
-                                            )
+                                            renderBrowseHeader(tabRestoredFromCache, Modifier)
                                         }
                                     }
                                     items(

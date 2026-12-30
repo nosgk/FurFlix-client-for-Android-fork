@@ -58,9 +58,12 @@ import com.furay.app.data.model.RecommendationDateRange
 import com.furay.app.data.model.RecommendationDateRangePreset
 import com.furay.app.data.model.RecommendationFeedStatus
 import com.furay.app.data.model.RecommendationTypeFilter
+import com.furay.app.data.model.SearchFilters
 import com.furay.app.ui.glass.LiquidGlassAlertDialog
 import com.furay.app.ui.glass.LocalLiquidGlassConfig
 import com.furay.app.ui.glass.liquidGlassChip
+import com.furay.app.ui.screens.BrowseQuickFiltersRow
+import com.furay.app.ui.screens.InlineBrowseFilters
 import com.furay.app.ui.theme.BorderDark
 import com.furay.app.ui.theme.ChipBackground
 import com.furay.app.ui.theme.ChipBorder
@@ -85,7 +88,14 @@ fun BrowseRecommendationHeader(
     selectedTypes: Set<RecommendationTypeFilter> = emptySet(),
     onSelectedTypesChange: ((Set<RecommendationTypeFilter>) -> Unit)? = null,
     dateRange: RecommendationDateRange = RecommendationDateRange.ALL,
-    onDateRangeChange: ((RecommendationDateRange) -> Unit)? = null
+    onDateRangeChange: ((RecommendationDateRange) -> Unit)? = null,
+    browseFilters: SearchFilters = SearchFilters(),
+    nsfwEnabled: Boolean = true,
+    currentBrowsePage: Int = 1,
+    isBrowseFilterPanelOpen: Boolean = false,
+    onToggleBrowseFilterPanel: (() -> Unit)? = null,
+    onBrowseFiltersChange: ((SearchFilters) -> Unit)? = null,
+    onResetBrowseFilters: (() -> Unit)? = null
 ) {
     val glassEnabled = LocalLiquidGlassConfig.current.enabled
     val forYouLabel = stringResource(R.string.browse_mode_for_you)
@@ -258,6 +268,41 @@ fun BrowseRecommendationHeader(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = mode == BrowseFeedMode.ALL && onBrowseFiltersChange != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BrowseQuickFiltersRow(
+                    filters = browseFilters,
+                    nsfwEnabled = nsfwEnabled,
+                    isFilterPanelOpen = isBrowseFilterPanelOpen,
+                    onFiltersChange = { updated -> onBrowseFiltersChange?.invoke(updated) },
+                    onToggleFilterPanel = { onToggleBrowseFilterPanel?.invoke() },
+                    onResetFilters = { onResetBrowseFilters?.invoke() }
+                )
+                AnimatedVisibility(
+                    visible = isBrowseFilterPanelOpen,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    InlineBrowseFilters(
+                        filters = browseFilters,
+                        nsfwEnabled = nsfwEnabled,
+                        currentPage = currentBrowsePage,
+                        onApply = { applied ->
+                            onBrowseFiltersChange?.invoke(applied)
+                            if (isBrowseFilterPanelOpen) onToggleBrowseFilterPanel?.invoke()
+                        },
+                        onDismiss = {
+                            if (isBrowseFilterPanelOpen) onToggleBrowseFilterPanel?.invoke()
+                        }
+                    )
                 }
             }
         }

@@ -277,6 +277,7 @@ class FurRepository(private val context: Context) {
     private val IMAGE_FIDELITY_THUMBS_KEY = booleanPreferencesKey("image_fidelity_thumbnails")
     private val DOWNLOAD_OPEN_TARGET_KEY = stringPreferencesKey("download_open_target")
     private val LAST_SEARCH_FILTERS_KEY = stringPreferencesKey("last_search_filters")
+    private val LAST_BROWSE_FILTERS_KEY = stringPreferencesKey("last_browse_filters")
     private val QUICK_PRESETS_KEY = stringPreferencesKey("quick_presets")
     private val SEARCH_PRESETS_KEY = stringPreferencesKey("search_presets_v2")
     private val SEARCH_VIEW_MODE_KEY = stringPreferencesKey("search_view_mode")
@@ -1705,6 +1706,15 @@ class FurRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveBrowseFilters(filters: com.furay.app.data.model.SearchFilters) {
+        context.dataStore.edit { prefs ->
+            prefs[LAST_BROWSE_FILTERS_KEY] = filterJson.encodeToString(
+                com.furay.app.data.model.SearchFilters.serializer(),
+                filters.toBrowseOnlyFilters()
+            )
+        }
+    }
+
     /**
      * 完整检索预设（名称 + 查询词 + 筛选快照，JSON 单键，上限由调用方控制）。
      * 新键缺失时回读旧版 quick_presets 纯查询词列表并映射为预设（首次保存后
@@ -1864,6 +1874,17 @@ class FurRepository(private val context: Context) {
             // 被 ignoreUnknownKeys 丢掉，但枚举值是合法 JSON，必须逐字段校验）
             filterJson.decodeFromString(com.furay.app.data.model.SearchFilters.serializer(), raw)
                 .normalized()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun loadLastBrowseFilters(): com.furay.app.data.model.SearchFilters? {
+        val prefs = context.dataStore.data.first()
+        val raw = prefs[LAST_BROWSE_FILTERS_KEY] ?: return null
+        return try {
+            filterJson.decodeFromString(com.furay.app.data.model.SearchFilters.serializer(), raw)
+                .toBrowseOnlyFilters()
         } catch (_: Exception) {
             null
         }

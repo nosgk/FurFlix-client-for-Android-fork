@@ -143,6 +143,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchFilters = MutableStateFlow(com.furay.app.data.model.SearchFilters())
     val searchFilters: StateFlow<com.furay.app.data.model.SearchFilters> = _searchFilters.asStateFlow()
 
+    /** 浏览页（「最新发布」/ `/browse/`）独立筛选状态，与搜索页解耦并独立持久化。 */
+    private val _browseFilters = MutableStateFlow(com.furay.app.data.model.SearchFilters())
+    val browseFilters: StateFlow<com.furay.app.data.model.SearchFilters> = _browseFilters.asStateFlow()
+
     private val _tagSuggestions = MutableStateFlow<List<String>>(emptyList())
     val tagSuggestions: StateFlow<List<String>> = _tagSuggestions.asStateFlow()
 
@@ -267,19 +271,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFirstPageFetchedFromNetwork = { payload ->
                 _browseRestoredFromCache.value = false
-                val cacheKey = if (browseContextIsForYou) {
-                    ListCacheStore.KEY_BROWSE_FOR_YOU
-                } else {
-                    ListCacheStore.KEY_BROWSE
-                }
-                viewModelScope.launch {
-                    listCache.save(
-                        cacheKey,
-                        payload.submissions,
-                        _nsfwEnabled.value,
-                        nextUrl = payload.nextUrl,
-                        hasNext = payload.hasNext
-                    )
+                val shouldPersistFlatCache = browseContextIsForYou ||
+                    browseActiveFilters.browseFilterCount(_nsfwEnabled.value) == 0
+                if (shouldPersistFlatCache) {
+                    val cacheKey = if (browseContextIsForYou) {
+                        ListCacheStore.KEY_BROWSE_FOR_YOU
+                    } else {
+                        ListCacheStore.KEY_BROWSE
+                    }
+                    viewModelScope.launch {
+                        listCache.save(
+                            cacheKey,
+                            payload.submissions,
+                            _nsfwEnabled.value,
+                            nextUrl = payload.nextUrl,
+                            hasNext = payload.hasNext
+                        )
+                    }
                 }
             }
         )
@@ -469,6 +477,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_searchQuery.value.isNotEmpty() || filters.hasKeywords || _selectedTab.value == TAB_SEARCH) {
             scheduleSearchReload()
         }
+    }
+
+    /** 更新浏览页（「最新发布」/ `/browse/`）筛选条件：独立持久化并在当前处于「最新发布」时立即重载。 */
+    fun updateBrowseFilters(filters: com.furay.app.data.model.SearchFilters) {
+        val nsfw = _nsfwEnabled.value
+        val normalized = filters.toBrowseOnlyFilters().let { f ->
+            if (nsfw) f else f.copy(ratingMature = false, ratingAdult = false)
+        }
+        if (_browseFilters.value == normalized) return
+        _browseFilters.value = normalized
+        viewModelScope.launch { repository.saveBrowseFilters(normalized) }
+        if (_browseFeedMode.value == BrowseFeedMode.ALL) {
+            _browseSubmissions.value = emptyList()
+            _browseRestoredFromCache.value = false
+            _browseErrorMessage.value = null
+            _browseLoading.value = true
+            loadBrowse(allowCacheRestore = false)
+        }
+    }
+
+    /** 清空浏览页筛选条件并回到与当前 NSFW 开关一致的默认态。 */
+    fun resetBrowseFilters() {
+        updateBrowseFilters(com.furay.app.data.model.SearchFilters.defaultBrowseFilters(_nsfwEnabled.value))
     }
 
     /** 筛选变更触发的重搜：防抖合并，仅最后一次调整真正发起请求。 */
@@ -860,6 +891,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ratingMature = initialNsfw,
                 ratingAdult = initialNsfw
             )
+            val restoredBrowseFilters = repository.loadLastBrowseFilters()
+                ?: com.furay.app.data.model.SearchFilters.defaultBrowseFilters(initialNsfw)
+            _browseFilters.value = restoredBrowseFilters.toBrowseOnlyFilters().let { f ->
+                val gated = if (initialNsfw) f else f.copy(ratingMature = false, ratingAdult = false)
+                if (!gated.ratingGeneral && !gated.ratingMature && !gated.ratingAdult) {
+                    gated.copy(ratingGeneral = true, ratingMature = initialNsfw, ratingAdult = initialNsfw)
+                } else {
+                    gated
+                }
+            }
 
             val defaultTab = repository.defaultTabFlow.first().coerceIn(0, 2)
             _selectedTab.value = defaultTab
@@ -923,6 +964,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ratingMature = nsfw,
                         ratingAdult = nsfw
                     )
+                    _browseFilters.value = _browseFilters.value.copy(
+                        ratingMature = nsfw,
+                        ratingAdult = nsfw
+                    )
+                    viewModelScope.launch { repository.saveBrowseFilters(_browseFilters.value) }
                 }
                 if (changed && hasInitialized) {
                     when (_selectedTab.value) {
@@ -1433,11 +1479,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         browseHasMore = true
         _browseErrorMessage.value = null
         _errorMessage.value = null
-        // 浏览 tab 的筛选快照：一次会话内用同一份，搜索 tab 的筛选调整不再静默改写进行中的浏览会话
-        browseActiveFilters = _searchFilters.value
-        val activeFilters = browseActiveFilters
         val nsfw = _nsfwEnabled.value
         val isForYou = _browseFeedMode.value == BrowseFeedMode.FOR_YOU
+        // 浏览 tab 的筛选快照：最新发布使用独立的 _browseFilters；猜你喜欢使用干净的默认底板，避免串台
+        val activeFilters = if (isForYou) {
+            com.furay.app.data.model.SearchFilters.defaultBrowseFilters(nsfw)
+        } else {
+            _browseFilters.value.toBrowseOnlyFilters().let { f ->
+                if (nsfw) f else f.copy(ratingMature = false, ratingAdult = false)
+            }
+        }
+        browseActiveFilters = activeFilters
         val selectedRecTypes = if (isForYou) _recommendationTypeFilters.value else emptySet()
         val selectedRecDateRange = if (isForYou) _recommendationDateRange.value else com.furay.app.data.model.RecommendationDateRange.ALL
         val effectiveContextFilters = if (isForYou) {
@@ -1582,16 +1634,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         browseLoadJob = viewModelScope.launch {
             if (allowCacheRestore) {
-                val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
-                if (snapshot != null && _browseSubmissions.value.isEmpty()) {
-                    browsePager.seedFromCacheStore(ctxKey, snapshot)
-                    _browseRestoredFromCache.value = true
-                    _browseLoading.value = false
-                    _isLoading.value = _latestLoading.value || _searchLoading.value
+                if (browsePager.hasCachedPage(ctxKey, 1)) {
+                    _browseRestoredFromCache.value = false
+                    browsePager.loadPage(1, forceNetwork = false)
                     if (isForYou) {
                         refreshRecommendationStatusAsync(nsfw)
                     }
                     return@launch
+                }
+                val canUseFlatCache = isForYou || activeFilters.browseFilterCount(nsfw) == 0
+                if (canUseFlatCache) {
+                    val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
+                    if (snapshot != null && _browseSubmissions.value.isEmpty()) {
+                        browsePager.seedFromCacheStore(ctxKey, snapshot)
+                        _browseRestoredFromCache.value = true
+                        _browseLoading.value = false
+                        _isLoading.value = _latestLoading.value || _searchLoading.value
+                        if (isForYou) {
+                            refreshRecommendationStatusAsync(nsfw)
+                        }
+                        return@launch
+                    }
                 }
             } else {
                 _browseResetEpoch.update { it + 1 }
@@ -1606,9 +1669,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 深链 /browse/ 直达：应用白名单校验过的筛选与页码并重置滚动位置。 */
     fun applyBrowseDeepLink(filters: com.furay.app.data.model.SearchFilters, page: Int = 1) {
         browseLoadJob?.cancel()
-        val norm = filters.normalized()
-        _searchFilters.value = norm
+        val nsfw = _nsfwEnabled.value
+        val norm = filters.toBrowseOnlyFilters().let { f ->
+            if (nsfw) f else f.copy(ratingMature = false, ratingAdult = false)
+        }
+        _browseFilters.value = norm
         browseActiveFilters = norm
+        viewModelScope.launch { repository.saveBrowseFilters(norm) }
         _browseFeedMode.value = BrowseFeedMode.ALL
         browseContextIsForYou = false
         _recommendationStatus.value = RecommendationFeedStatus()
@@ -1616,7 +1683,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _browseErrorMessage.value = null
         _errorMessage.value = null
         _browseResetEpoch.update { it + 1 }
-        val nsfw = _nsfwEnabled.value
         val ctxKey = GalleryPaginationController.browseContextKey(norm, nsfw, forYou = false)
         browsePager.configureContext(
             contextKey = ctxKey,

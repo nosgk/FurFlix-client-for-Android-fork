@@ -68,7 +68,6 @@ import com.furay.app.data.FA_ART_TYPES
 import com.furay.app.data.FA_CATEGORIES
 import com.furay.app.data.FA_CATEGORY_GROUPS
 import com.furay.app.data.FA_GENDER_OPTIONS
-import com.furay.app.data.FA_SPECIES
 import com.furay.app.data.model.SearchFilters
 import androidx.compose.ui.window.Dialog
 import com.furay.app.ui.glass.LiquidGlassDialogSurface
@@ -209,14 +208,9 @@ fun InlineSearchFilters(
                     groups = remember { groupedOptions(FA_ART_TYPES, FA_ART_TYPE_GROUPS) },
                     onSelect = { onFiltersChanged(filters.copy(artType = it.toIntOrNull() ?: 0)) }
                 )
-                val speciesOptions = remember {
-                    listOf("0" to "All") + FA_SPECIES.map { it.first.toString() to it.second }
-                }
-                SearchableFilterDropdownRow(
-                    title = stringResource(R.string.filter_species),
-                    currentValueLabel = speciesOptions.firstOrNull { it.first == filters.species.toString() }?.second ?: "All",
-                    options = speciesOptions,
-                    onSelect = { onFiltersChanged(filters.copy(species = it.toIntOrNull() ?: 0)) }
+                SpeciesFilterSelectRow(
+                    selectedSpeciesId = filters.species,
+                    onSelect = { onFiltersChanged(filters.copy(species = it)) }
                 )
             }
 
@@ -528,7 +522,7 @@ private fun FilterPanelHeader(
  * 标签风格对齐 FA 侧栏的 h4 分组标题,但用字距与颜色而非加粗来区分层级。
  */
 @Composable
-private fun FilterSection(
+internal fun FilterSection(
     title: String,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
@@ -557,7 +551,7 @@ private fun FilterSection(
  * 整行最小高度 44dp;菜单内组名以小号灰字作为不可点标题。
  */
 @Composable
-private fun GroupedFilterSelect(
+internal fun GroupedFilterSelect(
     label: String,
     valueLabel: String,
     groups: List<Pair<String, List<Pair<String, String>>>>,
@@ -644,7 +638,7 @@ private fun GroupedFilterSelect(
 }
 
 /** 把 FA 常量表按 optgroup 结构展开为分组选项;"All"(id 0)单列为无标题首组。 */
-private fun groupedOptions(
+internal fun groupedOptions(
     table: List<Pair<Int, String>>,
     groups: List<Pair<String, List<Int>>>
 ): List<Pair<String, List<Pair<String, String>>>> {
@@ -660,40 +654,47 @@ private fun groupedOptions(
 
 /** 评级芯片:FA 三色语义,选中时以对应色填充,未选中为暗色描边。 */
 @Composable
-private fun RatingChip(
+internal fun RatingChip(
     label: String,
     accent: Color,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     FilterChip(
         selected = selected,
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier,
         label = {
             Text(
                 label,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         },
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = accent.copy(alpha = 0.22f),
             selectedLabelColor = accent,
             containerColor = Color.White.copy(alpha = 0.04f),
-            labelColor = MutedText
+            labelColor = MutedText,
+            disabledContainerColor = Color.White.copy(alpha = 0.02f),
+            disabledLabelColor = MutedText.copy(alpha = 0.42f)
         ),
         border = FilterChipDefaults.filterChipBorder(
             borderColor = accent.copy(alpha = if (selected) 0.85f else 0.25f),
             selectedBorderColor = accent,
-            enabled = true,
+            disabledBorderColor = BorderDark.copy(alpha = 0.5f),
+            enabled = enabled,
             selected = selected
         )
     )
 }
 
 @Composable
-private fun genderLabel(value: String): String = when (value) {
+internal fun genderLabel(value: String): String = when (value) {
     "male" -> stringResource(R.string.filter_gender_male)
     "female" -> stringResource(R.string.filter_gender_female)
     "trans_male" -> stringResource(R.string.filter_gender_trans_male)
@@ -837,7 +838,7 @@ fun SavePresetDialog(
 
 /** 通用筛选芯片(非评级类:性别 / 内容类型 / 排序 / 每页)。 */
 @Composable
-private fun FAFilterChip(
+internal fun FAFilterChip(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,

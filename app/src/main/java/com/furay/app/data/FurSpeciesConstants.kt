@@ -404,3 +404,19 @@ val FA_SPECIES = listOf(
     6050 to "Wolverine",
     6071 to "Zebra",
 )
+
+/** 物种 id → 站点英文名快速查找表（覆盖全部 398 项 FA 原生 species 选项）。 */
+val FA_SPECIES_FULL_MAP: Map<Int, String> = FA_SPECIES.toMap()
+
+/**
+ * FA `/browse/` 与 `/search/` 侧栏 `species` 下拉的 5 个原生 `<optgroup>` 分组
+ * （2026-12 实测 `/browse/` DOM：首项 `1 = Unspecified / Any` 无分组，其余 397 项
+ * 依次落入以下 5 组，组名属站点内容，不参与 i18n）。
+ */
+val FA_SPECIES_GROUPS: List<Pair<String, List<Pair<Int, String>>>> = listOf(
+    "General" to FA_SPECIES.subList(1, 32),
+    "Fandom Creations" to FA_SPECIES.subList(32, 54),
+    "Mythological / Fantasy" to FA_SPECIES.subList(54, 105),
+    "Games / Media" to FA_SPECIES.subList(105, 155),
+    "Animal Kingdom" to FA_SPECIES.subList(155, FA_SPECIES.size),
+)

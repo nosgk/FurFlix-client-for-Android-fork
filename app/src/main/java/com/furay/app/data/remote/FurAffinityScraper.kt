@@ -549,8 +549,18 @@ object FurAffinityScraper {
     ): GalleryPagePayload = withContext(Dispatchers.IO) {
         try {
             val effectivePage = page.coerceAtLeast(1)
-            val url = filters.toFaBrowseUrl(effectivePage)
-            val forceNsfw = filters.ratingAdult || filters.ratingMature
+            val norm = filters.toBrowseOnlyFilters()
+            // FA `/browse/` 收到非空 gender 参数时会 302 跳转到 `/search/` 并丢弃 page/perpage，
+            // 直接走等价的 `/search/` 请求既省一次跳转又能完整保留分页与多选性别。
+            if (norm.genders.isNotEmpty()) {
+                return@withContext searchWithPagination(
+                    query = "",
+                    page = effectivePage,
+                    filters = norm.toBrowseGenderSearchFilters()
+                )
+            }
+            val url = norm.toFaBrowseUrl(effectivePage)
+            val forceNsfw = norm.ratingAdult || norm.ratingMature
             val doc = fetchDocument(url, forceNsfw)
             val items = FaHtmlParsers.parseSearchResults(doc)
             val meta = FaGalleryPaginationParser.parseBrowsePagination(doc, effectivePage, items.size)
