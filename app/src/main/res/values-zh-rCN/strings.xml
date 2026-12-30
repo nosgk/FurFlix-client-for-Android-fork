@@ -1685,11 +1685,6 @@
     <string name="doc_prev_chapter">上一章</string>
     <string name="doc_next_chapter">下一章</string>
     <string name="cd_translate">翻译</string>
-    <string name="doc_more_actions">更多操作</string>
-    <string name="doc_action_layout">排版</string>
-    <string name="doc_action_bilingual_short">双语</string>
-    <string name="doc_action_guide_short">行引导</string>
-    <string name="doc_reader_remaining_min">剩余 %d 分钟</string>
 
     <!-- 详情页下载统计项与用户画像收藏夹导入 -->
     <string name="post_downloaded_short">已下载</string>
