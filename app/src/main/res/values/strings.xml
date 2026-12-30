@@ -1536,6 +1536,17 @@
     <string name="browse_rec_date_custom">Custom</string>
     <string name="browse_rec_date_pick_hint">Select date</string>
 
+    <!-- Browse Advanced Filters (Category / Type / Species / Gender / Rating / Per-page) -->
+    <string name="browse_filters_title">Browse Filters</string>
+    <string name="cd_browse_filters">Browse filters</string>
+    <string name="cd_copy_browse_link">Copy current browse view as Fur Affinity link</string>
+    <string name="toast_browse_link_copied">Browse link copied</string>
+    <string name="browse_filter_all_option">All</string>
+    <string name="browse_filter_perpage_chip">%1$d / page</string>
+    <string name="browse_filter_sfw_locked_hint">Turn on NSFW in the top bar to enable Mature and Adult ratings.</string>
+    <string name="browse_filter_species_title">Select Species</string>
+    <string name="browse_filter_species_empty">No matching species</string>
+
     <!-- Enhanced Document Reader (Apple Books UI, Double Page, Custom Fonts, Paragraph & Fast Read) -->
     <string name="doc_theme_night">Night</string>
     <string name="doc_theme_twilight">Twilight</string>

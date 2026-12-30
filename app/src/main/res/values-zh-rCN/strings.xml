@@ -1604,6 +1604,19 @@
     <string name="browse_rec_date_custom">自定义</string>
     <string name="browse_rec_date_pick_hint">选择日期</string>
 
+    <!-- 浏览页高级筛选（分类 / 类型 / 物种 / 性别 / 分级 / 每页数量） -->
+    <string name="browse_filters_title">浏览筛选</string>
+    <string name="cd_browse_filters">浏览高级筛选</string>
+    <string name="cd_copy_browse_link">复制当前浏览页面为 Fur Affinity 链接</string>
+    <string name="toast_browse_link_copied">浏览链接已复制</string>
+    <!-- ctx: 浏览筛选下拉中的“全部 / 不限”选项 -->
+    <string name="browse_filter_all_option">全部</string>
+    <!-- ctx: %1$d 为浏览页每页作品数量（24 / 48 / 72） -->
+    <string name="browse_filter_perpage_chip">每页 %1$d 项</string>
+    <string name="browse_filter_sfw_locked_hint">在顶栏切换为 NSFW 后即可筛选成熟向与成人向内容。</string>
+    <string name="browse_filter_species_title">选择物种</string>
+    <string name="browse_filter_species_empty">未找到匹配的物种</string>
+
     <!-- 自研文档阅读器（Apple Books 风格 / 双页 / 自定义字体 / 段落模式 / 快读模式） -->
     <string name="doc_theme_night">夜间</string>
     <string name="doc_theme_twilight">柔灰</string>
