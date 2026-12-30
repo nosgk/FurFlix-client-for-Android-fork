@@ -507,11 +507,14 @@ object FurAffinityScraper {
 
     suspend fun getLatestPageWithPagination(
         page: Int = 1,
-        cursorUrl: String? = null
+        cursorUrl: String? = null,
+        perPage: Int = com.furay.app.data.SEARCH_PAGE_SIZE
     ): GalleryPagePayload = withContext(Dispatchers.IO) {
         try {
+            val safePerPage = SearchFilters.PERPAGE_CHOICES.minByOrNull { kotlin.math.abs(it - perPage) }
+                ?: SearchFilters.PERPAGE_MAX
             val url = if (page <= 1) {
-                "$FA_BASE/msg/submissions/new@72"
+                "$FA_BASE/msg/submissions/new@$safePerPage"
             } else {
                 cursorUrl ?: latestNextUrl ?: return@withContext GalleryPagePayload(page, emptyList())
             }
@@ -549,16 +552,17 @@ object FurAffinityScraper {
     ): GalleryPagePayload = withContext(Dispatchers.IO) {
         try {
             val effectivePage = page.coerceAtLeast(1)
-            val norm = filters.toBrowseOnlyFilters()
-            // FA `/browse/` 收到非空 gender 参数时会 302 跳转到 `/search/` 并丢弃 page/perpage，
-            // 直接走等价的 `/search/` 请求既省一次跳转又能完整保留分页与多选性别。
-            if (norm.genders.isNotEmpty()) {
+            val full = filters.toBrowseFilters(nsfwEnabled = true)
+            // FA `/browse/` 收到非空 gender 参数时会 302 跳转到 `/search/` 并丢弃 page/perpage；
+            // 直接走等价 `/search/` 请求既省一次跳转又能由服务端完整应用性别、排序、时间范围与内容类型。
+            if (full.genders.isNotEmpty()) {
                 return@withContext searchWithPagination(
                     query = "",
                     page = effectivePage,
-                    filters = norm.toBrowseGenderSearchFilters()
+                    filters = full.toBrowseGenderSearchFilters()
                 )
             }
+            val norm = full.toBrowseOnlyFilters()
             val url = norm.toFaBrowseUrl(effectivePage)
             val forceNsfw = norm.ratingAdult || norm.ratingMature
             val doc = fetchDocument(url, forceNsfw)

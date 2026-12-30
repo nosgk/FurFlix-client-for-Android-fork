@@ -271,8 +271,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFirstPageFetchedFromNetwork = { payload ->
                 _browseRestoredFromCache.value = false
-                val shouldPersistFlatCache = browseContextIsForYou ||
-                    browseActiveFilters.browseFilterCount(_nsfwEnabled.value) == 0
+                val activeMode = if (browseContextIsForYou) BrowseFeedMode.FOR_YOU else BrowseFeedMode.ALL
+                val shouldPersistFlatCache = browseActiveFilters.browseFilterCount(_nsfwEnabled.value, activeMode) == 0
                 if (shouldPersistFlatCache) {
                     val cacheKey = if (browseContextIsForYou) {
                         ListCacheStore.KEY_BROWSE_FOR_YOU
@@ -321,14 +321,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFirstPageFetchedFromNetwork = { payload ->
                 _latestRestoredFromCache.value = false
-                viewModelScope.launch {
-                    listCache.save(
-                        ListCacheStore.KEY_LATEST,
-                        payload.submissions,
-                        _nsfwEnabled.value,
-                        nextUrl = payload.nextUrl,
-                        hasNext = payload.hasNext
-                    )
+                if (_browseFilters.value.browseFilterCount(_nsfwEnabled.value, BrowseFeedMode.FOLLOWING) == 0) {
+                    viewModelScope.launch {
+                        listCache.save(
+                            ListCacheStore.KEY_LATEST,
+                            payload.submissions,
+                            _nsfwEnabled.value,
+                            nextUrl = payload.nextUrl,
+                            hasNext = payload.hasNext
+                        )
+                    }
                 }
             }
         )
@@ -479,21 +481,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 更新浏览页（「最新发布」/ `/browse/`）筛选条件：独立持久化并在当前处于「最新发布」时立即重载。 */
+    /** 更新浏览页三栏目（「猜你喜欢」/「关注」/「最新发布」）共用的高级筛选条件并立即刷新当前栏目。 */
     fun updateBrowseFilters(filters: com.furay.app.data.model.SearchFilters) {
         val nsfw = _nsfwEnabled.value
-        val normalized = filters.toBrowseOnlyFilters().let { f ->
-            if (nsfw) f else f.copy(ratingMature = false, ratingAdult = false)
-        }
+        val normalized = filters.toBrowseFilters(nsfw)
         if (_browseFilters.value == normalized) return
         _browseFilters.value = normalized
         viewModelScope.launch { repository.saveBrowseFilters(normalized) }
-        if (_browseFeedMode.value == BrowseFeedMode.ALL) {
-            _browseSubmissions.value = emptyList()
-            _browseRestoredFromCache.value = false
-            _browseErrorMessage.value = null
-            _browseLoading.value = true
-            loadBrowse(allowCacheRestore = false)
+        when (_browseFeedMode.value) {
+            BrowseFeedMode.FOLLOWING -> {
+                if (_isLoggedIn.value) {
+                    _latestSubmissions.value = emptyList()
+                    _latestRestoredFromCache.value = false
+                    _latestErrorMessage.value = null
+                    _latestLoading.value = true
+                    loadLatest(allowCacheRestore = false)
+                }
+            }
+            BrowseFeedMode.FOR_YOU -> {
+                _browseSubmissions.value = emptyList()
+                _browseRestoredFromCache.value = false
+                _browseErrorMessage.value = null
+                _browseLoading.value = true
+                loadBrowse(allowCacheRestore = false, shiftOnForYouRefresh = false)
+            }
+            BrowseFeedMode.ALL -> {
+                _browseSubmissions.value = emptyList()
+                _browseRestoredFromCache.value = false
+                _browseErrorMessage.value = null
+                _browseLoading.value = true
+                loadBrowse(allowCacheRestore = false)
+            }
         }
     }
 
@@ -893,8 +911,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             val restoredBrowseFilters = repository.loadLastBrowseFilters()
                 ?: com.furay.app.data.model.SearchFilters.defaultBrowseFilters(initialNsfw)
-            _browseFilters.value = restoredBrowseFilters.toBrowseOnlyFilters().let { f ->
-                val gated = if (initialNsfw) f else f.copy(ratingMature = false, ratingAdult = false)
+            _browseFilters.value = restoredBrowseFilters.toBrowseFilters(initialNsfw).let { gated ->
                 if (!gated.ratingGeneral && !gated.ratingMature && !gated.ratingAdult) {
                     gated.copy(ratingGeneral = true, ratingMature = initialNsfw, ratingAdult = initialNsfw)
                 } else {
@@ -1098,7 +1115,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_browseFeedMode.value == mode) return
         _browseFeedMode.value = mode
         if (mode == BrowseFeedMode.FOLLOWING) {
-            if (_latestSubmissions.value.isEmpty()) {
+            val expectedKey = GalleryPaginationController.latestContextKey(
+                _nsfwEnabled.value,
+                _browseFilters.value
+            )
+            if (_latestSubmissions.value.isEmpty() || latestPager.state.value.contextKey != expectedKey) {
                 loadLatest(allowCacheRestore = true)
             }
             return
@@ -1481,36 +1502,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _errorMessage.value = null
         val nsfw = _nsfwEnabled.value
         val isForYou = _browseFeedMode.value == BrowseFeedMode.FOR_YOU
-        // 浏览 tab 的筛选快照：最新发布使用独立的 _browseFilters；猜你喜欢使用干净的默认底板，避免串台
-        val activeFilters = if (isForYou) {
-            com.furay.app.data.model.SearchFilters.defaultBrowseFilters(nsfw)
-        } else {
-            _browseFilters.value.toBrowseOnlyFilters().let { f ->
-                if (nsfw) f else f.copy(ratingMature = false, ratingAdult = false)
-            }
-        }
+        val activeMode = if (isForYou) BrowseFeedMode.FOR_YOU else BrowseFeedMode.ALL
+        // 浏览页三栏目共用同一套规范化筛选快照（与搜索页解耦，切栏目无缝承接）
+        val activeFilters = _browseFilters.value.toBrowseFilters(nsfw)
         browseActiveFilters = activeFilters
-        val selectedRecTypes = if (isForYou) _recommendationTypeFilters.value else emptySet()
-        val selectedRecDateRange = if (isForYou) _recommendationDateRange.value else com.furay.app.data.model.RecommendationDateRange.ALL
-        val effectiveContextFilters = if (isForYou) {
-            selectedRecDateRange.applyToSearchFilters(
-                com.furay.app.data.model.RecommendationTypeFilter.applyToSearchFilters(activeFilters, selectedRecTypes)
-            )
-        } else {
-            activeFilters
-        }
-        val extraForYouKey = if (isForYou) {
-            val typeToken = selectedRecTypes.map { it.key }.sorted().joinToString(",")
-            "types=$typeToken|date=${selectedRecDateRange.contextKeyToken()}"
-        } else {
-            ""
-        }
         browseContextIsForYou = isForYou
         val ctxKey = GalleryPaginationController.browseContextKey(
-            filters = effectiveContextFilters,
+            filters = activeFilters,
             nsfw = nsfw,
-            forYou = isForYou,
-            extraForYouKey = extraForYouKey
+            forYou = isForYou
         )
         val cacheKey = if (isForYou) ListCacheStore.KEY_BROWSE_FOR_YOU else ListCacheStore.KEY_BROWSE
 
@@ -1548,9 +1548,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     storedSeedsById = activeCtx.seedsById,
                     storeState = activeCtx.storeState,
                     sessionSalt = sessionSalt,
-                    remotePageOverride = remotePage,
-                    selectedTypes = selectedRecTypes,
-                    dateRange = selectedRecDateRange
+                    remotePageOverride = remotePage
                 )
                 if (page == 1) {
                     sessionRange = result.effectiveRange
@@ -1591,9 +1589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             storeState = builtCtx.storeState,
                             sessionSalt = sessionSalt,
                             excludeIds = alreadyServedIds,
-                            remotePageOverride = freshRemotePage,
-                            selectedTypes = selectedRecTypes,
-                            dateRange = selectedRecDateRange
+                            remotePageOverride = freshRemotePage
                         )
                         sessionRange = result.effectiveRange
                         sessionFallback = result.usedFallbackBrowse
@@ -1628,7 +1624,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 contextKey = ctxKey,
                 mode = GalleryPaginationMode.PAGE_NUMBERED
             ) { page, _ ->
-                repository.getBrowseWithPagination(page, activeFilters)
+                repository.getBrowseWithPagination(page, activeFilters, _cardStats.value)
             }
         }
 
@@ -1642,7 +1638,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@launch
                 }
-                val canUseFlatCache = isForYou || activeFilters.browseFilterCount(nsfw) == 0
+                val canUseFlatCache = activeFilters.browseFilterCount(nsfw, activeMode) == 0
                 if (canUseFlatCache) {
                     val snapshot = listCache.loadSnapshot(cacheKey, nsfw)
                     if (snapshot != null && _browseSubmissions.value.isEmpty()) {
@@ -1670,9 +1666,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun applyBrowseDeepLink(filters: com.furay.app.data.model.SearchFilters, page: Int = 1) {
         browseLoadJob?.cancel()
         val nsfw = _nsfwEnabled.value
-        val norm = filters.toBrowseOnlyFilters().let { f ->
-            if (nsfw) f else f.copy(ratingMature = false, ratingAdult = false)
-        }
+        val norm = filters.toBrowseFilters(nsfw)
         _browseFilters.value = norm
         browseActiveFilters = norm
         viewModelScope.launch { repository.saveBrowseFilters(norm) }
@@ -1688,7 +1682,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             contextKey = ctxKey,
             mode = GalleryPaginationMode.PAGE_NUMBERED
         ) { p, _ ->
-            repository.getBrowseWithPagination(p, norm)
+            repository.getBrowseWithPagination(p, norm, _cardStats.value)
         }
         _browseLoading.value = true
         _isLoading.value = true
@@ -1696,28 +1690,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         browsePager.loadPage(browsePage, forceNetwork = true)
     }
 
-    /** 最新 tab 加载：缓存优先语义同 [loadBrowse]（Latest 为站点 SID 游标翻页制）。 */
+    /** 关注动态加载：应用与浏览页统一的筛选条件（分级 / 内容类型 / 时间范围 / 排序 / 每页数量），并保持缓存隔离。 */
     fun loadLatest(allowCacheRestore: Boolean = false) {
         latestPage = 1
         latestHasMore = true
         _latestErrorMessage.value = null
         _errorMessage.value = null
         val nsfw = _nsfwEnabled.value
-        val ctxKey = GalleryPaginationController.latestContextKey(nsfw)
+        val activeFilters = _browseFilters.value.toBrowseFilters(nsfw)
+        val ctxKey = GalleryPaginationController.latestContextKey(nsfw, activeFilters)
         latestPager.configureContext(
             contextKey = ctxKey,
             mode = GalleryPaginationMode.CURSOR
         ) { page, cursorUrl ->
-            repository.getLatestWithPagination(page, cursorUrl)
+            repository.getLatestWithPagination(page, cursorUrl, activeFilters, _cardStats.value)
         }
         viewModelScope.launch {
             if (allowCacheRestore) {
-                val snapshot = listCache.loadSnapshot(ListCacheStore.KEY_LATEST, nsfw)
-                if (snapshot != null && _latestSubmissions.value.isEmpty()) {
-                    latestPager.seedFromCacheStore(ctxKey, snapshot)
-                    _latestRestoredFromCache.value = true
-                    _latestLoading.value = false
+                if (latestPager.hasCachedPage(ctxKey, 1)) {
+                    _latestRestoredFromCache.value = false
+                    latestPager.loadPage(1, forceNetwork = false)
                     return@launch
+                }
+                val canUseFlatCache = activeFilters.browseFilterCount(nsfw, BrowseFeedMode.FOLLOWING) == 0
+                if (canUseFlatCache) {
+                    val snapshot = listCache.loadSnapshot(ListCacheStore.KEY_LATEST, nsfw)
+                    if (snapshot != null && _latestSubmissions.value.isEmpty()) {
+                        latestPager.seedFromCacheStore(ctxKey, snapshot)
+                        _latestRestoredFromCache.value = true
+                        _latestLoading.value = false
+                        return@launch
+                    }
                 }
             } else {
                 _latestResetEpoch.update { it + 1 }

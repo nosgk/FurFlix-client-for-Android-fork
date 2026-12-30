@@ -138,10 +138,30 @@ data class SearchFilters(
     }
 
     /**
+     * 规范化浏览页三栏目（「猜你喜欢」/「关注」/「最新发布」）共用的完整筛选条件：
+     * 保留全部与搜索页一致的 9 大维度（排序、分类、类型、物种、性别、分级、内容类型、时间范围、每页数量），
+     * 仅剥离自由搜索关键词、收敛物种哨兵 `1 -> 0`，并遵循全局 SFW/NSFW 门禁。
+     */
+    fun toBrowseFilters(nsfwEnabled: Boolean = true): SearchFilters {
+        val n = normalized()
+        val gatedMature = if (nsfwEnabled) n.ratingMature else false
+        val gatedAdult = if (nsfwEnabled) n.ratingAdult else false
+        val gatedGeneral = if (!nsfwEnabled) true else n.ratingGeneral
+        return n.copy(
+            ratingGeneral = gatedGeneral,
+            ratingMature = gatedMature,
+            ratingAdult = gatedAdult,
+            species = if (n.species == 1) 0 else n.species,
+            keywords = emptyList(),
+            mode = "extended"
+        )
+    }
+
+    /**
      * 剥离仅限 `/search/` 使用的排序/时间范围/匹配模式/关键词/内容类型复选字段，
      * 仅保留 FA `/browse/` 实际支持的 6 个筛选维度（Category / Type / Species /
      * Gender / Rating / Per-page），并把 FA 物种缺省哨兵 `1`（Unspecified / Any）
-     * 收敛为 `0`（未过滤），确保浏览筛选状态纯净且与 `FaLinks.parseBrowseFilters` 同口径。
+     * 收敛为 `0`（未过滤），确保 `/browse/` 原生 URL 参数纯净且与 `FaLinks.parseBrowseFilters` 同口径。
      */
     fun toBrowseOnlyFilters(): SearchFilters {
         val n = normalized()
@@ -160,45 +180,34 @@ data class SearchFilters(
     /**
      * 当浏览筛选包含性别（[genders] 非空）时，FA 原站 `/browse/` 会 302 跳转到 `/search/`
      * 并在跳转过程中丢弃 `page` 与 `perpage` 参数（导致第 2 页起永远回到第 1 页）。
-     * 此方法直接构造等价的 `/search/` 筛选参数（按最新日期降序、全时段、全内容类型、
-     * extended 模式下把所选性别并入 `@keywords` 组），一步直达并完整保留分页与多选性别。
+     * 此方法直接构造等价的 `/search/` 筛选参数，保留全部已选排序、内容类型、时间范围、
+     * 分类/类型/物种、分级与每页数量，一步直达并完整保留分页与多选性别。
      */
     fun toBrowseGenderSearchFilters(): SearchFilters {
-        val n = toBrowseOnlyFilters()
-        return SearchFilters(
-            orderBy = "date",
-            orderDirection = "desc",
-            ratingGeneral = n.ratingGeneral,
-            ratingMature = n.ratingMature,
-            ratingAdult = n.ratingAdult,
-            typeArt = true,
-            typeFlash = true,
-            typePhoto = true,
-            typeMusic = true,
-            typeStory = true,
-            typePoetry = true,
-            typeVideo = true,
-            category = n.category,
-            artType = n.artType,
-            species = n.species,
-            genders = n.genders,
+        val n = toBrowseFilters(nsfwEnabled = true)
+        return n.copy(
             keywords = emptyList(),
-            perpage = n.perpage,
-            range = "all",
             mode = "extended"
         )
     }
 
     /**
-     * 浏览页分享链接：0~1 个性别输出原生 `/browse/?...`；多选性别时 FA `/browse/` URL 无法表达，
-     * 自动输出语义等价的 `/search/?...` 链接，确保粘贴到浏览器后全部筛选条件无损生效。
+     * 浏览页分享链接：仅包含原生 `/browse/` 参数且 0~1 个性别时输出 `/browse/?...`；
+     * 若选了性别且叠加了多选性别/排序/时间范围/内容类型，则输出语义等价的 `/search/?...` 链接。
      */
     fun toFaBrowseShareUrl(page: Int = 1): String {
-        val n = toBrowseOnlyFilters()
-        return if (n.genders.size > 1) {
-            n.toBrowseGenderSearchFilters().toFaSearchUrl("", page)
+        val full = toBrowseFilters(nsfwEnabled = true)
+        val hasSearchExtras = full.genders.size > 1 ||
+            (full.genders.isNotEmpty() && (
+                full.orderBy != "date" ||
+                    full.orderDirection != "desc" ||
+                    full.range != "all" ||
+                    !full.allContentTypesSelected
+                ))
+        return if (hasSearchExtras) {
+            full.toBrowseGenderSearchFilters().toFaSearchUrl("", page)
         } else {
-            n.toFaBrowseUrl(page)
+            full.toBrowseOnlyFilters().toFaBrowseUrl(page)
         }
     }
 
@@ -248,19 +257,36 @@ data class SearchFilters(
     val hasBrowseFilters: Boolean
         get() = category != 0 || artType != 0 || (species != 0 && species != 1) || genders.isNotEmpty()
 
+    /** 是否 7 类内容类型全部处于勾选态（等价于「全部类型 / 不限制」）。 */
+    val allContentTypesSelected: Boolean
+        get() = typeArt && typeFlash && typePhoto && typeMusic && typeStory && typePoetry && typeVideo
+
+    /** 是否设置了仅对「猜你喜欢」/「最新发布」生效的站点元数据筛选（分类 / 类型 / 物种 / 性别）。 */
+    val hasBrowseMetadataFilters: Boolean
+        get() = category != 0 || artType != 0 || (species != 0 && species != 1) || genders.isNotEmpty()
+
     /**
-     * 浏览页生效的筛选维度数（Category / Type / Species / Gender / Rating / Per-page）。
-     * 传入当前全局 [nsfwEnabled]：当 Rating 与全局开关默认态一致（NSFW 全开或 SFW 仅普通向）
-     * 时不计入额外筛选，避免仅开启 SFW 模式时筛选徽标常亮 "[1]"。
+     * 浏览页指定子栏目生效的筛选维度数（按实际生效维度计数）：
+     * - 「猜你喜欢」与「最新发布」：Category / Type / Species / Gender / Rating / Content Type / Time Range / Sort / Per-page（共 9 维）；
+     * - 「关注」(`/msg/submissions/`)：Rating / Content Type / Time Range / Sort / Per-page（共 5 维，均 100% 真实生效）。
+     * 当 Rating 与全局 [nsfwEnabled] 默认态一致时不计入额外筛选，避免 SFW 模式徽标常亮。
      */
-    fun browseFilterCount(nsfwEnabled: Boolean = true): Int {
-        val n = toBrowseOnlyFilters()
+    fun browseFilterCount(
+        nsfwEnabled: Boolean = true,
+        mode: BrowseFeedMode = BrowseFeedMode.ALL
+    ): Int {
+        val n = toBrowseFilters(nsfwEnabled)
         var count = 0
-        if (n.category != 0) count++
-        if (n.artType != 0) count++
-        if (n.species != 0) count++
-        if (n.genders.isNotEmpty()) count++
+        if (mode != BrowseFeedMode.FOLLOWING) {
+            if (n.category != 0) count++
+            if (n.artType != 0) count++
+            if (n.species != 0) count++
+            if (n.genders.isNotEmpty()) count++
+        }
         if (!n.ratingGeneral || n.ratingMature != nsfwEnabled || n.ratingAdult != nsfwEnabled) count++
+        if (!n.allContentTypesSelected) count++
+        if (n.range != "all") count++
+        if (n.orderBy != "date" || n.orderDirection != "desc") count++
         if (n.perpage != SEARCH_PAGE_SIZE) count++
         return count
     }

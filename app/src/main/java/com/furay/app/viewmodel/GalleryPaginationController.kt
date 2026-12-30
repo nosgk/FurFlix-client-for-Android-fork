@@ -1494,9 +1494,9 @@ class GalleryPaginationController(
             forYou: Boolean = false,
             extraForYouKey: String = ""
         ): String {
-            val norm = filters.toBrowseOnlyFilters()
-            val mapStr = norm.toBrowseQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
-            val multiGenderSuffix = if (norm.genders.size > 1) {
+            val norm = filters.toBrowseFilters(nsfw)
+            val searchMapStr = norm.toSearchQueryMap().toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
+            val genderSuffix = if (norm.genders.isNotEmpty()) {
                 "|genders=${norm.genders.joinToString(",")}"
             } else {
                 ""
@@ -1506,10 +1506,29 @@ class GalleryPaginationController(
             } else {
                 ""
             }
-            return "browse|$mapStr$multiGenderSuffix|nsfw=$nsfw$forYouSuffix"
+            return "browse|$searchMapStr|perpage=${norm.perpage}$genderSuffix|nsfw=$nsfw$forYouSuffix"
         }
 
-        fun latestContextKey(nsfw: Boolean): String = "latest|nsfw=$nsfw"
+        fun latestContextKey(
+            nsfw: Boolean,
+            filters: SearchFilters = SearchFilters.defaultBrowseFilters(nsfw)
+        ): String {
+            val norm = filters.toBrowseFilters(nsfw)
+            if (norm.browseFilterCount(nsfw, com.furay.app.data.model.BrowseFeedMode.FOLLOWING) == 0) {
+                return "latest|nsfw=$nsfw"
+            }
+            val types = buildString {
+                if (norm.typeArt) append('a')
+                if (norm.typeFlash) append('f')
+                if (norm.typePhoto) append('p')
+                if (norm.typeMusic) append('m')
+                if (norm.typeStory) append('s')
+                if (norm.typePoetry) append('o')
+                if (norm.typeVideo) append('v')
+            }
+            val ratings = "${if (norm.ratingGeneral) 1 else 0}${if (norm.ratingMature) 1 else 0}${if (norm.ratingAdult) 1 else 0}"
+            return "latest|nsfw=$nsfw|r=$ratings|t=$types|range=${norm.range}:${norm.rangeFrom}:${norm.rangeTo}|sort=${norm.orderBy}:${norm.orderDirection}|pp=${norm.perpage}"
+        }
 
         fun searchContextKey(query: String, filters: SearchFilters, nsfw: Boolean): String {
             val norm = filters.normalized()

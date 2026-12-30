@@ -228,14 +228,10 @@ fun HomeScreen(
     val browseResetEpoch by viewModel.browseResetEpoch.collectAsState()
     val latestResetEpoch by viewModel.latestResetEpoch.collectAsState()
     val searchResetEpoch by viewModel.searchResetEpoch.collectAsState()
-    val recommendationTypeFilters by viewModel.recommendationTypeFilters.collectAsState()
-    val recommendationDateRange by viewModel.recommendationDateRange.collectAsState()
     val browseFilters by viewModel.browseFilters.collectAsState()
     var showBrowseFilters by remember { mutableStateOf(false) }
     LaunchedEffect(browseFeedMode) {
-        if (browseFeedMode != BrowseFeedMode.ALL) {
-            showBrowseFilters = false
-        }
+        showBrowseFilters = false
     }
     // 预取用的自适应列数估算；卡片自己还会按实测宽度协商，这里只是把该暖的档位暖对
     val estimatedMasonryLanes = if (gridColumnsPref <= 0) {
@@ -703,20 +699,14 @@ fun HomeScreen(
                         val tabRestoredFromCache = if (isFollowingMode) latestRestored else browseRestored
                         val showBrowseRecHeader = true
                         val isForYouMode = browseFeedMode == BrowseFeedMode.FOR_YOU
-                        val isAllBrowseMode = browseFeedMode == BrowseFeedMode.ALL
-                        val activeBrowseFilterCount = browseFilters.browseFilterCount(nsfwEnabled)
-                        val browseHasSecondaryChips = isAllBrowseMode && (
-                            browseFilters.genders.isNotEmpty() ||
-                                !browseFilters.ratingGeneral ||
-                                browseFilters.ratingMature != nsfwEnabled ||
-                                browseFilters.ratingAdult != nsfwEnabled ||
-                                browseFilters.perpage != com.furay.app.data.SEARCH_PAGE_SIZE
-                            )
+                        val showBrowseFilterBar = !(isFollowingMode && !isLoggedIn)
+                        val activeBrowseFilterCount = browseFilters.browseFilterCount(nsfwEnabled, browseFeedMode)
+                        val hasActiveSummaryRow = showBrowseFilterBar && activeBrowseFilterCount > 0
                         val headerOffset = 1
-                        val headerClearance = when (browseFeedMode) {
-                            BrowseFeedMode.FOR_YOU -> 94.dp
-                            BrowseFeedMode.ALL -> if (browseHasSecondaryChips) 128.dp else 94.dp
-                            BrowseFeedMode.FOLLOWING -> 54.dp
+                        val headerClearance = when {
+                            isForYouMode -> if (hasActiveSummaryRow) 164.dp else 132.dp
+                            showBrowseFilterBar -> if (hasActiveSummaryRow) 128.dp else 94.dp
+                            else -> 54.dp
                         }
                         val galleryKey = when (browseFeedMode) {
                             BrowseFeedMode.FOR_YOU -> "home_browse_for_you"
@@ -727,7 +717,6 @@ fun HomeScreen(
 
                         androidx.activity.compose.BackHandler(
                             enabled = pagerState.currentPage == MainViewModel.TAB_BROWSE &&
-                                isAllBrowseMode &&
                                 showBrowseFilters
                         ) {
                             showBrowseFilters = false
@@ -741,13 +730,10 @@ fun HomeScreen(
                                 restoredFromCache = restoredHint,
                                 onModeChange = viewModel::setBrowseFeedMode,
                                 onRefresh = { viewModel.loadBrowse() },
-                                selectedTypes = recommendationTypeFilters,
-                                onSelectedTypesChange = viewModel::setRecommendationTypeFilters,
-                                dateRange = recommendationDateRange,
-                                onDateRangeChange = viewModel::setRecommendationDateRange,
                                 browseFilters = browseFilters,
                                 nsfwEnabled = nsfwEnabled,
-                                currentBrowsePage = browsePagination.currentPage,
+                                currentBrowsePage = pagePagination.currentPage,
+                                showFilterBar = showBrowseFilterBar,
                                 isBrowseFilterPanelOpen = showBrowseFilters,
                                 onToggleBrowseFilterPanel = { showBrowseFilters = !showBrowseFilters },
                                 onBrowseFiltersChange = viewModel::updateBrowseFilters,
@@ -897,7 +883,10 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Text(
-                                        text = stringResource(R.string.home_empty_feed),
+                                        text = stringResource(
+                                            if (activeBrowseFilterCount > 0) R.string.browse_empty_filtered
+                                            else R.string.home_empty_feed
+                                        ),
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -908,7 +897,7 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (isAllBrowseMode && activeBrowseFilterCount > 0) {
+                                        if (activeBrowseFilterCount > 0) {
                                             OutlinedButton(
                                                 onClick = { viewModel.resetBrowseFilters() }
                                             ) {
