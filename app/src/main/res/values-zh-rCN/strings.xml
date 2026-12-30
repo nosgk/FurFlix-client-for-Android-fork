@@ -1585,24 +1585,11 @@
     <string name="cd_favorite">收藏</string>
     <string name="cd_unfavorite">取消收藏</string>
 
-    <!-- 本地推荐作品类型与日期范围筛选 -->
-    <string name="cd_filter_recommendation_types">筛选推荐作品类型</string>
+    <!-- 浏览与本地推荐共用的作品类型 / 日期标签 -->
     <string name="browse_rec_type_filter_all">全部类型</string>
     <!-- ctx: %1$d 为当前已勾选的作品类型数量 -->
     <string name="browse_rec_type_filter_count">已选 %1$d 类</string>
-    <string name="browse_rec_type_filter_title">筛选推荐作品类型</string>
-    <string name="browse_rec_type_filter_desc">可多选推荐流的作品类型；选择「全部类型」则全时段、全类型均衡推荐。</string>
-    <string name="cd_filter_recommendation_date">筛选推荐日期范围</string>
     <string name="browse_rec_date_filter_label">日期范围</string>
-    <string name="browse_rec_date_filter_title">筛选推荐日期范围</string>
-    <string name="browse_rec_date_filter_desc">按发布时间范围筛选「猜你喜欢」推荐作品。</string>
-    <string name="browse_rec_date_all">无限制</string>
-    <string name="browse_rec_date_3d">3日</string>
-    <string name="browse_rec_date_15d">15日</string>
-    <string name="browse_rec_date_31d">31日</string>
-    <string name="browse_rec_date_1y">1年</string>
-    <string name="browse_rec_date_custom">自定义</string>
-    <string name="browse_rec_date_pick_hint">选择日期</string>
 
     <!-- 浏览页高级筛选（分类 / 类型 / 物种 / 性别 / 分级 / 每页数量） -->
     <string name="browse_filters_title">浏览筛选</string>
@@ -1616,6 +1603,16 @@
     <string name="browse_filter_sfw_locked_hint">在顶栏切换为 NSFW 后即可筛选成熟向与成人向内容。</string>
     <string name="browse_filter_species_title">选择物种</string>
     <string name="browse_filter_species_empty">未找到匹配的物种</string>
+    <!-- ctx: 单个筛选分区右上角的重置按钮 -->
+    <string name="browse_filter_reset_section">重置</string>
+    <string name="browse_filter_collapse">收起</string>
+    <string name="browse_filter_done">完成</string>
+    <!-- ctx: %1$d 为当前生效的筛选维度数量 -->
+    <string name="browse_filter_active_summary">已生效 %1$d 项筛选</string>
+    <string name="browse_filter_default_summary">默认筛选 · 全部作品</string>
+    <string name="browse_filter_following_scope_hint">关注动态支持排序、分级、内容类型、时间范围与每页数量；分类 / 类型 / 物种 / 性别在「猜你喜欢」与「最新发布」中生效。</string>
+    <string name="browse_filter_switch_to_latest">切至最新发布</string>
+    <string name="browse_empty_filtered">当前筛选条件下暂无匹配作品</string>
 
     <!-- 自研文档阅读器（Apple Books 风格 / 双页 / 自定义字体 / 段落模式 / 快读模式） -->
     <string name="doc_theme_night">夜间</string>
@@ -1641,8 +1638,30 @@
     <string name="doc_rsvp_context_page">同步上下文</string>
     <string name="doc_appearance">外观</string>
     <string name="doc_themes_and_settings">主题与设置</string>
-    <string name="doc_bold_text">粗体</string>
+    <string name="doc_font_weight">字重</string>
+    <!-- ctx: 字重调节条右侧的实时字重预览样字 -->
+    <string name="doc_font_weight_preview">Aa 预览</string>
+    <string name="doc_weight_thin">极细</string>
+    <string name="doc_weight_light">细体</string>
+    <string name="doc_weight_regular">常规</string>
+    <string name="doc_weight_medium">中等</string>
+    <string name="doc_weight_semibold">半粗</string>
+    <string name="doc_weight_bold">粗体</string>
+    <string name="doc_weight_heavy">特粗</string>
     <string name="doc_margins">页边距</string>
+    <string name="doc_margins_reset">重置默认</string>
+    <string name="doc_margin_top">上</string>
+    <string name="doc_margin_bottom">下</string>
+    <string name="doc_margin_left">左</string>
+    <string name="doc_margin_right">右</string>
+    <!-- ctx: %1$d 为当前媒体序号，%2$d 为文档内媒体总数 -->
+    <string name="doc_media_counter">媒体 %1$d / %2$d</string>
+    <string name="doc_media_save_image">保存图片</string>
+    <!-- ctx: %d 为当前文档内所有内嵌媒体总数 -->
+    <string name="doc_media_strip_label">文档内全部媒体（%d）</string>
+    <!-- ctx: %s 为保存后的图片文件名 -->
+    <string name="toast_doc_media_saved">已保存图片：%s</string>
+    <string name="toast_doc_media_save_failed">保存图片失败</string>
     <string name="doc_alignment">对齐方式</string>
     <string name="doc_align_left">左对齐</string>
     <string name="doc_align_justify">两端对齐</string>

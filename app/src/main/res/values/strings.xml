@@ -1518,23 +1518,10 @@
     <string name="cd_favorite">Favorite</string>
     <string name="cd_unfavorite">Remove favorite</string>
 
-    <!-- Local Recommendation Content Type & Date Range Filters -->
-    <string name="cd_filter_recommendation_types">Filter recommendation types</string>
+    <!-- Local Recommendation Content Type & Date Range Labels (shared with Browse quick chips) -->
     <string name="browse_rec_type_filter_all">All types</string>
     <string name="browse_rec_type_filter_count">%1$d types</string>
-    <string name="browse_rec_type_filter_title">Filter Recommended Types</string>
-    <string name="browse_rec_type_filter_desc">Choose one or more submission types for local recommendations, or select All types for a diverse mix across all eras.</string>
-    <string name="cd_filter_recommendation_date">Filter by date range</string>
     <string name="browse_rec_date_filter_label">Date range</string>
-    <string name="browse_rec_date_filter_title">Recommendation Date Range</string>
-    <string name="browse_rec_date_filter_desc">Limit recommended works to a specific publish window.</string>
-    <string name="browse_rec_date_all">Unlimited</string>
-    <string name="browse_rec_date_3d">3 days</string>
-    <string name="browse_rec_date_15d">15 days</string>
-    <string name="browse_rec_date_31d">31 days</string>
-    <string name="browse_rec_date_1y">1 year</string>
-    <string name="browse_rec_date_custom">Custom</string>
-    <string name="browse_rec_date_pick_hint">Select date</string>
 
     <!-- Browse Advanced Filters (Category / Type / Species / Gender / Rating / Per-page) -->
     <string name="browse_filters_title">Browse Filters</string>
@@ -1546,6 +1533,14 @@
     <string name="browse_filter_sfw_locked_hint">Turn on NSFW in the top bar to enable Mature and Adult ratings.</string>
     <string name="browse_filter_species_title">Select Species</string>
     <string name="browse_filter_species_empty">No matching species</string>
+    <string name="browse_filter_reset_section">Reset</string>
+    <string name="browse_filter_collapse">Hide</string>
+    <string name="browse_filter_done">Done</string>
+    <string name="browse_filter_active_summary">%1$d active filters</string>
+    <string name="browse_filter_default_summary">Default filters · All works</string>
+    <string name="browse_filter_following_scope_hint">Following inbox filters by Sort, Rating, Content Type, Time Range, and Per-page. Category, Type, Species, and Gender apply in For You &amp; Latest.</string>
+    <string name="browse_filter_switch_to_latest">Switch to Latest</string>
+    <string name="browse_empty_filtered">No submissions match the current filters</string>
 
     <!-- Enhanced Document Reader (Apple Books UI, Double Page, Custom Fonts, Paragraph & Fast Read) -->
     <string name="doc_theme_night">Night</string>
@@ -1570,8 +1565,26 @@
     <string name="doc_rsvp_context_page">Live Context</string>
     <string name="doc_appearance">Display</string>
     <string name="doc_themes_and_settings">Themes &amp; Settings</string>
-    <string name="doc_bold_text">Bold</string>
+    <string name="doc_font_weight">Font Weight</string>
+    <string name="doc_font_weight_preview">Aa Sample</string>
+    <string name="doc_weight_thin">Thin</string>
+    <string name="doc_weight_light">Light</string>
+    <string name="doc_weight_regular">Regular</string>
+    <string name="doc_weight_medium">Medium</string>
+    <string name="doc_weight_semibold">Semibold</string>
+    <string name="doc_weight_bold">Bold</string>
+    <string name="doc_weight_heavy">Heavy</string>
     <string name="doc_margins">Margins</string>
+    <string name="doc_margins_reset">Reset</string>
+    <string name="doc_margin_top">Top</string>
+    <string name="doc_margin_bottom">Bottom</string>
+    <string name="doc_margin_left">Left</string>
+    <string name="doc_margin_right">Right</string>
+    <string name="doc_media_counter">Media %1$d / %2$d</string>
+    <string name="doc_media_save_image">Save</string>
+    <string name="doc_media_strip_label">Document Media (%d)</string>
+    <string name="toast_doc_media_saved">Saved image: %s</string>
+    <string name="toast_doc_media_save_failed">Failed to save image</string>
     <string name="doc_alignment">Alignment</string>
     <string name="doc_align_left">Left</string>
     <string name="doc_align_justify">Justify</string>
