@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
@@ -49,6 +48,9 @@ class MainActivity : AppCompatActivity() {
     /** 启动后台 CF 预热只做一次（同进程内），避免每次回前台重复拉起 */
     private var cfPrewarmRequested = false
 
+    /** 记录当前已应用到 Window 的系统壁纸透传模式，避免重组/dispose 重复触发 relayout */
+    private var systemWallpaperWindowApplied: Boolean? = null
+
     override fun onResume() {
         super.onResume()
         // 打开软件即在后台预过 CF：无 clearance 时拉起静默 WebView，
@@ -74,6 +76,15 @@ class MainActivity : AppCompatActivity() {
         // 这里不再 newBuilder() 重建第二套实例，避免 AsyncImage 与显式 loader 分裂缓存。
 
         enableEdgeToEdge()
+        // Must be set before ViewRootImpl.setView() calls enableHardwareAcceleration():
+        // HWUI only creates ThreadedRenderer/CanvasContext with mOpaque=false when
+        // attrs.format != PixelFormat.OPAQUE on initial attach. Without this, enabling
+        // FLAG_SHOW_WALLPAPER later skips SkiaPipeline's transparent clear and leaves
+        // opaque black backbuffer pixels blocking the system wallpaper.
+        // The Activity theme stays non-translucent (no windowIsTranslucent, no
+        // setTranslucent(true)), so ActivityTaskManager keeps occludesParent=true and
+        // hides the Launcher behind us.
+        window.setFormat(PixelFormat.TRANSLUCENT)
         // 冷启动即带 VIEW intent（浏览器/App Links 唤起）
         handleViewIntent(intent)
         setContent {
@@ -196,27 +207,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySystemWallpaperWindowMode(enabled: Boolean) {
+        if (systemWallpaperWindowApplied == enabled) return
         val win = window ?: return
         runCatching {
             // Never call setTranslucent(true): that sets occludesParent=false in ActivityTaskManager,
-            // leaving the Launcher Activity (and all desktop icons/widgets) visible behind our window.
-            // Keeping the Activity opaque while setting FLAG_SHOW_WALLPAPER + PixelFormat.TRANSLUCENT
-            // matches AOSP Theme.Wallpaper: Launcher is hidden and only the wallpaper surface renders behind us.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setTranslucent(false)
-            }
+            // leaving the Launcher Activity (and desktop icons/widgets) visible behind our window.
+            // Also never toggle back to PixelFormat.OPAQUE or call setTranslucent(false): keeping
+            // PixelFormat.TRANSLUCENT (established in onCreate before ViewRootImpl attaches HWUI's
+            // ThreadedRenderer) ensures BLASTBufferQueue stays RGBA_8888 and SkiaPipeline clears
+            // each frame to transparent whenever FLAG_SHOW_WALLPAPER is active.
             if (enabled) {
                 win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-                win.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 win.setFormat(PixelFormat.TRANSLUCENT)
             } else {
                 win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
-                win.decorView.setBackgroundColor(android.graphics.Color.BLACK)
-                win.setFormat(PixelFormat.OPAQUE)
+                win.setFormat(PixelFormat.TRANSLUCENT)
             }
+            win.decorView.invalidate()
+            systemWallpaperWindowApplied = enabled
         }
     }
 

@@ -138,11 +138,16 @@ internal fun WallpaperSettingsSection(
     }
 
     fun selectSystemWallpaper() {
-        val needsLegacyPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) != PackageManager.PERMISSION_GRANTED
+        val hasLiveWallpaper = runCatching {
+            android.app.WallpaperManager.getInstance(context.applicationContext).wallpaperInfo != null
+        }.getOrDefault(false)
+        val needsLegacyPerm = !WallpaperManagerStore.shouldUseWindowWallpaperDirectly(
+            sdkInt = Build.VERSION.SDK_INT,
+            hasLiveWallpaper = hasLiveWallpaper
+        ) && ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) != PackageManager.PERMISSION_GRANTED
         if (needsLegacyPerm) {
             requestWallpaperPermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
         } else {

@@ -234,10 +234,23 @@ object WallpaperManagerStore {
     }
 
     /**
+     * Returns true when system wallpaper rendering should go directly through
+     * `FLAG_SHOW_WALLPAPER` window passthrough instead of calling `WallpaperManager.getDrawable()`:
+     * - Live wallpapers (`wallpaperInfo != null`): AOSP returns the built-in default static
+     *   wallpaper instead of the live wallpaper surface.
+     * - Android 13+ (API 33+): `getDrawable()` requires `MANAGE_EXTERNAL_STORAGE` and otherwise
+     *   returns the built-in default wallpaper (Android 13) or throws `SecurityException` (14+).
+     */
+    internal fun shouldUseWindowWallpaperDirectly(
+        sdkInt: Int,
+        hasLiveWallpaper: Boolean
+    ): Boolean = hasLiveWallpaper || sdkInt >= Build.VERSION_CODES.TIRAMISU
+
+    /**
      * Attempts to load the device system wallpaper drawable (downsampled) and extracts
-     * system wallpaper palette colors on API 27+. On Android 13+ where `getDrawable()` is
-     * restricted, returns `bitmap = null` with `permissionRestricted = true` so callers can
-     * smoothly switch to `FLAG_SHOW_WALLPAPER` window transparency.
+     * system wallpaper palette colors on API 27+. On Android 13+ or when a live wallpaper is
+     * active, returns `bitmap = null` directly so callers render the real system wallpaper via
+     * `FLAG_SHOW_WALLPAPER` window passthrough.
      */
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
@@ -249,6 +262,15 @@ object WallpaperManagerStore {
         val palette = readSystemWallpaperPalette(appContext)
         val manager = runCatching { WallpaperManager.getInstance(appContext) }.getOrNull()
             ?: return@withContext SystemWallpaperLoadResult(null, palette, permissionRestricted = true)
+
+        val hasLiveWallpaper = runCatching { manager.wallpaperInfo != null }.getOrDefault(false)
+        if (shouldUseWindowWallpaperDirectly(Build.VERSION.SDK_INT, hasLiveWallpaper)) {
+            return@withContext SystemWallpaperLoadResult(
+                bitmap = null,
+                paletteColorsArgb = palette,
+                permissionRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            )
+        }
 
         var restricted = false
         val drawable = try {

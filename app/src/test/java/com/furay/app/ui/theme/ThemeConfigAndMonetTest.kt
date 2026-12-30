@@ -213,4 +213,37 @@ class ThemeConfigAndMonetTest {
         assertNotEquals(0xFF4F378B.toInt(), gold.primaryContainer)
         assertNotEquals(0xFF4F378B.toInt(), sky.primaryContainer)
     }
+
+    @Test
+    fun systemWallpaperUsesWindowPassthroughOnAndroid13PlusAndLiveWallpapers() {
+        // Android 13 (API 33)+ must bypass WallpaperManager.getDrawable() and use FLAG_SHOW_WALLPAPER
+        assertTrue(WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 33, hasLiveWallpaper = false))
+        assertTrue(WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 35, hasLiveWallpaper = false))
+        assertTrue(WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 36, hasLiveWallpaper = true))
+
+        // Live wallpapers on Android 8-12 must also bypass getDrawable() (which returns built-in static default)
+        assertTrue(WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 26, hasLiveWallpaper = true))
+        assertTrue(WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 32, hasLiveWallpaper = true))
+
+        // Static wallpapers on Android 8-12 may still attempt getDrawable() for bitmap refraction/seed
+        assertEquals(false, WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 26, hasLiveWallpaper = false))
+        assertEquals(false, WallpaperManagerStore.shouldUseWindowWallpaperDirectly(sdkInt = 32, hasLiveWallpaper = false))
+    }
+
+    @Test
+    fun themeWallpaperStateReportsActiveAndUpdatesRenderKeyForWindowPassthrough() {
+        val noneState = ThemeWallpaperState(mode = WallpaperMode.NONE)
+        assertEquals(false, noneState.hasActiveWallpaper)
+
+        val passthroughState = ThemeWallpaperState(
+            mode = WallpaperMode.SYSTEM,
+            opacity = 0.5f,
+            bitmap = null,
+            useWindowWallpaper = true
+        )
+        assertTrue(passthroughState.hasActiveWallpaper)
+
+        val toggledState = passthroughState.copy(useWindowWallpaper = false)
+        assertNotEquals(passthroughState.renderKey, toggledState.renderKey)
+    }
 }
