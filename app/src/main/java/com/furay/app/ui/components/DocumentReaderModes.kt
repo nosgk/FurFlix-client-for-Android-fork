@@ -96,6 +96,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -105,6 +106,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -297,7 +299,9 @@ internal sealed class RenderBlock {
         val isHeading: Boolean,
         val headingLevel: Int,
         val entries: List<TranslationEntry>,
-        val paragraphIndex: Int
+        val paragraphIndex: Int,
+        val sliceStartOffset: Int = 0,
+        val precomputedTranslation: String? = null
     ) : RenderBlock()
 
     data class ImageBlock(
@@ -321,9 +325,22 @@ internal fun resolveEffectiveParagraphText(
     block: RenderBlock.TextBlock,
     viewMode: ReaderTranslationViewMode
 ): String {
-    if (viewMode == ReaderTranslationViewMode.ORIGINAL || block.entries.isEmpty()) {
+    if (viewMode == ReaderTranslationViewMode.ORIGINAL) {
         return block.text
     }
+    val precomputed = block.precomputedTranslation
+    if (precomputed != null) {
+        return when (viewMode) {
+            ReaderTranslationViewMode.TRANSLATION_ONLY -> precomputed.ifEmpty { block.text }
+            ReaderTranslationViewMode.BILINGUAL -> when {
+                block.text.isNotEmpty() && precomputed.isNotEmpty() -> "${block.text}\n$precomputed"
+                precomputed.isNotEmpty() -> precomputed
+                else -> block.text
+            }
+            ReaderTranslationViewMode.ORIGINAL -> block.text
+        }
+    }
+    if (block.entries.isEmpty()) return block.text
     val states = block.entries.map { it.state.value }
     val allShowingSuccess = states.isNotEmpty() &&
         states.all { it is TranslationUiState.Success && it.showing }
@@ -440,6 +457,7 @@ private fun AssistSpreadBookFrame(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
             ) {
                 leftContent()
             }
@@ -491,6 +509,7 @@ private fun AssistSpreadBookFrame(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
             ) {
                 rightContent()
             }
@@ -515,6 +534,7 @@ private fun AssistSpreadBookFrame(
 /**
  * Apple Books-style **Double-Page Spread** view: renders left and right pages side-by-side
  * with a subtle central book-spine crease shadow, balanced running headers, and bottom outer page numbers.
+ * Page contents are strictly non-scrollable (fixed book spread pages).
  */
 @Composable
 internal fun DoublePageSpreadView(
@@ -535,6 +555,7 @@ internal fun DoublePageSpreadView(
     boldText: Boolean,
     justifyText: Boolean,
     outerMarginDp: Dp,
+    maxImageHeightDp: Dp = 460.dp,
     onTapText: () -> Unit,
     onTapImage: (RenderBlock.ImageBlock) -> Unit
 ) {
@@ -544,7 +565,7 @@ internal fun DoublePageSpreadView(
     val innerGutter = 12.dp
 
     Row(modifier = Modifier.fillMaxSize()) {
-        // Left book page
+        // Left book page (non-scrollable)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -563,7 +584,7 @@ internal fun DoublePageSpreadView(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .clipToBounds(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 leftPage?.blocks?.forEach { block ->
@@ -579,7 +600,8 @@ internal fun DoublePageSpreadView(
                         boldText = boldText,
                         justifyText = justifyText,
                         onTapText = onTapText,
-                        onTapImage = onTapImage
+                        onTapImage = onTapImage,
+                        maxImageHeightDp = maxImageHeightDp
                     )
                 }
             }
@@ -607,7 +629,7 @@ internal fun DoublePageSpreadView(
                 )
         )
 
-        // Right book page
+        // Right book page (non-scrollable)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -629,7 +651,7 @@ internal fun DoublePageSpreadView(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .clipToBounds(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 rightPage?.blocks?.forEach { block ->
@@ -645,7 +667,8 @@ internal fun DoublePageSpreadView(
                         boldText = boldText,
                         justifyText = justifyText,
                         onTapText = onTapText,
-                        onTapImage = onTapImage
+                        onTapImage = onTapImage,
+                        maxImageHeightDp = maxImageHeightDp
                     )
                 }
             }
@@ -698,7 +721,7 @@ internal fun AppleBooksParagraphModeView(
     chapterSubtitle: String? = null,
     outerMarginDp: Dp = 14.dp,
     spreadFontSizeSp: Float = fontSizeSp,
-    controlsVisible: Boolean = true
+    maxImageHeightDp: Dp = 460.dp
 ) {
     val textRenderIndices = remember(renderBlocks) {
         renderBlocks.mapIndexedNotNull { idx, b -> if (b is RenderBlock.TextBlock) idx else null }
@@ -755,13 +778,7 @@ internal fun AppleBooksParagraphModeView(
             runCatching {
                 val viewportH = listState.layoutInfo.viewportSize.height
                 val centerOffset = if (viewportH > 0) -(viewportH / 4) else -140
-                // Offset by 1 when editorial header item is present; keep header framed on opening paragraphs
-                if (bookTitle.isNotBlank() && rIdx <= 1) {
-                    listState.animateScrollToItem(index = 0, scrollOffset = 0)
-                } else {
-                    val listIdx = if (bookTitle.isNotBlank()) rIdx + 1 else rIdx
-                    listState.animateScrollToItem(index = listIdx, scrollOffset = centerOffset)
-                }
+                listState.animateScrollToItem(index = rIdx, scrollOffset = centerOffset)
             }
         }
     }
@@ -799,16 +816,16 @@ internal fun AppleBooksParagraphModeView(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                            .clipToBounds(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         page?.blocks?.forEachIndexed { bIdx, block ->
                             val slot = spreadSlotByPageBlock[pageIdx to bIdx]
                             val isFocused = slot != null && slot.flatIdx == safeSpreadPos
                             val targetAlpha = when {
-                                block is RenderBlock.ImageBlock -> if (pageIdx == activeSpreadSlot.pageIdx) 0.96f else 0.38f
+                                block is RenderBlock.ImageBlock -> if (pageIdx == activeSpreadSlot.pageIdx) 0.96f else 0.35f
                                 isFocused -> 1f
-                                else -> 0.44f
+                                else -> 0.24f
                             }
                             val animAlpha by animateFloatAsState(
                                 targetValue = targetAlpha,
@@ -816,24 +833,15 @@ internal fun AppleBooksParagraphModeView(
                                 label = "paraSpreadAlpha"
                             )
                             val cardBg by animateColorAsState(
-                                targetValue = if (isFocused) theme.accent.copy(alpha = if (theme.isDark) 0.13f else 0.09f) else Color.Transparent,
+                                targetValue = if (isFocused) theme.accent.copy(alpha = if (theme.isDark) 0.12f else 0.08f) else Color.Transparent,
                                 animationSpec = tween(220),
                                 label = "paraSpreadBg"
                             )
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(cardBg)
-                                    .drawBehind {
-                                        if (isFocused) {
-                                            drawRect(
-                                                color = theme.accent,
-                                                topLeft = Offset.Zero,
-                                                size = Size(3.dp.toPx(), size.height)
-                                            )
-                                        }
-                                    }
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -846,33 +854,45 @@ internal fun AppleBooksParagraphModeView(
                                         }
                                     }
                                     .padding(
-                                        start = if (isFocused) 12.dp else 4.dp,
-                                        end = if (isFocused) 10.dp else 4.dp,
-                                        top = if (isFocused) 9.dp else 3.dp,
-                                        bottom = if (isFocused) 9.dp else 3.dp
+                                        horizontal = if (isFocused) 8.dp else 2.dp,
+                                        vertical = if (isFocused) 8.dp else 2.dp
                                     )
-                                    .alpha(animAlpha)
+                                    .alpha(animAlpha),
+                                verticalAlignment = Alignment.Top
                             ) {
-                                RenderDocumentBlockItem(
-                                    block = block,
-                                    highlightQuery = highlightQuery,
-                                    prefs = prefs,
-                                    translationMode = translationMode,
-                                    theme = theme,
-                                    fontSizeSp = if (isFocused) spreadFontSizeSp + 0.3f else spreadFontSizeSp,
-                                    lineHeightMult = lineHeightMult,
-                                    fontFamily = fontFamily,
-                                    boldText = boldText,
-                                    justifyText = justifyText,
-                                    onTapText = {
-                                        if (slot != null && slot.flatIdx != safeSpreadPos) {
-                                            focusedSpreadPos = slot.flatIdx
-                                        } else {
-                                            onToggleControls()
-                                        }
-                                    },
-                                    onTapImage = onTapImage
-                                )
+                                if (isFocused) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 3.dp, end = 6.dp)
+                                            .width(2.5.dp)
+                                            .height(20.dp)
+                                            .clip(CircleShape)
+                                            .background(theme.accent)
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    RenderDocumentBlockItem(
+                                        block = block,
+                                        highlightQuery = highlightQuery,
+                                        prefs = prefs,
+                                        translationMode = translationMode,
+                                        theme = theme,
+                                        fontSizeSp = if (isFocused) spreadFontSizeSp + 0.3f else spreadFontSizeSp,
+                                        lineHeightMult = lineHeightMult,
+                                        fontFamily = fontFamily,
+                                        boldText = boldText,
+                                        justifyText = justifyText,
+                                        onTapText = {
+                                            if (slot != null && slot.flatIdx != safeSpreadPos) {
+                                                focusedSpreadPos = slot.flatIdx
+                                            } else {
+                                                onToggleControls()
+                                            }
+                                        },
+                                        onTapImage = onTapImage,
+                                        maxImageHeightDp = maxImageHeightDp
+                                    )
+                                }
                             }
                         }
                     }
@@ -885,7 +905,7 @@ internal fun AppleBooksParagraphModeView(
                     rightFooter = rightFooter,
                     theme = theme,
                     outerMarginDp = outerMarginDp,
-                    bottomPaddingDp = if (controlsVisible) 184.dp else 76.dp,
+                    bottomPaddingDp = 76.dp,
                     leftContent = { SpreadPageBlocks(lIdx, leftPage) },
                     rightContent = { SpreadPageBlocks(rIdx, rightPage) }
                 )
@@ -897,47 +917,17 @@ internal fun AppleBooksParagraphModeView(
                 contentPadding = PaddingValues(
                     start = horizontalMarginDp,
                     end = horizontalMarginDp,
-                    top = 18.dp,
-                    bottom = if (controlsVisible) 204.dp else 104.dp
+                    top = 36.dp,
+                    bottom = 116.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                if (bookTitle.isNotBlank()) {
-                    item(key = "para_editorial_header") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        ) {
-                            if (!chapterSubtitle.isNullOrBlank()) {
-                                Text(
-                                    text = chapterSubtitle.uppercase(),
-                                    fontSize = 11.5.sp,
-                                    letterSpacing = 1.6.sp,
-                                    fontFamily = fontFamily,
-                                    color = theme.secondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(bottom = 4.dp)
-                                )
-                            }
-                            Text(
-                                text = bookTitle,
-                                fontSize = (fontSizeSp + 5f).coerceIn(20f, 28f).sp,
-                                lineHeight = ((fontSizeSp + 5f).coerceIn(20f, 28f) * 1.32f).sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = fontFamily,
-                                color = theme.text
-                            )
-                        }
-                    }
-                }
                 itemsIndexed(renderBlocks, key = { idx, _ -> "para_mode_$idx" }) { idx, block ->
                     val isFocused = idx == focusedRenderIdx
                     val targetAlpha = when {
-                        block is RenderBlock.ImageBlock -> if (kotlin.math.abs(idx - focusedRenderIdx) <= 1) 1f else 0.42f
+                        block is RenderBlock.ImageBlock -> if (kotlin.math.abs(idx - focusedRenderIdx) <= 1) 1f else 0.35f
                         isFocused -> 1f
-                        else -> 0.48f
+                        else -> 0.22f
                     }
                     val animatedAlpha by animateFloatAsState(
                         targetValue = targetAlpha,
@@ -946,7 +936,7 @@ internal fun AppleBooksParagraphModeView(
                     )
                     val cardBg by animateColorAsState(
                         targetValue = if (isFocused && block is RenderBlock.TextBlock) {
-                            theme.accent.copy(alpha = if (theme.isDark) 0.13f else 0.09f)
+                            theme.accent.copy(alpha = if (theme.isDark) 0.11f else 0.07f)
                         } else {
                             Color.Transparent
                         },
@@ -955,20 +945,11 @@ internal fun AppleBooksParagraphModeView(
                     )
 
                     val textPos = if (block is RenderBlock.TextBlock) textRenderIndices.indexOf(idx) else -1
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(cardBg)
-                            .drawBehind {
-                                if (isFocused && block is RenderBlock.TextBlock) {
-                                    drawRect(
-                                        color = theme.accent,
-                                        topLeft = Offset.Zero,
-                                        size = Size(3.dp.toPx(), size.height)
-                                    )
-                                }
-                            }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -984,40 +965,51 @@ internal fun AppleBooksParagraphModeView(
                                 }
                             }
                             .padding(
-                                start = if (isFocused && block is RenderBlock.TextBlock) 16.dp else 10.dp,
-                                end = if (isFocused && block is RenderBlock.TextBlock) 14.dp else 10.dp,
-                                top = if (isFocused && block is RenderBlock.TextBlock) 13.dp else 6.dp,
-                                bottom = if (isFocused && block is RenderBlock.TextBlock) 13.dp else 6.dp
+                                horizontal = if (isFocused && block is RenderBlock.TextBlock) 14.dp else 4.dp,
+                                vertical = if (isFocused && block is RenderBlock.TextBlock) 12.dp else 4.dp
                             )
-                            .alpha(animatedAlpha)
+                            .alpha(animatedAlpha),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        RenderDocumentBlockItem(
-                            block = block,
-                            highlightQuery = highlightQuery,
-                            prefs = prefs,
-                            translationMode = translationMode,
-                            theme = theme,
-                            fontSizeSp = if (isFocused) fontSizeSp + 0.3f else fontSizeSp,
-                            lineHeightMult = lineHeightMult,
-                            fontFamily = fontFamily,
-                            boldText = boldText,
-                            justifyText = justifyText,
-                            onTapText = {
-                                if (textPos >= 0 && textPos != safeFocusedPos) {
-                                    focusedPos = textPos
-                                } else {
-                                    onToggleControls()
-                                }
-                            },
-                            onTapImage = onTapImage
-                        )
+                        if (isFocused && block is RenderBlock.TextBlock) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 4.dp, end = 10.dp)
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .clip(CircleShape)
+                                    .background(theme.accent)
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            RenderDocumentBlockItem(
+                                block = block,
+                                highlightQuery = highlightQuery,
+                                prefs = prefs,
+                                translationMode = translationMode,
+                                theme = theme,
+                                fontSizeSp = if (isFocused) fontSizeSp + 0.5f else fontSizeSp,
+                                lineHeightMult = lineHeightMult,
+                                fontFamily = fontFamily,
+                                boldText = boldText,
+                                justifyText = justifyText,
+                                onTapText = {
+                                    if (textPos >= 0 && textPos != safeFocusedPos) {
+                                        focusedPos = textPos
+                                    } else {
+                                        onToggleControls()
+                                    }
+                                },
+                                onTapImage = onTapImage
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Apple Books floating paragraph stepper pill (shown in distraction-free mode when bottom sheet is hidden)
-        if (activeTotal > 0 && !controlsVisible) {
+        // Apple Books floating paragraph stepper pill
+        if (activeTotal > 0) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = theme.pillBg,
@@ -1154,7 +1146,8 @@ internal fun AppleBooksLineGuideView(
     bookTitle: String = "",
     chapterSubtitle: String? = null,
     outerMarginDp: Dp = 14.dp,
-    spreadFontSizeSp: Float = fontSizeSp
+    spreadFontSizeSp: Float = fontSizeSp,
+    maxImageHeightDp: Dp = 460.dp
 ) {
     val highlightColor = remember(highlightColorArgb) { Color(highlightColorArgb) }
     val density = LocalDensity.current
@@ -1346,7 +1339,7 @@ internal fun AppleBooksLineGuideView(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                            .clipToBounds(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         page?.blocks?.forEachIndexed { bIdx, block ->
@@ -1370,7 +1363,8 @@ internal fun AppleBooksLineGuideView(
                                         boldText = boldText,
                                         justifyText = justifyText,
                                         onTapText = onToggleControls,
-                                        onTapImage = onTapImage
+                                        onTapImage = onTapImage,
+                                        maxImageHeightDp = maxImageHeightDp
                                     )
                                 }
                             } else if (block is RenderBlock.TextBlock) {
@@ -1948,9 +1942,19 @@ internal fun AppleBooksFastReadModeView(
     bookTitle: String = "",
     chapterSubtitle: String? = null,
     outerMarginDp: Dp = 14.dp,
-    spreadFontSizeSp: Float = fontSizeSp
+    spreadFontSizeSp: Float = fontSizeSp,
+    onChromeHeightMeasured: ((Int) -> Unit)? = null
 ) {
     val highlightColor = remember(highlightColorArgb) { Color(highlightColorArgb) }
+    val density = LocalDensity.current
+    val outerVerticalPadPx = remember(density) { with(density) { 20.dp.roundToPx() } }
+    var topChromePx by remember { mutableIntStateOf(0) }
+    var bottomChromePx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(topChromePx, bottomChromePx, outerVerticalPadPx) {
+        if (topChromePx > 0 && bottomChromePx > 0) {
+            onChromeHeightMeasured?.invoke(topChromePx + bottomChromePx + outerVerticalPadPx)
+        }
+    }
     val spreadSlots = remember(pages) { buildSpreadTextSlots(pages) }
     val spreadSlotByPageBlock = remember(spreadSlots) {
         spreadSlots.associateBy { it.pageIdx to it.blockIdxInPage }
@@ -2053,129 +2057,136 @@ internal fun AppleBooksFastReadModeView(
             .padding(horizontal = if (useSpread) 8.dp else 18.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Sub-mode pill switcher: Spotlight RSVP vs Guided Bionic Pacer
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = theme.surface,
-            border = BorderStroke(0.75.dp, theme.divider)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { if (it.height > 0) topChromePx = it.height }
         ) {
-            Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                FastReadSubStyle.entries.forEach { st ->
-                    val active = st == subStyle
-                    val pillColor by animateColorAsState(
-                        targetValue = if (active) highlightColor else Color.Transparent,
-                        animationSpec = tween(220),
-                        label = "fastSubBg"
-                    )
-                    Surface(
-                        onClick = { onSubStyleChange(st) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = pillColor
-                    ) {
-                        Text(
-                            text = stringResource(st.labelRes),
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) Color.White else theme.secondary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        // Inline Annotation Color Swatches + Surrounding Blur Toggle + Double-Page Spread Toggle
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = theme.surface.copy(alpha = 0.86f),
-            border = BorderStroke(0.75.dp, theme.divider)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            // Sub-mode pill switcher: Spotlight RSVP vs Guided Bionic Pacer
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = theme.surface,
+                border = BorderStroke(0.75.dp, theme.divider)
             ) {
-                READER_HIGHLIGHT_SWATCHES.forEach { argb ->
-                    val swatch = Color(argb)
-                    val selected = argb == highlightColorArgb
-                    val scale by animateFloatAsState(
-                        targetValue = if (selected) 1.18f else 1f,
-                        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
-                        label = "frSwatchScale"
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                            }
-                            .clip(CircleShape)
-                            .background(swatch)
-                            .border(
-                                width = if (selected) 2.dp else 0.75.dp,
-                                color = if (selected) Color.White else theme.divider,
-                                shape = CircleShape
-                            )
-                            .clickable { onHighlightColorChange(argb) }
-                    ) {
-                        if (selected) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(11.dp)
+                Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FastReadSubStyle.entries.forEach { st ->
+                        val active = st == subStyle
+                        val pillColor by animateColorAsState(
+                            targetValue = if (active) highlightColor else Color.Transparent,
+                            animationSpec = tween(220),
+                            label = "fastSubBg"
+                        )
+                        Surface(
+                            onClick = { onSubStyleChange(st) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = pillColor
+                        ) {
+                            Text(
+                                text = stringResource(st.labelRes),
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) Color.White else theme.secondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }
                     }
                 }
+            }
 
-                Box(modifier = Modifier.width(1.dp).height(16.dp).background(theme.divider))
+            Spacer(Modifier.height(8.dp))
 
-                Surface(
-                    onClick = { onBlurSurroundingChange(!blurSurrounding) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (blurSurrounding) highlightColor.copy(alpha = 0.18f) else Color.Transparent,
-                    border = BorderStroke(
-                        width = 0.75.dp,
-                        color = if (blurSurrounding) highlightColor else theme.divider
-                    )
+            // Inline Annotation Color Swatches + Surrounding Blur Toggle + Double-Page Spread Toggle
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = theme.surface.copy(alpha = 0.86f),
+                border = BorderStroke(0.75.dp, theme.divider)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (blurSurrounding) Icons.Default.BlurOn else Icons.Default.BlurOff,
-                            contentDescription = stringResource(R.string.doc_surrounding_blur),
-                            tint = if (blurSurrounding) highlightColor else theme.secondary,
-                            modifier = Modifier.size(14.dp)
+                    READER_HIGHLIGHT_SWATCHES.forEach { argb ->
+                        val swatch = Color(argb)
+                        val selected = argb == highlightColorArgb
+                        val scale by animateFloatAsState(
+                            targetValue = if (selected) 1.18f else 1f,
+                            animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                            label = "frSwatchScale"
                         )
-                        Text(
-                            text = stringResource(R.string.doc_surrounding_blur_short),
-                            fontSize = 11.sp,
-                            fontWeight = if (blurSurrounding) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (blurSurrounding) highlightColor else theme.secondary
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .clip(CircleShape)
+                                .background(swatch)
+                                .border(
+                                    width = if (selected) 2.dp else 0.75.dp,
+                                    color = if (selected) Color.White else theme.divider,
+                                    shape = CircleShape
+                                )
+                                .clickable { onHighlightColorChange(argb) }
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.width(1.dp).height(16.dp).background(theme.divider))
+
+                    Surface(
+                        onClick = { onBlurSurroundingChange(!blurSurrounding) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (blurSurrounding) highlightColor.copy(alpha = 0.18f) else Color.Transparent,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = if (blurSurrounding) highlightColor else theme.divider
+                        )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (blurSurrounding) Icons.Default.BlurOn else Icons.Default.BlurOff,
+                                contentDescription = stringResource(R.string.doc_surrounding_blur),
+                                tint = if (blurSurrounding) highlightColor else theme.secondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.doc_surrounding_blur_short),
+                                fontSize = 11.sp,
+                                fontWeight = if (blurSurrounding) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (blurSurrounding) highlightColor else theme.secondary
+                            )
+                        }
+                    }
+
+                    if (onDoublePageSpreadChange != null) {
+                        AssistDoublePageToggleChip(
+                            doublePageSpread = doublePageSpread,
+                            accent = highlightColor,
+                            theme = theme,
+                            onToggle = { onDoublePageSpreadChange(!doublePageSpread) }
                         )
                     }
                 }
-
-                if (onDoublePageSpreadChange != null) {
-                    AssistDoublePageToggleChip(
-                        doublePageSpread = doublePageSpread,
-                        accent = highlightColor,
-                        theme = theme,
-                        onToggle = { onDoublePageSpreadChange(!doublePageSpread) }
-                    )
-                }
             }
-        }
 
-        Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(8.dp))
+        }
 
         // Main focal reading stage with smooth animated switch between RSVP and Guided Fast Read
         AnimatedContent(
@@ -2296,7 +2307,7 @@ internal fun AppleBooksFastReadModeView(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                                .clipToBounds(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             activePage?.blocks?.forEachIndexed { bIdx, block ->
@@ -2494,7 +2505,7 @@ internal fun AppleBooksFastReadModeView(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                                .clipToBounds(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             page?.blocks?.forEachIndexed { bIdx, block ->
@@ -2584,7 +2595,12 @@ internal fun AppleBooksFastReadModeView(
         }
 
         // Progress bar + remaining time
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { if (it.height > 0) bottomChromePx = it.height },
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
