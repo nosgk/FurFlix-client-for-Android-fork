@@ -66,17 +66,25 @@ object CloudflareSilentVerifier {
     /** 首帧到求解器启动之间的稳定期（视口定尺寸后再探测 rect 才可信） */
     private const val SOLVER_START_DELAY_MS = 400L
 
-    private class Session(val webView: WebView, val container: FrameLayout) {
+    /** decorView.post 挂载超时兜底：若 Activity 销毁/窗口分离导致 post 永不执行，避免 active 永久悬挂 */
+    private const val ATTACH_WATCHDOG_MS = 3_000L
+
+    private class Session(
+        val webView: WebView,
+        val container: FrameLayout,
+        val hostActivityRef: java.lang.ref.WeakReference<android.app.Activity>
+    ) {
         var settled = false
         var completed = false
+        var attached = false
         var solver: CloudflareAutoSolver? = null
+        var startSolverRunnable: Runnable? = null
     }
 
     /**
      * 当前静默会话。@SuppressLint("StaticFieldLeak") 是有意为之：
-     * 生命周期由 [start]/[cancelActive]/[teardown] 三点式严格管理，每个会话在
-     * 通过、失败或取消任一分支都会 destroy WebView 并清空此引用；最长存活
-     * [TIMEOUT_MS]（控件登台后 36s）。用 Application context 构建，不持有 Activity。
+     * 生命周期由 [start]/[cancelActive]/[onActivityDestroyed]/[teardown] 严格管理，每个会话在
+     * 通过、失败、取消或宿主 Activity 销毁任一分支都会立即销毁 WebView 并清空此引用。
      */
     @android.annotation.SuppressLint("StaticFieldLeak")
     @Volatile
@@ -88,6 +96,20 @@ object CloudflareSilentVerifier {
     fun start(context: Context, url: String) {
         val appContext = context.applicationContext
         mainHandler.post { begin(appContext, url) }
+    }
+
+    /** 宿主 Activity 销毁时立即拆离并释放静默验证 WebView，防止静态会话泄漏已销毁 Activity。 */
+    fun onActivityDestroyed(activity: android.app.Activity) {
+        val task = Runnable {
+            val session = active ?: return@Runnable
+            if (session.hostActivityRef.get() === activity) {
+                session.settled = true
+                session.solver?.stop()
+                teardown(session)
+                AppLog.info("CFSilent", "Host activity destroyed during silent verification; torn down cleanly")
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run() else mainHandler.post(task)
     }
 
     /**
@@ -109,10 +131,19 @@ object CloudflareSilentVerifier {
     private fun teardown(session: Session) {
         mainHandler.removeCallbacksAndMessages(session)
         session.solver?.stop()
+        session.solver = null
         if (active === session) active = null
         val wv = session.webView
+        session.startSolverRunnable?.let { runCatching { wv.removeCallbacks(it) } }
+        session.startSolverRunnable = null
         runCatching { wv.stopLoading() }
+        runCatching { wv.onPause() }
+        runCatching { wv.webChromeClient = null }
+        runCatching { wv.webViewClient = WebViewClient() }
+        runCatching { wv.loadUrl("about:blank") }
+        runCatching { wv.removeAllViews() }
         (wv.parent as? ViewGroup)?.removeView(wv)
+        session.container.removeAllViews()
         (session.container.parent as? ViewGroup)?.removeView(session.container)
         runCatching { wv.destroy() }
     }
@@ -124,7 +155,7 @@ object CloudflareSilentVerifier {
             return
         }
         val activity = com.furay.app.data.lifecycle.AppLifecycleTracker.currentActivity(appContext)
-        if (activity == null || activity.isFinishing || activity.window == null) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || activity.window == null) {
             // 无前台窗口可挂载：静默路径不可用，直接升级（不白等 22s）
             AppLog.info("CFSilent", "No foreground window for silent verification — promoting")
             CloudflareGate.promoteToInteractive()
@@ -139,7 +170,7 @@ object CloudflareSilentVerifier {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val webView = WebView(appContext)
-        val session = Session(webView, container)
+        val session = Session(webView, container, java.lang.ref.WeakReference(activity))
         active = session
 
         fun settle(passed: Boolean) {
@@ -176,7 +207,11 @@ object CloudflareSilentVerifier {
                 AppLog.info("CFSilent", "challenge PASSED silently (cf_chl_rc_ni=${rcNi ?: "n/a"})")
                 CloudflareGate.resolve()
             }
-            Handler(Looper.getMainLooper()).postDelayed({ complete("") }, UA_READ_FALLBACK_MS)
+            mainHandler.postAtTime(
+                { complete("") },
+                session,
+                android.os.SystemClock.uptimeMillis() + UA_READ_FALLBACK_MS
+            )
             runCatching {
                 webView.evaluateJavascript("(function(){return navigator.userAgent||'';})()") { raw ->
                     complete(raw?.removeSurrounding("\"")?.trim().orEmpty())
@@ -270,10 +305,31 @@ object CloudflareSilentVerifier {
         }
         webView.webChromeClient = WebChromeClient()
 
+        // 看门狗：若 decorView.post 因 Activity 提前销毁/分离未执行，超时自动清理并升级
+        mainHandler.postAtTime(
+            {
+                if (!session.settled && !session.attached) {
+                    AppLog.warning("CFSilent", "Silent WebView attach timed out; tearing down")
+                    settle(passed = false)
+                }
+            },
+            session,
+            android.os.SystemClock.uptimeMillis() + ATTACH_WATCHDOG_MS
+        )
+
         // 先 attach（全屏、decorView 底层）再 loadUrl：渲染器只有挂到窗口才执行 JS
-        activity.window.decorView.post {
+        val posted = activity.window.decorView.post {
             if (session.settled) return@post
-            val decor = activity.window.decorView as? ViewGroup ?: return@post
+            val host = session.hostActivityRef.get()
+            if (host == null || host.isFinishing || host.isDestroyed || host.window == null) {
+                settle(passed = false)
+                return@post
+            }
+            val decor = host.window.decorView as? ViewGroup ?: run {
+                settle(passed = false)
+                return@post
+            }
+            session.attached = true
             // 插到 index 0：内容页全部盖在它上面，用户不可见
             decor.addView(
                 container,
@@ -292,10 +348,12 @@ object CloudflareSilentVerifier {
             )
             webView.requestFocus()
             webView.loadUrl(url)
-            webView.postDelayed(
-                { if (!session.settled) solver.start() },
-                SOLVER_START_DELAY_MS
-            )
+            val startRunnable = Runnable { if (!session.settled) solver.start() }
+            session.startSolverRunnable = startRunnable
+            webView.postDelayed(startRunnable, SOLVER_START_DELAY_MS)
+        }
+        if (!posted) {
+            settle(passed = false)
         }
     }
 }

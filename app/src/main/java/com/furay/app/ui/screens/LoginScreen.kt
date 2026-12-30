@@ -127,6 +127,15 @@ fun LoginContent(
     var isPageReady by remember { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
     var loginWebView by remember { mutableStateOf<WebView?>(null) }
+    val loginPollHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val loginContentDisposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            loginContentDisposed.set(true)
+            loginPollHandler.removeCallbacksAndMessages(null)
+            loginWebView = null
+        }
+    }
     // 连接/验证状态文案在组合层解析成值，回调里只捕获结果（lint 口径）
     val statusConnecting = stringResource(R.string.login_status_connecting)
     val statusWaiting = stringResource(R.string.login_status_waiting)
@@ -308,10 +317,16 @@ fun LoginContent(
                                     return 'NO_SUBMIT';
                                 })();
                             """.trimIndent()
-                            Log.d("FurayLogin", "User clicked Sign In. Injecting script...")
-                            tryInject(loginWebView, js, 5, 800) { result ->
+                            tryInject(
+                                webView = loginWebView,
+                                handler = loginPollHandler,
+                                isDisposed = { loginContentDisposed.get() },
+                                js = js,
+                                retriesLeft = 5,
+                                delayMs = 800
+                            ) { result ->
+                                if (loginContentDisposed.get()) return@tryInject
                                 val r = result?.removeSurrounding("\"")?.trim() ?: ""
-                                Log.d("FurayLogin", "Invisible WebView inject result: $r")
                                 if (r == "FORM_NOT_FOUND" || r == "PAGE_NOT_READY") {
                                     isLoggingIn = false
                                     showWebLogin = true
@@ -319,8 +334,12 @@ fun LoginContent(
                                     isLoggingIn = false
                                     errorMessage = errorFormNotReady
                                 } else if (r == "SUBMITTED") {
-                                    pollPostSubmit(loginWebView) { state ->
-                                        Log.d("FurayLogin", "Post-submit state: $state")
+                                    pollPostSubmit(
+                                        view = loginWebView,
+                                        handler = loginPollHandler,
+                                        isDisposed = { loginContentDisposed.get() }
+                                    ) { state ->
+                                        if (loginContentDisposed.get()) return@pollPostSubmit
                                         if (state == "CHALLENGE" || state == "ERROR" || state == "TIMEOUT") {
                                             isLoggingIn = false
                                             showWebLogin = true
@@ -437,6 +456,18 @@ fun LoginContent(
         }
 }
 
+private fun destroyLoginWebView(webView: WebView) {
+    runCatching { webView.stopLoading() }
+    runCatching { webView.onPause() }
+    runCatching { webView.webChromeClient = null }
+    runCatching { webView.webViewClient = WebViewClient() }
+    runCatching { webView.loadUrl("about:blank") }
+    runCatching { webView.clearHistory() }
+    runCatching { webView.removeAllViews() }
+    runCatching { (webView.parent as? android.view.ViewGroup)?.removeView(webView) }
+    runCatching { webView.destroy() }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun HybridLoginWebView(
@@ -449,16 +480,26 @@ private fun HybridLoginWebView(
     statusWaiting: String,
     statusChallenge: String,
     statusTimeout: String,
-    webViewRef: (WebView) -> Unit
+    webViewRef: (WebView?) -> Unit
 ) {
     var hasDetected by remember { mutableStateOf(false) }
     var pageLoaded by remember { mutableStateOf(false) }
+    val pollHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val disposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     val onDetectRef = rememberUpdatedState(onLoginDetected)
     val onChallengeRef = rememberUpdatedState(onChallengeDetected)
 
+    DisposableEffect(Unit) {
+        onDispose {
+            disposed.set(true)
+            pollHandler.removeCallbacksAndMessages(null)
+            webViewRef(null)
+        }
+    }
+
     fun checkLogin(view: WebView?, url: String?) {
-        if (hasDetected) return
+        if (hasDetected || disposed.get()) return
 
         val cm = CookieManager.getInstance()
         val c1 = cm.getCookie("https://furaffinity.net") ?: ""
@@ -476,7 +517,7 @@ private fun HybridLoginWebView(
             val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
             val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
             fun deliver(uname: String, jsUa: String) {
-                if (!delivered.compareAndSet(false, true)) return
+                if (disposed.get() || !delivered.compareAndSet(false, true)) return
                 if (appCtx != null) {
                     com.furay.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
                     com.furay.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
@@ -484,7 +525,7 @@ private fun HybridLoginWebView(
                 onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
             }
             if (view != null) {
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ deliver("", "") }, 600L)
+                pollHandler.postDelayed({ deliver("", "") }, 600L)
                 view.evaluateJavascript(
                     """
                     (function() {
@@ -537,15 +578,18 @@ private fun HybridLoginWebView(
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        if (disposed.get()) return
                         checkLogin(view, url)
                         if (!pageLoaded) {
                             pageLoaded = true
                             onStatusUpdate(statusWaiting)
                             if (view != null) {
                                 pollForForm(
-                                    view,
-                                    onPageReady,
-                                    onStatusUpdate,
+                                    view = view,
+                                    handler = pollHandler,
+                                    isDisposed = { disposed.get() },
+                                    onReady = onPageReady,
+                                    onStatusUpdate = onStatusUpdate,
                                     onChallengeDetected = { onChallengeRef.value() },
                                     statusWaiting = statusWaiting,
                                     statusChallenge = statusChallenge,
@@ -556,28 +600,33 @@ private fun HybridLoginWebView(
                     }
 
                     override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
-                        onError(description ?: "unknown")
+                        if (!disposed.get()) onError(description ?: "unknown")
                     }
                 }
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         super.onProgressChanged(view, newProgress)
-                        if (newProgress >= 90) checkLogin(view, view?.url)
+                        if (!disposed.get() && newProgress >= 90) checkLogin(view, view?.url)
                     }
                 }
 
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
                 loadUrl("https://www.furaffinity.net/login/")
             }.also { webViewRef(it) }
+        },
+        onRelease = { wv ->
+            disposed.set(true)
+            pollHandler.removeCallbacksAndMessages(null)
+            webViewRef(null)
+            destroyLoginWebView(wv)
         }
     )
 }
 
 private fun pollForForm(
     view: WebView,
+    handler: android.os.Handler,
+    isDisposed: () -> Boolean,
     onReady: () -> Unit,
     onStatusUpdate: (String) -> Unit,
     onChallengeDetected: () -> Unit,
@@ -586,13 +635,14 @@ private fun pollForForm(
     statusTimeout: String,
     attempt: Int = 0
 ) {
+    if (isDisposed()) return
     val maxAttempts = 25
 
     view.evaluateJavascript(
         "(function(){if(document.readyState!=='complete')return'LOADING';var u=document.querySelector('input[name=\"name\"]');var p=document.querySelector('input[name=\"pass\"]');if(u&&p)return'READY';var t=(document.title||'').toLowerCase();if(t.indexOf('just a moment')>=0||t.indexOf('checking')>=0)return'CHALLENGE';return'WAITING';})();"
     ) { result ->
+        if (isDisposed()) return@evaluateJavascript
         val r = result?.removeSurrounding("\"")?.trim() ?: ""
-        Log.d("FurayLogin", "pollForForm attempt $attempt: result=$r")
         when {
             r == "READY" -> onReady()
             r == "CHALLENGE" -> {
@@ -607,17 +657,21 @@ private fun pollForForm(
             }
             else -> {
                 onStatusUpdate(statusWaiting)
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    pollForForm(
-                        view,
-                        onReady,
-                        onStatusUpdate,
-                        onChallengeDetected,
-                        statusWaiting,
-                        statusChallenge,
-                        statusTimeout,
-                        attempt + 1
-                    )
+                handler.postDelayed({
+                    if (!isDisposed()) {
+                        pollForForm(
+                            view = view,
+                            handler = handler,
+                            isDisposed = isDisposed,
+                            onReady = onReady,
+                            onStatusUpdate = onStatusUpdate,
+                            onChallengeDetected = onChallengeDetected,
+                            statusWaiting = statusWaiting,
+                            statusChallenge = statusChallenge,
+                            statusTimeout = statusTimeout,
+                            attempt = attempt + 1
+                        )
+                    }
                 }, 1000)
             }
         }
@@ -626,21 +680,27 @@ private fun pollForForm(
 
 private fun pollPostSubmit(
     view: WebView?,
+    handler: android.os.Handler,
+    isDisposed: () -> Boolean,
     attempt: Int = 0,
     onResult: (String) -> Unit
 ) {
+    if (isDisposed()) return
     if (view == null || attempt > 25) { // ~12.5s timeout
         onResult("TIMEOUT")
         return
     }
     val js = "(function(){var t=(document.title||'').toLowerCase();if(t.indexOf('just a moment')>=0||t.indexOf('checking')>=0||t.indexOf('cloudflare')>=0)return'CHALLENGE';var b=document.body.innerText.toLowerCase();if(b.indexOf('incorrect username or password')>=0||b.indexOf('invalid login')>=0)return'ERROR';var u=document.querySelector('a[href*=\"/user/\"]');if(u)return'SUCCESS';return'WAITING';})();"
     view.evaluateJavascript(js) { result ->
+        if (isDisposed()) return@evaluateJavascript
         val r = result?.removeSurrounding("\"")?.trim() ?: ""
         if (r == "CHALLENGE" || r == "ERROR" || r == "SUCCESS") {
             onResult(r)
         } else {
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                pollPostSubmit(view, attempt + 1, onResult)
+            handler.postDelayed({
+                if (!isDisposed()) {
+                    pollPostSubmit(view, handler, isDisposed, attempt + 1, onResult)
+                }
             }, 500)
         }
     }
@@ -649,22 +709,26 @@ private fun pollPostSubmit(
 
 private fun tryInject(
     webView: WebView?,
+    handler: android.os.Handler,
+    isDisposed: () -> Boolean,
     js: String,
     retriesLeft: Int,
     delayMs: Long,
     onResult: (String?) -> Unit
 ) {
+    if (isDisposed()) return
     if (webView == null || retriesLeft <= 0) {
-        Log.d("FurayLogin", "tryInject failed: webView=$webView, retriesLeft=$retriesLeft")
         onResult(null)
         return
     }
     webView.evaluateJavascript(js) { result ->
+        if (isDisposed()) return@evaluateJavascript
         val r = result?.removeSurrounding("\"")?.trim() ?: ""
-        Log.d("FurayLogin", "tryInject check (retriesLeft=$retriesLeft): $r")
         if (r == "FORM_NOT_FOUND" && retriesLeft > 1) {
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                tryInject(webView, js, retriesLeft - 1, delayMs, onResult)
+            handler.postDelayed({
+                if (!isDisposed()) {
+                    tryInject(webView, handler, isDisposed, js, retriesLeft - 1, delayMs, onResult)
+                }
             }, delayMs)
         } else {
             onResult(result)
@@ -683,15 +747,25 @@ private fun FaLoginWebView(
     var hasDetected by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     val onDetectRef = rememberUpdatedState(onLoginDetected)
+    val injectHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val disposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     var hasInjected by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            disposed.set(true)
+            injectHandler.removeCallbacksAndMessages(null)
+            webView = null
+        }
+    }
 
     // overlay 文案在组合层解析为值，注入脚本捕获结果（lint 口径）
     val safeOverlayTitle = overlayTitle.replace("'", "\\'")
     val safeOverlayDesc = overlayDesc.replace("'", "\\'")
 
     LaunchedEffect(webView, initialCredentials) {
-        if (hasInjected) return@LaunchedEffect
+        if (hasInjected || disposed.get()) return@LaunchedEffect
         val creds = initialCredentials ?: return@LaunchedEffect
         val wv = webView ?: return@LaunchedEffect
         hasInjected = true
@@ -776,10 +850,14 @@ private fun FaLoginWebView(
                 return 'FILLED';
             })();
         """.trimIndent()
-        Log.d("FurayLogin", "WebLogin visible, injecting credentials...")
-        tryInject(wv, js, 60, 1000) { result ->
-            Log.d("FurayLogin", "WebLogin inject result: $result")
-        }
+        tryInject(
+            webView = wv,
+            handler = injectHandler,
+            isDisposed = { disposed.get() },
+            js = js,
+            retriesLeft = 60,
+            delayMs = 1000
+        ) { _ -> }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -797,7 +875,7 @@ private fun FaLoginWebView(
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                     fun checkWebLoginComplete(view: WebView?, pageUrl: String?) {
-                        if (hasDetected) return
+                        if (hasDetected || disposed.get()) return
                         if (pageUrl?.contains("/login") == true) return
                         val cm = CookieManager.getInstance()
                         val c1 = cm.getCookie("https://furaffinity.net") ?: ""
@@ -809,7 +887,7 @@ private fun FaLoginWebView(
                             val fallbackUa = runCatching { view?.settings?.userAgentString }.getOrNull().orEmpty()
                             val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
                             fun deliver(uname: String, jsUa: String) {
-                                if (!delivered.compareAndSet(false, true)) return
+                                if (disposed.get() || !delivered.compareAndSet(false, true)) return
                                 if (appCtx != null) {
                                     com.furay.app.data.remote.UserAgent.updateAndPersist(appCtx, jsUa.ifBlank { fallbackUa })
                                     com.furay.app.data.remote.FurSession.onCloudflareClearanceIssued(appCtx)
@@ -817,7 +895,7 @@ private fun FaLoginWebView(
                                 onDetectRef.value(allCookies, uname.ifEmpty { "Logged in" })
                             }
                             if (view != null) {
-                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ deliver("", "") }, 600L)
+                                injectHandler.postDelayed({ deliver("", "") }, 600L)
                                 view.evaluateJavascript(
                                     "(function(){var el=document.querySelector('a[href*=\"/user/\"]');var u=el?el.textContent.trim():'';return encodeURIComponent(u)+'|'+encodeURIComponent(navigator.userAgent||'');})();"
                                 ) { result ->
@@ -841,6 +919,7 @@ private fun FaLoginWebView(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                             super.onPageStarted(view, url, favicon)
+                            if (disposed.get()) return
                             // 旧页面的遮罩在导航瞬间清掉：若新页是挑战页，
                             // 必须让 CF 的验证 UI 完整可见可交互
                             view?.evaluateJavascript(
@@ -862,11 +941,17 @@ private fun FaLoginWebView(
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             super.onProgressChanged(view, newProgress)
-                            if (newProgress >= 50) checkWebLoginComplete(view, view?.url)
+                            if (!disposed.get() && newProgress >= 50) checkWebLoginComplete(view, view?.url)
                         }
                     }
                     loadUrl("https://www.furaffinity.net/login/")
                 }.also { webView = it }
+            },
+            onRelease = { wv ->
+                disposed.set(true)
+                injectHandler.removeCallbacksAndMessages(null)
+                if (webView === wv) webView = null
+                destroyLoginWebView(wv)
             }
         )
     }

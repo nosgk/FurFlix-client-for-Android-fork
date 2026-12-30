@@ -515,11 +515,12 @@ private suspend fun saveDocumentMediaImage(
     documentTitle: String,
     mediaNumber: Int
 ): String? = withContext(Dispatchers.IO) {
+    val appCtx = context.applicationContext
     val rawBytes: ByteArray = when {
         item.bytes != null && item.bytes.isNotEmpty() -> item.bytes
         !item.url.isNullOrBlank() -> {
             val cached = runCatching {
-                ImageLoaderFactory.getInstance(context)
+                ImageLoaderFactory.getInstance(appCtx)
                     .diskCache?.openSnapshot(item.url)?.let { snap ->
                         try {
                             FileSystem.SYSTEM.source(snap.data).buffer().use { it.readByteArray() }
@@ -533,7 +534,7 @@ private suspend fun saveDocumentMediaImage(
                     }
             }.getOrNull()
             cached?.takeIf { it.isNotEmpty() }
-                ?: FurRepository.getInstance(context).fetchSubmissionFile(item.url)
+                ?: FurRepository.getInstance(appCtx).fetchSubmissionFile(item.url)
                 ?: return@withContext null
         }
         else -> return@withContext null
@@ -550,7 +551,7 @@ private suspend fun saveDocumentMediaImage(
     val fileName = "Furay_${safeTitle}_img${mediaNumber}_$stamp.$ext"
 
     val folderPref = runCatching {
-        FurRepository.getInstance(context).downloadFolderFlow.first()
+        FurRepository.getInstance(appCtx).downloadFolderFlow.first()
     }.getOrDefault("")
     val target = DownloadManager.resolveTargetDirectory(
         folderPref = folderPref,
@@ -571,23 +572,23 @@ private suspend fun saveDocumentMediaImage(
                 put(MediaStore.MediaColumns.RELATIVE_PATH, target.relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = context.contentResolver.insert(collection, values) ?: return@withContext null
+            val uri = appCtx.contentResolver.insert(collection, values) ?: return@withContext null
             try {
-                context.contentResolver.openOutputStream(uri)?.use { os ->
+                appCtx.contentResolver.openOutputStream(uri)?.use { os ->
                     os.write(rawBytes)
                 } ?: run {
                     try {
-                        context.contentResolver.delete(uri, null, null)
+                        appCtx.contentResolver.delete(uri, null, null)
                     } catch (_: Exception) {
                         // 忽略回滚清理失败
                     }
                     return@withContext null
                 }
                 val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                context.contentResolver.update(uri, publish, null, null)
+                appCtx.contentResolver.update(uri, publish, null, null)
             } catch (_: Exception) {
                 try {
-                    context.contentResolver.delete(uri, null, null)
+                    appCtx.contentResolver.delete(uri, null, null)
                 } catch (_: Exception) {
                     // 忽略回滚清理失败
                 }
@@ -601,7 +602,7 @@ private suspend fun saveDocumentMediaImage(
             val destFile = File(dir, fileName)
             destFile.writeBytes(rawBytes)
             MediaScannerConnection.scanFile(
-                context,
+                appCtx,
                 arrayOf(destFile.absolutePath),
                 arrayOf(mime),
                 null

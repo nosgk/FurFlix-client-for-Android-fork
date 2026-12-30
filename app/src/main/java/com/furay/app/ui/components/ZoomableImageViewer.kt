@@ -232,11 +232,13 @@ fun ZoomableImageViewer(
                 }
             },
             success = success@{ state ->
-                // 拿可读的位图给 LOD 重采样用：走 Coil 官方的 Image→Bitmap 转换
-                // （BitmapPainter.image 在该 Compose 版本里是 private，取不到）
-                val bitmap: ImageBitmap? = runCatching {
-                    state.result.image.toBitmap().asImageBitmap()
-                }.getOrNull()
+                // 拿可读的位图给 LOD 重采样用：走 Coil 官方的 Image→Bitmap 转换，按 Image 实例缓存，
+                // 避免缩放/平移重组时反复分配全分辨率 Bitmap 造成内存抖动与 GC 尖峰
+                val bitmap: ImageBitmap? = remember(state.result.image) {
+                    runCatching {
+                        state.result.image.toBitmap().asImageBitmap()
+                    }.getOrNull()
+                }
                 if (bitmap == null) {
                     // 转换失败（如解码结果不是位图）：退回 Coil 自己的绘制，功能不受影响
                     SubcomposeAsyncImageContent()

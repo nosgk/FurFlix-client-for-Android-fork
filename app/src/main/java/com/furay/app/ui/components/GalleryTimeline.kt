@@ -55,7 +55,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 画廊快速拖动滚动条（时间线）+ 最后浏览位置记忆 + 视口优先统计调度（Module 2 & 3）。
@@ -220,20 +219,26 @@ fun lazyStaggeredHandle(state: LazyStaggeredGridState): GalleryScrollHandle = ob
  * 也能在 0ms 内把同一 (index, offsetPx, anchorId) 精确写回新列表；DataStore 承担冷启动持久化。
  */
 object SessionScrollMemory {
-    private val anchors = ConcurrentHashMap<String, GalleryScrollAnchor>()
+    private const val MAX_ANCHORS = 128
+    private val lock = Any()
+    private val anchors = object : LinkedHashMap<String, GalleryScrollAnchor>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, GalleryScrollAnchor>?
+        ): Boolean = size > MAX_ANCHORS
+    }
 
-    fun get(key: String): GalleryScrollAnchor? = anchors[key]
+    fun get(key: String): GalleryScrollAnchor? = synchronized(lock) { anchors[key] }
 
     fun put(key: String, anchor: GalleryScrollAnchor) {
-        anchors[key] = anchor
+        synchronized(lock) { anchors[key] = anchor }
     }
 
     fun clearKey(key: String) {
-        anchors.remove(key)
+        synchronized(lock) { anchors.remove(key) }
     }
 
     fun clearPrefix(prefix: String) {
-        anchors.keys.removeIf { it.startsWith(prefix) }
+        synchronized(lock) { anchors.keys.removeIf { it.startsWith(prefix) } }
     }
 }
 
@@ -245,19 +250,27 @@ object SessionScrollMemory {
 object DetailReturnSync {
     data class PendingDetailReturn(val initialPostId: String, val lastPostId: String)
 
-    private val records = ConcurrentHashMap<String, PendingDetailReturn>()
+    private const val MAX_RECORDS = 64
+    private val lock = Any()
+    private val records = object : LinkedHashMap<String, PendingDetailReturn>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, PendingDetailReturn>?
+        ): Boolean = size > MAX_RECORDS
+    }
 
     fun record(sourceKey: String, initialPostId: String, lastPostId: String) {
         if (sourceKey.isNotEmpty() && lastPostId.isNotEmpty()) {
-            records[sourceKey] = PendingDetailReturn(initialPostId, lastPostId)
+            synchronized(lock) {
+                records[sourceKey] = PendingDetailReturn(initialPostId, lastPostId)
+            }
         }
     }
 
     fun peek(sourceKey: String?): PendingDetailReturn? =
-        if (sourceKey.isNullOrEmpty()) null else records[sourceKey]
+        if (sourceKey.isNullOrEmpty()) null else synchronized(lock) { records[sourceKey] }
 
     fun clear(sourceKey: String?) {
-        if (!sourceKey.isNullOrEmpty()) records.remove(sourceKey)
+        if (!sourceKey.isNullOrEmpty()) synchronized(lock) { records.remove(sourceKey) }
     }
 }
 

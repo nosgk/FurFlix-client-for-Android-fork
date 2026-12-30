@@ -404,7 +404,11 @@ private fun GifPlayer(
                             bitmap.copy(Bitmap.Config.ARGB_8888, false)
                         }.getOrNull()
                         if (copied != null) {
-                            saveFrameToGallery(context, copied, submissionId, frameIndex)
+                            try {
+                                saveFrameToGallery(context, copied, submissionId, frameIndex)
+                            } finally {
+                                if (!copied.isRecycled) copied.recycle()
+                            }
                         }
                     }
                 }) {
@@ -427,6 +431,7 @@ private suspend fun saveFrameToGallery(
     submissionId: String,
     frameIndex: Int
 ) {
+    val appCtx = context.applicationContext
     try {
         val name = "Furay_${submissionId}_frame${frameIndex + 1}.png"
         val savedName = withContext(Dispatchers.IO) {
@@ -436,10 +441,10 @@ private suspend fun saveFrameToGallery(
                     put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
                     put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Furay")
                 }
-                val uri = context.contentResolver.insert(
+                val uri = appCtx.contentResolver.insert(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
                 ) ?: throw Exception("MediaStore insert failed")
-                context.contentResolver.openOutputStream(uri)?.use { os ->
+                appCtx.contentResolver.openOutputStream(uri)?.use { os ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
                 } ?: throw Exception("Output stream unavailable")
                 name
@@ -454,19 +459,19 @@ private suspend fun saveFrameToGallery(
                 java.io.FileOutputStream(file).use { fos ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 }
-                MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+                MediaScannerConnection.scanFile(appCtx, arrayOf(file.absolutePath), arrayOf("image/png"), null)
                 name
             }
         }
         android.widget.Toast.makeText(
-            context,
-            context.getString(R.string.toast_frame_saved, savedName),
+            appCtx,
+            appCtx.getString(R.string.toast_frame_saved, savedName),
             android.widget.Toast.LENGTH_SHORT
         ).show()
     } catch (e: Exception) {
         android.widget.Toast.makeText(
-            context,
-            context.getString(R.string.toast_frame_save_failed, e.message ?: ""),
+            appCtx,
+            appCtx.getString(R.string.toast_frame_save_failed, e.message ?: ""),
             android.widget.Toast.LENGTH_SHORT
         ).show()
     }

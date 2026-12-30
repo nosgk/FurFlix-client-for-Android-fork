@@ -567,8 +567,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val favoritesLock = Any()
 
     /** 详情同步时间戳：同一作品进入详情页后的远端对齐有节流，避免翻页时刷屏请求。 */
-    private val detailSyncedAt = mutableMapOf<String, Long>()
+    private val detailSyncedAt = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_IN_MEMORY_SUBMISSION_DETAILS
+    }
     private val detailSyncLock = Any()
+
+    private fun upsertSubmissionDetail(
+        current: Map<String, Submission>,
+        postId: String,
+        submission: Submission
+    ): Map<String, Submission> {
+        val merged = LinkedHashMap<String, Submission>(current.size + 1)
+        for ((k, v) in current) {
+            if (k != postId) merged[k] = v
+        }
+        merged[postId] = submission
+        val iter = merged.entries.iterator()
+        while (merged.size > MAX_IN_MEMORY_SUBMISSION_DETAILS && iter.hasNext()) {
+            iter.next()
+            iter.remove()
+        }
+        return merged
+    }
+
+    private fun putSubmissionDetail(postId: String, submission: Submission) {
+        _submissionDetails.update { current -> upsertSubmissionDetail(current, postId, submission) }
+    }
 
     fun toggleFavorite(postId: String) {
         if (postId.isBlank()) return
@@ -592,7 +617,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 null
             }
             if (fetched != null) {
-                _submissionDetails.update { it + (postId to fetched) }
+                putSubmissionDetail(postId, fetched)
                 if (fetched.favUrl.isNotEmpty()) {
                     applyFavoriteToggle(postId, fetched)
                     return@launch
@@ -615,9 +640,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 收藏动作不改变“是否到访”的语义：真实浏览过的仍是历史，批量收藏不产生历史
         val wasVisited = _cardStats.value[postId]?.visited ?: false
         // Optimistic update — toggle state + swap the fav/unfav URL
-        _submissionDetails.update { current ->
-            val newMap = current.toMutableMap()
-            newMap[postId] = details.copy(
+        putSubmissionDetail(
+            postId,
+            details.copy(
                 isFavorited = addToFavorites,
                 favUrl = currentFavUrl.replace(
                     if (addToFavorites) "/unfav/" else "/fav/",
@@ -625,8 +650,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 favorites = details.favorites + (if (addToFavorites) 1 else -1)
             )
-            newMap
-        }
+        )
         knownFavoritesStore.setFavorited(postId, addToFavorites)
         viewModelScope.launch {
             // 卡片浮层的数据源与详情页同步更新：乐观写新值，失败回滚后写回原值
@@ -667,11 +691,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     // Revert on failure
                     knownFavoritesStore.setFavorited(postId, details.isFavorited)
-                    _submissionDetails.update { current ->
-                        val newMap = current.toMutableMap()
-                        newMap[postId] = details
-                        newMap
-                    }
+                    putSubmissionDetail(postId, details)
                     cardStatsCache.put(postId, cardStatsOf(details, visited = wasVisited))
                 }
             } catch (_: Exception) {
@@ -679,11 +699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     recommendationStore.recordUnfavorite(postId)
                 }
                 knownFavoritesStore.setFavorited(postId, details.isFavorited)
-                _submissionDetails.update { current ->
-                    val newMap = current.toMutableMap()
-                    newMap[postId] = details
-                    newMap
-                }
+                putSubmissionDetail(postId, details)
                 cardStatsCache.put(postId, cardStatsOf(details, visited = wasVisited))
             }
             endFavoriteToggle(postId)
@@ -717,12 +733,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 knownFavoritesStore.setFavorited(postId, fresh.isFavorited)
             }
             _submissionDetails.update { current ->
-                val existing = current[postId] ?: return@update current + (postId to fresh)
-                current + (postId to existing.copy(
-                    isFavorited = fresh.isFavorited,
-                    favUrl = fresh.favUrl,
-                    favorites = fresh.favorites
-                ))
+                val existing = current[postId]
+                val next = if (existing == null) {
+                    fresh
+                } else {
+                    existing.copy(
+                        isFavorited = fresh.isFavorited,
+                        favUrl = fresh.favUrl,
+                        favorites = fresh.favorites
+                    )
+                }
+                upsertSubmissionDetail(current, postId, next)
             }
         }
     }
@@ -766,15 +787,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             getApplication(),
             ids
         ) { batch ->
+            val incoming = LinkedHashMap<String, Submission>().apply { putAll(batch) }
             _submissionDetails.update { current ->
-                val merged = current + batch
-                if (merged.size <= MAX_IN_MEMORY_SUBMISSION_DETAILS) merged
-                else {
-                    val keep = LinkedHashMap<String, Submission>(MAX_IN_MEMORY_SUBMISSION_DETAILS)
-                    merged.entries.toList().takeLast(MAX_IN_MEMORY_SUBMISSION_DETAILS)
-                        .forEach { (k, v) -> keep[k] = v }
-                    keep
+                val merged = LinkedHashMap<String, Submission>(current.size + incoming.size)
+                for ((k, v) in current) {
+                    if (k !in incoming) merged[k] = v
                 }
+                merged.putAll(incoming)
+                val iter = merged.entries.iterator()
+                while (merged.size > MAX_IN_MEMORY_SUBMISSION_DETAILS && iter.hasNext()) {
+                    iter.next()
+                    iter.remove()
+                }
+                merged
             }
         }
     }
@@ -890,8 +915,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         /** 抓取链在一次运行内最多续跑的目标数（定位中连续点进别处作品的极端情况）。 */
         private const val AUTHOR_GALLERY_LOCATE_MAX_ROUNDS = 3
 
-        /** 内存中保留的完整作品详情最大条数（超出按 FIFO/LRU 裁剪，防止长刷画廊占满 RAM）。 */
+        /** 内存中保留的完整作品详情最大条数（超出按 LRU 裁剪，防止长刷画廊占满 RAM）。 */
         private const val MAX_IN_MEMORY_SUBMISSION_DETAILS = 250
+
+        /** 内存中最多缓存的作者画廊上下文条数，防止频繁浏览不同画师造成列表累积。 */
+        private const val MAX_AUTHOR_GALLERY_FEEDS = 16
+
+        /** 作品详情错误提示映射上限，防止长会话错误键无限增长。 */
+        private const val MAX_SUBMISSION_ERRORS = 64
     }
 
     init {
@@ -1754,7 +1785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (details == null) {
                         repository.getSubmission(id)?.let { fetched ->
                             details = fetched
-                            _submissionDetails.update { it + (id to fetched) }
+                            putSubmissionDetail(id, fetched)
                         }
                     }
                     val current = details
@@ -1795,7 +1826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 favUrl = targetUrl,
                                 favorites = current.favorites + if (targetFavorited) 1 else -1
                             )
-                            _submissionDetails.update { it + (id to updated) }
+                            putSubmissionDetail(id, updated)
                             knownFavoritesStore.setFavorited(id, targetFavorited)
                             cardStatsCache.put(id, cardStatsOf(updated, visited = wasVisited))
                         } else {
@@ -1857,7 +1888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val sub = repository.getSubmission(postId)
                 if (sub != null) {
-                    _submissionDetails.update { it + (postId to sub) }
+                    putSubmissionDetail(postId, sub)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1900,16 +1931,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 漫画/系列解析器拉取到章节详情后并入共享缓存，避免瀑布流阅读器重复请求。 */
     fun cacheResolvedSubmission(submission: Submission) {
         if (submission.id.isBlank()) return
-        _submissionDetails.update { current ->
-            val merged = current + (submission.id to submission)
-            if (merged.size <= MAX_IN_MEMORY_SUBMISSION_DETAILS) merged
-            else {
-                val keep = LinkedHashMap<String, Submission>(MAX_IN_MEMORY_SUBMISSION_DETAILS)
-                merged.entries.toList().takeLast(MAX_IN_MEMORY_SUBMISSION_DETAILS)
-                    .forEach { (k, v) -> keep[k] = v }
-                keep
-            }
-        }
+        putSubmissionDetail(submission.id, submission)
     }
 
     // ── 详情页「作者画廊」共享队列（minigallery 辅助索引定位）─────────────────
@@ -1940,7 +1962,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         _authorGalleryFeeds.update { current ->
             val feed = current[key] ?: com.furay.app.data.model.AuthorGalleryFeed()
-            current + (key to transform(feed))
+            val updated = transform(feed)
+            val merged = LinkedHashMap<String, com.furay.app.data.model.AuthorGalleryFeed>(current.size + 1)
+            for ((k, v) in current) {
+                if (k != key) merged[k] = v
+            }
+            merged[key] = updated
+            val iter = merged.entries.iterator()
+            while (merged.size > MAX_AUTHOR_GALLERY_FEEDS && iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+            merged
         }
     }
 
@@ -2172,51 +2205,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val total = if (galleryTotal > 0) galleryTotal else feed?.knownTotal ?: 0
         authorGalleryJobs[key] = viewModelScope.launch {
-            var target: String? = targetPostId
-            var rounds = 0
-            while (rounds < AUTHOR_GALLERY_LOCATE_MAX_ROUNDS) {
-                rounds++
-                val roundTarget = target ?: break
-                // 相邻作品 id 只对首个目标有效（后续目标是别处点进来的）
-                val roundNeighbours = if (rounds == 1) neighbourIds else emptyList()
-                updateAuthorGalleryFeed(key) {
-                    it.copy(source = source, loading = true, knownTotal = maxOf(it.knownTotal, total))
-                }
-                val window = try {
-                    com.furay.app.data.remote.withScrapePriority(
-                        com.furay.app.data.remote.ScrapeThrottle.Priority.BACKGROUND
-                    ) {
-                        locateAuthorGalleryWindow(source, roundTarget, total, roundNeighbours)
+            try {
+                var target: String? = targetPostId
+                var rounds = 0
+                while (rounds < AUTHOR_GALLERY_LOCATE_MAX_ROUNDS) {
+                    rounds++
+                    val roundTarget = target ?: break
+                    // 相邻作品 id 只对首个目标有效（后续目标是别处点进来的）
+                    val roundNeighbours = if (rounds == 1) neighbourIds else emptyList()
+                    updateAuthorGalleryFeed(key) {
+                        it.copy(source = source, loading = true, knownTotal = maxOf(it.knownTotal, total))
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    updateAuthorGalleryFeed(key) { it.copy(loading = false) }
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                updateAuthorGalleryFeed(key) { current ->
-                    if (window == null) {
-                        current.copy(loading = false)
-                    } else {
-                        current.copy(
-                            source = source,
-                            items = window.items,
-                            nextPage = window.nextPage,
-                            hasMore = window.hasMore,
-                            loading = false,
-                            locatedPostId =
-                                if (window.items.any { it.id == roundTarget }) roundTarget else current.locatedPostId,
-                            knownTotal = maxOf(current.knownTotal, total)
-                        )
+                    val window = try {
+                        com.furay.app.data.remote.withScrapePriority(
+                            com.furay.app.data.remote.ScrapeThrottle.Priority.BACKGROUND
+                        ) {
+                            locateAuthorGalleryWindow(source, roundTarget, total, roundNeighbours)
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        updateAuthorGalleryFeed(key) { it.copy(loading = false) }
+                        throw e
+                    } catch (_: Exception) {
+                        null
                     }
+                    updateAuthorGalleryFeed(key) { current ->
+                        if (window == null) {
+                            current.copy(loading = false)
+                        } else {
+                            current.copy(
+                                source = source,
+                                items = window.items,
+                                nextPage = window.nextPage,
+                                hasMore = window.hasMore,
+                                loading = false,
+                                locatedPostId =
+                                    if (window.items.any { it.id == roundTarget }) roundTarget else current.locatedPostId,
+                                knownTotal = maxOf(current.knownTotal, total)
+                            )
+                        }
+                    }
+                    val pending = authorGalleryPendingTargets.remove(key)
+                    val pendingMissing = pending != null && pending != roundTarget &&
+                        _authorGalleryFeeds.value[key]?.items.orEmpty().none { it.id == pending }
+                    target = if (pendingMissing) pending else null
                 }
-                val pending = authorGalleryPendingTargets.remove(key)
-                val pendingMissing = pending != null && pending != roundTarget &&
-                    _authorGalleryFeeds.value[key]?.items.orEmpty().none { it.id == pending }
-                target = if (pendingMissing) pending else null
+            } finally {
+                authorGalleryPendingTargets.remove(key)
+                authorGalleryJobs.remove(key)
             }
-            authorGalleryPendingTargets.remove(key)
-            authorGalleryJobs.remove(key)
         }
     }
 
@@ -2239,15 +2275,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (authorGalleryJobs[feedKey]?.isActive == true) return
         val page = feed.nextPage
         authorGalleryJobs[feedKey] = viewModelScope.launch {
-            val payload = fetchAuthorGalleryPage(source, page) ?: return@launch
-            updateAuthorGalleryFeed(feedKey) { current ->
-                current.copy(
-                    source = current.source ?: source,
-                    items = (current.items + payload.submissions).distinctBy { it.id },
-                    nextPage = page + 1,
-                    // 整页被过滤时保持可续抓，直到站点明确没有下一页
-                    hasMore = payload.hasNext
-                )
+            try {
+                val payload = fetchAuthorGalleryPage(source, page) ?: return@launch
+                updateAuthorGalleryFeed(feedKey) { current ->
+                    current.copy(
+                        source = current.source ?: source,
+                        items = (current.items + payload.submissions).distinctBy { it.id },
+                        nextPage = page + 1,
+                        // 整页被过滤时保持可续抓，直到站点明确没有下一页
+                        hasMore = payload.hasNext
+                    )
+                }
+            } finally {
+                authorGalleryJobs.remove(feedKey)
             }
         }
     }
@@ -2384,11 +2424,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val result = repository.getSubmission(postId)
                 if (result != null) {
-                    _submissionDetails.update { currentMap ->
-                        val newMap = currentMap.toMutableMap()
-                        newMap[postId] = result
-                        newMap
-                    }
+                    putSubmissionDetail(postId, result)
                     if (repository.isLoggedIn()) {
                         knownFavoritesStore.setFavorited(postId, result.isFavorited)
                     }
@@ -2402,7 +2438,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val errText = getApplication<Application>().getString(R.string.error_load_details)
                     _errorMessage.value = errText
-                    _submissionErrors.update { it + (postId to errText) }
+                    putSubmissionError(postId, errText)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -2417,12 +2453,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?: getApplication<Application>().getString(R.string.error_unknown)
                 }
                 _errorMessage.value = errText
-                _submissionErrors.update { it + (postId to errText) }
+                putSubmissionError(postId, errText)
             } finally {
                 _loadingSubmissionIds.update { it - postId }
                 _isLoading.value = _loadingSubmissionIds.value.isNotEmpty() ||
                     _browseLoading.value || _latestLoading.value || _searchLoading.value
             }
+        }
+    }
+
+    private fun putSubmissionError(postId: String, message: String) {
+        _submissionErrors.update { current ->
+            val merged = LinkedHashMap<String, String>(current.size + 1)
+            for ((k, v) in current) {
+                if (k != postId) merged[k] = v
+            }
+            merged[postId] = message
+            val iter = merged.entries.iterator()
+            while (merged.size > MAX_SUBMISSION_ERRORS && iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+            merged
         }
     }
 
@@ -2446,6 +2498,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             browseLoadJob?.cancel()
             cancelAllGalleryPreloads()
+            authorGalleryJobs.values.forEach { it.cancel() }
+            authorGalleryJobs.clear()
+            authorGalleryPendingTargets.clear()
+            _authorGalleryFeeds.value = emptyMap()
+            _submissionDetails.value = emptyMap()
+            _submissionErrors.value = emptyMap()
+            synchronized(detailSyncLock) { detailSyncedAt.clear() }
             GalleryPageCache.clearAll(getApplication())
             repository.logout()
             _isLoggedIn.value = false
@@ -2490,20 +2549,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _isClearingCache.value = true
             try {
-                // Clear memory + disk cache via factory reset
-                com.furay.app.ui.components.ImageLoaderFactory.reset()
-                GalleryPageCache.clearAll(getApplication())
-                GalleryThumbnailPreheater.clear()
-
-                // Delete the cache directory entirely
-                val cacheDir = getApplication<Application>().cacheDir.resolve("image_cache")
-                cacheDir.deleteRecursively()
-                cacheDir.mkdirs()
-
-                // 直接复用 ImageLoaderFactory 重建后的单例，避免 .newBuilder().build() 产生不受缓存配额管控的分叉实例
                 val ctx = getApplication<Application>()
-                val newLoader = com.furay.app.ui.components.ImageLoaderFactory.getInstance(ctx)
-                coil3.SingletonImageLoader.setUnsafe(newLoader)
+                // 先关闭旧 ImageLoader 与 OkHttpClient、删除磁盘缓存目录，再重建并注册单例，
+                // 避免旧连接池/线程池泄漏以及删除与重建竞态
+                com.furay.app.ui.components.ImageLoaderFactory.reset(ctx, deleteDiskCacheDir = true)
+                GalleryPageCache.clearAll(ctx)
+                GalleryThumbnailPreheater.clear()
 
                 withContext(Dispatchers.Main) {
                     Toast.makeText(ctx, ctx.getString(R.string.toast_cache_cleared), Toast.LENGTH_SHORT).show()

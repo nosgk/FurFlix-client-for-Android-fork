@@ -4,6 +4,7 @@ import androidx.compose.ui.res.stringResource
 import com.furay.app.R
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -20,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.sp
 import com.furay.app.data.local.CachedBookItem
 import com.furay.app.data.local.CachedDocEntry
+import com.furay.app.data.local.LocalBookItem
 import com.furay.app.ui.components.DocumentViewerScreen
 import com.furay.app.ui.components.FlashPlayerViewer
 import com.furay.app.ui.components.PdfViewerScreen
@@ -149,6 +151,8 @@ fun DownloadsScreen(
     var primaryTab by rememberSaveable { mutableStateOf(DownloadsPrimaryTab.DOWNLOADED) }
     var openingCachedBook by remember { mutableStateOf<CachedBookItem?>(null) }
     var openingCachedPdf by remember { mutableStateOf<CachedBookItem?>(null) }
+    var openingLocalBook by remember { mutableStateOf<LocalBookItem?>(null) }
+    var openingLocalPdf by remember { mutableStateOf<LocalBookItem?>(null) }
     var openingCachedFlash by remember { mutableStateOf<CachedDocEntry?>(null) }
 
     var images by remember { mutableStateOf<List<DownloadedItem>>(emptyList()) }
@@ -369,6 +373,7 @@ fun DownloadsScreen(
                             gridColumnsPref = gridColumnsPref,
                             onNavigateToPost = onNavigateToPost,
                             onOpenBook = { book -> openingCachedBook = book },
+                            onOpenLocalBook = { localBook -> openingLocalBook = localBook },
                             onOpenFlash = { flash -> openingCachedFlash = flash },
                             topContentPadding = if (glassEnabled) glassHeaderClearance else 0.dp,
                             bottomContentPadding = if (glassEnabled) bottomInset else 0.dp
@@ -632,6 +637,35 @@ fun DownloadsScreen(
             postId = entry.postId,
             author = entry.author,
             onClose = { openingCachedPdf = null }
+        )
+    }
+
+    openingLocalBook?.let { localBook ->
+        val importedLabel = stringResource(R.string.local_library_source_imported)
+        DocumentViewerScreen(
+            title = localBook.title,
+            fileUrl = localBook.progressUrlKey,
+            initialText = "",
+            sourceLabel = localBook.folderName.takeIf { it.isNotBlank() } ?: importedLabel,
+            localFile = localBook.localFile,
+            localUri = localBook.contentUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() },
+            onSwitchToPdfPages = if (localBook.isPdf) {
+                {
+                    openingLocalBook = null
+                    openingLocalPdf = localBook
+                }
+            } else null,
+            onClose = { openingLocalBook = null }
+        )
+    }
+
+    openingLocalPdf?.let { localBook ->
+        PdfViewerScreen(
+            pdfUrl = localBook.progressUrlKey,
+            title = localBook.title,
+            localFile = localBook.localFile,
+            localUri = localBook.contentUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() },
+            onClose = { openingLocalPdf = null }
         )
     }
 

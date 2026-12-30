@@ -39,6 +39,9 @@ object WaveformExtractor {
     /** 单次解码的样本上限（约 15 分钟 48kHz 立体声），防御异常文件。 */
     private const val MAX_FRAMES = 48_000L * 60 * 15
 
+    /** 波形临时下载上限：防止超长无损 WAV/FLAC 耗尽内存或缓存空间。 */
+    private const val MAX_AUDIO_BYTES = 64L * 1024L * 1024L
+
     private fun cacheFile(context: Context, url: String): File {
         val dir = File(context.cacheDir, DIR_NAME).apply { if (!exists()) mkdirs() }
         val hash = MessageDigest.getInstance("SHA-1").digest(url.toByteArray())
@@ -60,7 +63,7 @@ object WaveformExtractor {
     }
 
     /**
-     * 取峰值：缓存优先；未缓存则下载 + 解码一次并落盘。
+     * 取峰值：缓存优先；未缓存则流式落盘 + 解码一次并缓存。
      * 返回的数组已归一化到 0..1（最大峰值映射为 1）。
      */
     suspend fun peaks(context: Context, url: String): FloatArray? = withContext(Dispatchers.IO) {
@@ -68,13 +71,29 @@ object WaveformExtractor {
         val app = context.applicationContext
         val tmp = File(app.cacheDir, "waveform_${System.nanoTime()}.tmp")
         try {
-            val bytes = runCatching {
+            val downloaded = runCatching {
                 FaMediaClient.newCall(url).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    resp.body.bytes()
+                    if (!resp.isSuccessful) return@use false
+                    val body = resp.body
+                    val contentLength = body.contentLength()
+                    if (contentLength > MAX_AUDIO_BYTES) return@use false
+                    var total = 0L
+                    val buf = ByteArray(16 * 1024)
+                    body.byteStream().use { input ->
+                        tmp.outputStream().use { output ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_AUDIO_BYTES) return@use false
+                                output.write(buf, 0, read)
+                            }
+                        }
+                    }
+                    total > 0L
                 }
-            }.getOrNull() ?: return@withContext null
-            tmp.writeBytes(bytes)
+            }.getOrDefault(false)
+            if (!downloaded) return@withContext null
             val raw = decodePeaks(tmp.absolutePath) ?: return@withContext null
             val normalized = normalize(raw)
             runCatching {

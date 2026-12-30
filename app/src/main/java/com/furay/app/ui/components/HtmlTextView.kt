@@ -20,7 +20,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -59,7 +58,7 @@ fun HtmlTextView(
     maxLines: Int = Int.MAX_VALUE,
     selectable: Boolean = true
 ) {
-    val context = LocalContext.current
+    val appContext = LocalContext.current.applicationContext
     val textColor = "#E0E0E0".toColorInt()
     val linkColor = LinkColor.toArgb()
 
@@ -68,10 +67,9 @@ fun HtmlTextView(
     val currentOnAuthor by rememberUpdatedState(onAuthorClick)
     val currentOnPost by rememberUpdatedState(onNavigateToPost)
 
-    // 内联头像：url → Drawable（null = 加载中/失败，先跳过）；epoch 驱动重建
-    val inlineImages = remember { HashMap<String, Drawable?>() }
-    var imageEpoch by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
+    // 内联头像按 html 分代缓存，内容切换或离开组合即释放旧 Drawable，避免长会话累积泄漏
+    val inlineImages = remember(html) { HashMap<String, Drawable?>() }
+    var imageEpoch by remember(html) { mutableIntStateOf(0) }
 
     LaunchedEffect(html) {
         if (!html.contains("<img")) return@LaunchedEffect
@@ -82,8 +80,8 @@ fun HtmlTextView(
             val url = normalizeInlineImageUrl(src) ?: continue
             if (inlineImages.containsKey(url)) continue
             inlineImages[url] = null
-            scope.launch {
-                val drawable = loadInlineAvatarDrawable(context, url)
+            launch {
+                val drawable = loadInlineAvatarDrawable(appContext, url)
                 inlineImages[url] = drawable
                 imageEpoch++
             }
@@ -111,7 +109,7 @@ fun HtmlTextView(
                         is FaLink.User -> if (link.username.isNotEmpty()) currentOnAuthor(link.username)
                         // 站内搜索深链需完整筛选状态与 tab 切换，描述内罕见，
                         // 交系统浏览器；非 FA 链接同样外开
-                        else -> openExternal(context, url)
+                        else -> openExternal(widget.context, url)
                     }
                 }
             }, start, end, flags)
@@ -149,6 +147,11 @@ fun HtmlTextView(
                 textView.text = rendered
                 textView.requestLayout()
             }
+        },
+        onRelease = { textView ->
+            textView.text = null
+            textView.tag = null
+            textView.movementMethod = null
         }
     )
 }
@@ -233,16 +236,17 @@ private fun normalizeInlineImageUrl(source: String): String? {
  */
 private suspend fun loadInlineAvatarDrawable(context: Context, url: String): Drawable? =
     runCatching {
-        val request = coil3.request.ImageRequest.Builder(context)
+        val appCtx = context.applicationContext
+        val request = coil3.request.ImageRequest.Builder(appCtx)
             .data(url)
             .size(128)
             .allowHardware(false)
             .build()
-        val image = (ImageLoaderFactory.getInstance(context).execute(request)
+        val image = (ImageLoaderFactory.getInstance(appCtx).execute(request)
             as? coil3.request.SuccessResult)?.image
             ?: return@runCatching null
-        val drawable = image.asDrawable(context.resources)
-        val density = context.resources.displayMetrics.density
+        val drawable = image.asDrawable(appCtx.resources)
+        val density = appCtx.resources.displayMetrics.density
         val target = (28f * density).toInt().coerceAtLeast(24)
         val w = drawable.intrinsicWidth
         val h = drawable.intrinsicHeight

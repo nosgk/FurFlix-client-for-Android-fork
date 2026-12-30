@@ -150,10 +150,11 @@ fun LiveScrollSourceEffect(
     register: (((() -> Pair<Int, Int>?)?)) -> Unit,
     source: () -> Pair<Int, Int>
 ) {
-    val alive = remember { mutableStateOf(true) }
-    val hooked = remember { { if (alive.value) source() else null } }
+    val activeSource = remember { mutableStateOf<(() -> Pair<Int, Int>)?>(source) }
+    activeSource.value = source
+    val hooked = remember { { activeSource.value?.invoke() } }
     SideEffect { register(hooked) }
     DisposableEffect(Unit) {
-        onDispose { alive.value = false }
+        onDispose { activeSource.value = null }
     }
 }

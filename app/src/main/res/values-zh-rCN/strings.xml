@@ -1633,6 +1633,11 @@
     <string name="doc_mode_paragraph">段落</string>
     <string name="doc_mode_line_guide">逐行</string>
     <string name="doc_mode_fast_read">快读</string>
+    <!-- ctx: 底部栏集成快读/逐行/段落三种模式的统一按钮标签 -->
+    <string name="doc_assist_reading">辅助阅读</string>
+    <string name="doc_assist_exit">退出辅助阅读</string>
+    <!-- ctx: 文档阅读器底栏打开本地文件与链接文件夹书架的按钮 -->
+    <string name="doc_local_library_btn">本地</string>
     <string name="doc_reading_mode">阅读模式</string>
     <string name="doc_assist_double_page">快读/逐行/段落启用双页排版</string>
     <string name="doc_rsvp_context_page">同步上下文</string>
@@ -1648,6 +1653,12 @@
     <string name="doc_weight_semibold">半粗</string>
     <string name="doc_weight_bold">粗体</string>
     <string name="doc_weight_heavy">特粗</string>
+    <string name="doc_first_line_indent">首行缩进</string>
+    <string name="doc_first_line_indent_off">关闭</string>
+    <!-- ctx: %1$s 为缩进字符数（如 2 或 1.5） -->
+    <string name="doc_first_line_indent_value">%1$s 字符</string>
+    <!-- ctx: %1$d 为首行缩进快捷档位字符数（1/2/3/4） -->
+    <string name="doc_first_line_indent_preset_em">%1$d字</string>
     <string name="doc_margins">页边距</string>
     <string name="doc_margins_reset">重置默认</string>
     <string name="doc_margin_top">上</string>
@@ -1680,6 +1691,33 @@
     <string name="doc_trans_original_only">仅原文</string>
     <string name="doc_trans_bilingual">双语对照</string>
     <string name="doc_trans_only">仅译文</string>
+    <string name="doc_bilingual_style_title">双语译文样式</string>
+    <string name="doc_bilingual_style_plain">简洁</string>
+    <string name="doc_bilingual_style_left_bar">引用条</string>
+    <string name="doc_bilingual_style_highlight">高亮标注</string>
+    <string name="doc_bilingual_style_card">浅底卡片</string>
+    <string name="doc_bilingual_style_underline">虚线下划线</string>
+    <string name="doc_bilingual_style_italic">斜体</string>
+    <string name="doc_bilingual_style_color">标注颜色</string>
+    <string name="doc_bilingual_style_follow_theme">跟随主题</string>
+    <string name="doc_bilingual_style_scale">译文字号比例</string>
+    <!-- ctx: 双语译文样式实时预览中的英文原句 -->
+    <string name="doc_bilingual_preview_original">The fox paused beneath the lanterns.</string>
+    <!-- ctx: 双语译文样式实时预览中的中文译句 -->
+    <string name="doc_bilingual_preview_translated">狐狸在灯笼下停住了脚步。</string>
+    <string name="doc_local_library_title">本地书架</string>
+    <string name="doc_local_refresh">刷新本地书库</string>
+    <string name="doc_import_local_file">导入本地文件</string>
+    <string name="doc_link_local_folder">链接本地文件夹</string>
+    <string name="doc_unlink_local_folder">取消链接文件夹</string>
+    <string name="doc_local_empty_title">暂无本地书籍</string>
+    <string name="doc_local_empty_desc">可导入 TXT、EPUB、DOCX、PDF 等本地文件，或链接本地文件夹离线阅读。</string>
+    <!-- ctx: %d 为本地已导入文件数量 -->
+    <string name="doc_local_imported_section">已导入文件（%d）</string>
+    <!-- ctx: %d 为该链接文件夹内发现的支持文档数 -->
+    <string name="doc_local_folder_count">共 %d 个支持文档</string>
+    <string name="doc_local_folder_inaccessible">文件夹权限已失效，请重新链接</string>
+    <string name="doc_local_folder_no_docs">该文件夹内暂未发现支持的文档。</string>
     <string name="doc_paragraph_prev">上一段</string>
     <string name="doc_paragraph_next">下一段</string>
     <!-- ctx: %1$d 为当前段落序号，%2$d 为总段落数 -->
@@ -1766,5 +1804,29 @@
     <string name="cached_flash_empty_title">暂无已缓存的 Flash 作品</string>
     <string name="cached_flash_empty_desc">游玩或播放过的 Flash 作品会自动缓存在此处，支持离线直接运行。</string>
     <string name="cached_flash_play">离线游玩</string>
+
+    <!-- 本地书库（导入本地文件与链接本地文件夹） -->
+    <string name="local_library_import_files">导入本地文件</string>
+    <string name="local_library_link_folder">链接本地文件夹</string>
+    <string name="local_library_unlink_folder">取消链接文件夹</string>
+    <!-- ctx: %d 为已链接本地文件夹数量 -->
+    <string name="local_library_section_folders">已链接本地文件夹（%d）</string>
+    <!-- ctx: %d 为本地导入的文档数量 -->
+    <string name="local_library_section_imported">本地导入（%d）</string>
+    <!-- ctx: %d 为离线缓存书籍数量 -->
+    <string name="local_library_section_cached">离线缓存（%d）</string>
+    <!-- ctx: %d 为该链接文件夹内发现的支持文档数 -->
+    <string name="local_library_folder_count">共 %d 个支持文档</string>
+    <string name="local_library_folder_inaccessible">文件夹权限已失效，请重新链接</string>
+    <string name="local_library_folder_empty">该文件夹内暂未发现支持的文档。</string>
+    <string name="local_library_source_imported">本地导入</string>
+    <!-- ctx: %d 为本次导入成功的文档数 -->
+    <string name="local_library_imported_toast">已导入 %d 个本地文档</string>
+    <string name="local_library_import_failed">未导入受支持的文档文件</string>
+    <!-- ctx: %s 为新链接的本地文件夹名称 -->
+    <string name="local_library_folder_linked_toast">已链接文件夹：%s</string>
+    <string name="local_library_folder_link_failed">链接本地文件夹失败</string>
+    <string name="local_library_deleted_toast">已删除本地导入的书籍</string>
+    <string name="local_library_folder_unlinked_toast">已取消链接该文件夹</string>
 
 </resources>

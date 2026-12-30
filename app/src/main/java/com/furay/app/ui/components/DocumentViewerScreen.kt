@@ -1,6 +1,7 @@
 package com.furay.app.ui.components
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,12 +54,16 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FindInPage
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -66,6 +71,8 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -108,9 +115,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -121,6 +130,9 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.furay.app.R
 import com.furay.app.data.local.DocFileCache
+import com.furay.app.data.local.LocalBookItem
+import com.furay.app.data.local.LocalLibraryManager
+import com.furay.app.data.local.LocalLibrarySnapshot
 import com.furay.app.data.local.ReaderFontItem
 import com.furay.app.data.local.ReaderFontManager
 import com.furay.app.data.local.ReaderPreferences
@@ -143,9 +155,9 @@ import com.furay.app.utils.DocumentTextExtractor.DocumentBlock
 import com.furay.app.utils.PdfTextExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -162,10 +174,9 @@ data class DocumentChapterItem(
 /**
  * 自研全屏文档阅读器（UI 全面对齐 Apple Books）：
  * - 六套 Apple Books 阅读主题（原始 / 安静 / 纸张 / 醒目 / 平静 / 专注）与悬浮极简控制条；
- * - 五种阅读模式：单页翻页 / 双页阅读（中缝阴影对开）/ 连续滚动 / 段落聚焦模式 / 快读模式（RSVP ORP 聚焦 + Bionic 引导）；
- * - 自带霞鹜文楷（LXGWWenKai-Medium.ttf），支持自由导入自定义 `.ttf`/`.otf` 字体；
- * - 原文 / 双语对照 / 仅译文阅读器内一键切换，字体/字号/行距/粗体/对齐方式对原文与译文同步实时生效；
- * - 支持 txt / md / html / docx / odt / rtf / epub / fb2 / pdf 图文混排、全文查找、导出与章节目录连续阅读。
+ * - 多种阅读模式：单页翻页 / 双页阅读（中缝阴影对开）/ 连续滚动 / 段落聚焦 / 逐行导读 / 快读模式；
+ * - 支持首行缩进、自定义字体与字重、双语对照译文样式（引用条/高亮/卡片/下划线/斜体等）；
+ * - 支持导入本地文档与链接本地文件夹，支持 txt / md / html / docx / odt / rtf / epub / fb2 / pdf 图文混排。
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -184,6 +195,7 @@ fun DocumentViewerScreen(
     onRefreshSeries: (() -> Unit)? = null,
     isResolvingSeries: Boolean = false,
     localFile: java.io.File? = null,
+    localUri: Uri? = null,
     postId: String = "",
     author: String = ""
 ) {
@@ -196,6 +208,98 @@ fun DocumentViewerScreen(
     val documentConfig by settings.documentConfig
         .collectAsState(initial = com.furay.app.translate.data.TranslationConfig())
     val docOverride by settings.docOverrideFlow.collectAsState(initial = false)
+
+    // In-reader local bookshelf override (when user imports or opens a local file/folder book directly)
+    var activeLocalBook by remember { mutableStateOf<LocalBookItem?>(null) }
+    var activeLocalPdfBook by remember { mutableStateOf<LocalBookItem?>(null) }
+    var showLocalLibrarySheet by remember { mutableStateOf(false) }
+    var localLibrarySnapshot by remember { mutableStateOf(LocalLibrarySnapshot()) }
+    var localLibraryLoading by remember { mutableStateOf(false) }
+
+    fun refreshLocalLibrary() {
+        scope.launch {
+            localLibraryLoading = true
+            localLibrarySnapshot = LocalLibraryManager.loadLibrarySnapshot(context)
+            localLibraryLoading = false
+        }
+    }
+    LaunchedEffect(showLocalLibrarySheet) {
+        if (showLocalLibrarySheet) {
+            localLibraryLoading = true
+            localLibrarySnapshot = LocalLibraryManager.loadLibrarySnapshot(context)
+            localLibraryLoading = false
+        }
+    }
+
+    val localImportedToastTemplate = stringResource(R.string.local_library_imported_toast)
+    val localImportFailedText = stringResource(R.string.local_library_import_failed)
+    val localFolderLinkedTemplate = stringResource(R.string.local_library_folder_linked_toast)
+    val localFolderLinkFailedText = stringResource(R.string.local_library_folder_link_failed)
+    val localBookDeletedText = stringResource(R.string.local_library_deleted_toast)
+    val localFolderUnlinkedText = stringResource(R.string.local_library_folder_unlinked_toast)
+    val localImportedSourceLabel = stringResource(R.string.local_library_source_imported)
+
+    val localFileImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = LocalLibraryManager.importLocalFiles(context, uris)
+            refreshLocalLibrary()
+            if (result.imported.isNotEmpty()) {
+                android.widget.Toast.makeText(
+                    context,
+                    String.format(localImportedToastTemplate, result.imported.size),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                activeLocalBook = result.imported.first()
+                showLocalLibrarySheet = false
+            } else {
+                android.widget.Toast.makeText(context, localImportFailedText, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val localFolderLinkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = LocalLibraryManager.linkLocalFolder(context, treeUri)
+            refreshLocalLibrary()
+            result.onSuccess { folder ->
+                android.widget.Toast.makeText(
+                    context,
+                    String.format(localFolderLinkedTemplate, folder.displayName),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure {
+                android.widget.Toast.makeText(context, localFolderLinkFailedText, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val effectiveTitle = activeLocalBook?.title ?: title
+    val effectiveFileUrl = activeLocalBook?.progressUrlKey ?: fileUrl
+    val effectiveInitialText = if (activeLocalBook != null) "" else initialText
+    val effectiveInitialHtml = if (activeLocalBook != null) "" else initialHtml
+    val effectiveCoverUrl = if (activeLocalBook != null) null else coverUrl
+    val effectiveSourceLabel = activeLocalBook?.let { book ->
+        book.folderName.takeIf { it.isNotBlank() } ?: localImportedSourceLabel
+    } ?: sourceLabel
+    val effectiveLocalFile = if (activeLocalBook != null) activeLocalBook?.localFile else localFile
+    val effectiveLocalUri = if (activeLocalBook != null) {
+        activeLocalBook?.contentUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    } else {
+        localUri
+    }
+    val effectiveChapters = if (activeLocalBook != null) emptyList() else chapters
+    val effectiveOnSelectChapter = if (activeLocalBook != null) null else onSelectChapter
+    val effectiveOnSwitchToPdfPages: (() -> Unit)? = when {
+        activeLocalBook?.isPdf == true -> { { activeLocalPdfBook = activeLocalBook } }
+        activeLocalBook != null -> null
+        else -> onSwitchToPdfPages
+    }
 
     // Persisted Apple Books reader preferences + custom TTF font registry
     val persistedPrefs by remember(context) { ReaderFontManager.preferencesFlow(context) }
@@ -256,10 +360,22 @@ fun DocumentViewerScreen(
     val marginLeftDp = readerPrefs.marginLeftDp.dp
     val marginRightDp = readerPrefs.marginRightDp.dp
     val justifyText = readerPrefs.justifyText
+    val firstLineIndentEm = readerPrefs.firstLineIndentEm
+    val bilingualStyleSpec = remember(
+        readerPrefs.bilingualStyleName,
+        readerPrefs.bilingualAccentColorArgb,
+        readerPrefs.bilingualFontScale
+    ) {
+        BilingualStyleSpec(
+            style = BilingualTranslationStyle.fromStored(readerPrefs.bilingualStyleName),
+            accentColorArgb = readerPrefs.bilingualAccentColorArgb,
+            fontScale = readerPrefs.bilingualFontScale
+        )
+    }
 
-    // v3 数据库断点续读键（按 fileUrl 或 title 确定性映射到 64-bit ROWID）
-    val progressKey = remember(fileUrl, title) {
-        val raw = fileUrl.ifBlank { "inline:$title" }
+    // v3 数据库断点续读键（按 effectiveFileUrl 或 effectiveTitle 确定性映射到 64-bit ROWID）
+    val progressKey = remember(effectiveFileUrl, effectiveTitle) {
+        val raw = effectiveFileUrl.ifBlank { "inline:$effectiveTitle" }
         CompactBinaryCodec.stableNegativeKey(raw)
     }
     var restoredProgress by remember(progressKey) { mutableStateOf<DocReadingProgressEntity?>(null) }
@@ -272,22 +388,36 @@ fun DocumentViewerScreen(
         }
     }
 
-    var attempt by remember(fileUrl, initialText, initialHtml) { mutableIntStateOf(0) }
-    var loading by remember(fileUrl, initialText, initialHtml) { mutableStateOf(initialText.isBlank() && initialHtml.isBlank()) }
-    var failed by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
-    var docBlocks by remember(fileUrl, initialText, initialHtml) { mutableStateOf<List<DocumentBlock>>(emptyList()) }
-    var unsupported by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
-    var pdfNoTextLayer by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
-    var isPdf by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
+    var attempt by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableIntStateOf(0)
+    }
+    var loading by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableStateOf(effectiveInitialText.isBlank() && effectiveInitialHtml.isBlank())
+    }
+    var failed by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableStateOf(false)
+    }
+    var docBlocks by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableStateOf<List<DocumentBlock>>(emptyList())
+    }
+    var unsupported by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableStateOf(false)
+    }
+    var pdfNoTextLayer by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableStateOf(false)
+    }
+    var isPdf by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri) {
+        mutableStateOf(false)
+    }
 
-    LaunchedEffect(fileUrl, initialText, initialHtml, localFile, attempt) {
-        if (initialHtml.isNotBlank()) {
-            val parsedHtml = runCatching { DocumentTextExtractor.parseHtml(initialHtml) }.getOrNull()
+    LaunchedEffect(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml, effectiveLocalFile, effectiveLocalUri, attempt) {
+        if (effectiveInitialHtml.isNotBlank()) {
+            val parsedHtml = runCatching { DocumentTextExtractor.parseHtml(effectiveInitialHtml) }.getOrNull()
             val htmlBlocks = parsedHtml?.effectiveBlocks.orEmpty()
             docBlocks = if (htmlBlocks.isNotEmpty()) {
                 htmlBlocks
             } else {
-                DocumentTextExtractor.textToParagraphs(initialText).map { DocumentBlock.Paragraph(it) }
+                DocumentTextExtractor.textToParagraphs(effectiveInitialText).map { DocumentBlock.Paragraph(it) }
             }
             loading = false
             failed = docBlocks.isEmpty()
@@ -295,8 +425,8 @@ fun DocumentViewerScreen(
             pdfNoTextLayer = false
             return@LaunchedEffect
         }
-        if (initialText.isNotBlank()) {
-            val paras = DocumentTextExtractor.textToParagraphs(initialText)
+        if (effectiveInitialText.isNotBlank()) {
+            val paras = DocumentTextExtractor.textToParagraphs(effectiveInitialText)
             docBlocks = paras.map { DocumentBlock.Paragraph(it) }
             loading = false
             failed = false
@@ -308,18 +438,56 @@ fun DocumentViewerScreen(
         failed = false
         unsupported = false
         pdfNoTextLayer = false
-        val ext = (localFile?.extension?.lowercase()?.takeIf { it.isNotBlank() }
-            ?: fileUrl.substringBefore('?').substringBefore('#')
-                .substringAfterLast('.', "").lowercase())
+        val ext = (activeLocalBook?.ext?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: effectiveLocalFile?.extension?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: effectiveFileUrl.substringBefore('?').substringBefore('#')
+                .substringAfterLast('.', "").lowercase()
+                .takeIf { it.isNotBlank() && it.length <= 10 }
+            ?: effectiveLocalUri?.let { uri ->
+                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                LocalLibraryManager.inferExtension(uri.lastPathSegment.orEmpty(), mime)
+            }.orEmpty())
         isPdf = ext == "pdf"
+
+        if (effectiveLocalUri != null) {
+            if (!isPdf && !DocumentTextExtractor.isSupported(ext)) {
+                unsupported = true
+                loading = false
+                return@LaunchedEffect
+            }
+            if (isPdf) {
+                val pdfText = PdfTextExtractor.extractFromUri(context, effectiveLocalUri)
+                when {
+                    pdfText == null -> failed = true
+                    pdfText.isEmpty -> {
+                        pdfNoTextLayer = true
+                        docBlocks = emptyList()
+                    }
+                    else -> docBlocks = PdfTextExtractor.toDocumentBlocks(pdfText)
+                }
+            } else {
+                val bytes = LocalLibraryManager.readUriBytes(context, effectiveLocalUri)
+                if (bytes == null || bytes.isEmpty()) {
+                    failed = true
+                } else {
+                    val parsed = runCatching { DocumentTextExtractor.parse(ext, bytes) }.getOrNull()
+                    val blocks = parsed?.effectiveBlocks.orEmpty()
+                    docBlocks = blocks
+                    failed = blocks.isEmpty()
+                }
+            }
+            loading = false
+            return@LaunchedEffect
+        }
+
         val file = when {
-            localFile != null && localFile.isFile && localFile.length() > 0L -> {
-                runCatching { localFile.setLastModified(System.currentTimeMillis()) }
-                localFile
+            effectiveLocalFile != null && effectiveLocalFile.isFile && effectiveLocalFile.length() > 0L -> {
+                runCatching { effectiveLocalFile.setLastModified(System.currentTimeMillis()) }
+                effectiveLocalFile
             }
             isPdf || DocumentTextExtractor.isSupported(ext) -> {
-                DocFileCache.obtain(context, fileUrl, ext.ifBlank { "bin" }) {
-                    FurRepository.getInstance(context).fetchSubmissionFile(fileUrl)
+                DocFileCache.obtain(context, effectiveFileUrl, ext.ifBlank { "bin" }) {
+                    FurRepository.getInstance(context).fetchSubmissionFile(effectiveFileUrl)
                 }
             }
             else -> null
@@ -330,17 +498,22 @@ fun DocumentViewerScreen(
             loading = false
             return@LaunchedEffect
         }
-        // 记录文档元数据，供「已下载 → 已缓存 → 书库」离线展示与直达阅读
-        DocFileCache.recordMetadataByFileName(
-            context = context,
-            fileName = file.name,
-            url = fileUrl,
-            ext = ext.ifBlank { "bin" },
-            title = title,
-            author = author.ifBlank { sourceLabel.orEmpty() },
-            postId = postId,
-            coverUrl = coverUrl.orEmpty()
-        )
+        // 仅当文件位于 DocFileCache 缓存目录时才写入缓存元数据，避免本地导入/文件夹书籍污染离线缓存清单
+        val isDocCacheFile = runCatching {
+            file.parentFile?.canonicalPath == DocFileCache.cacheDir(context).canonicalPath
+        }.getOrDefault(false)
+        if (isDocCacheFile) {
+            DocFileCache.recordMetadataByFileName(
+                context = context,
+                fileName = file.name,
+                url = effectiveFileUrl,
+                ext = ext.ifBlank { "bin" },
+                title = effectiveTitle,
+                author = author.ifBlank { effectiveSourceLabel.orEmpty() },
+                postId = postId,
+                coverUrl = effectiveCoverUrl.orEmpty()
+            )
+        }
         if (isPdf) {
             val pdfText = PdfTextExtractor.extract(context, file)
             when {
@@ -362,14 +535,20 @@ fun DocumentViewerScreen(
         loading = false
     }
 
+    // 轻量 O(1) 翻译状态变更通知流，避免在大文档中为数千段落创建 merge() 并发协程
+    val translationChangedFlow = remember(docBlocks, effectiveCoverUrl, prefs.storyGranularity, documentConfig) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    }
+
     // 构造保序图文渲染块，同时将封面图（若有且文档自身无首图）优雅置于篇首，并为每张媒体赋予确定序号与固有宽高
-    val renderBlocks = remember(docBlocks, coverUrl, prefs.storyGranularity, documentConfig) {
+    val renderBlocks = remember(docBlocks, effectiveCoverUrl, prefs.storyGranularity, documentConfig) {
         var pIdx = 0
         var mediaIdx = 0
         val list = ArrayList<RenderBlock>(docBlocks.size + 1)
+        val notifyChanged: () -> Unit = { translationChangedFlow.tryEmit(Unit) }
         val firstIsImage = docBlocks.firstOrNull() is DocumentBlock.Image
-        if (!coverUrl.isNullOrBlank() && !firstIsImage) {
-            list.add(RenderBlock.ImageBlock(url = coverUrl, mediaIndex = mediaIdx++))
+        if (!effectiveCoverUrl.isNullOrBlank() && !firstIsImage) {
+            list.add(RenderBlock.ImageBlock(url = effectiveCoverUrl, mediaIndex = mediaIdx++))
         }
         for (block in docBlocks) {
             when (block) {
@@ -381,7 +560,12 @@ fun DocumentViewerScreen(
                             isHeading = true,
                             headingLevel = block.level,
                             entries = units.map {
-                                TranslationEntry(it, TranslationCategory.DESCRIPTION, configOverride = settings.documentConfig)
+                                TranslationEntry(
+                                    text = it,
+                                    category = TranslationCategory.DESCRIPTION,
+                                    configOverride = settings.documentConfig,
+                                    onStateChanged = notifyChanged
+                                )
                             },
                             paragraphIndex = pIdx++
                         )
@@ -399,7 +583,12 @@ fun DocumentViewerScreen(
                             isHeading = false,
                             headingLevel = 0,
                             entries = units.map {
-                                TranslationEntry(it, TranslationCategory.DESCRIPTION, configOverride = settings.documentConfig)
+                                TranslationEntry(
+                                    text = it,
+                                    category = TranslationCategory.DESCRIPTION,
+                                    configOverride = settings.documentConfig,
+                                    onStateChanged = notifyChanged
+                                )
                             },
                             paragraphIndex = pIdx++
                         )
@@ -441,9 +630,8 @@ fun DocumentViewerScreen(
     // Debounced translation completion tick so pagination & Fast Read re-measure cleanly once translations finish
     var translationEpoch by remember(allEntries) { mutableIntStateOf(0) }
     @OptIn(FlowPreview::class)
-    LaunchedEffect(allEntries) {
-        if (allEntries.isEmpty()) return@LaunchedEffect
-        allEntries.map { it.state }.merge()
+    LaunchedEffect(translationChangedFlow) {
+        translationChangedFlow
             .debounce(260L)
             .collect {
                 translationEpoch++
@@ -471,7 +659,19 @@ fun DocumentViewerScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showTranslationSettings by remember { mutableStateOf(false) }
-    var previewMediaIndex by remember(fileUrl, initialText, initialHtml) { mutableStateOf<Int?>(null) }
+    var previewMediaIndex by remember(effectiveFileUrl, effectiveInitialText, effectiveInitialHtml) {
+        mutableStateOf<Int?>(null)
+    }
+
+    // 进入快读 / 逐行 / 段落辅助模式时自动隐藏顶部与底部菜单，保持沉浸视野
+    LaunchedEffect(layoutMode) {
+        if (layoutMode == ReaderLayoutMode.PARAGRAPH ||
+            layoutMode == ReaderLayoutMode.LINE_GUIDE ||
+            layoutMode == ReaderLayoutMode.FAST_READ
+        ) {
+            controlsVisible = false
+        }
+    }
 
     val openMediaPreview: (RenderBlock.ImageBlock) -> Unit = { clicked ->
         val idx = documentMedia.indexOfFirst { it.mediaIndex == clicked.mediaIndex }
@@ -482,7 +682,7 @@ fun DocumentViewerScreen(
     val allCopiedToast = stringResource(R.string.toast_document_full_copied)
     val txtSavedTemplate = stringResource(R.string.toast_document_txt_saved)
     val txtFailedText = stringResource(R.string.toast_document_txt_failed)
-    val decodedTitle = remember(title) { com.furay.app.translate.data.HtmlEntities.decodeDisplayText(title) }
+    val decodedTitle = remember(effectiveTitle) { com.furay.app.translate.data.HtmlEntities.decodeDisplayText(effectiveTitle) }
 
     val animatedBg by animateColorAsState(
         targetValue = readerTheme.bg,
@@ -629,7 +829,7 @@ fun DocumentViewerScreen(
                 (if (isSpreadLayout) spreadMaxImageHeightDp else singleMaxImageHeightDp).roundToPx()
             }
 
-            // 真像素精确断行分页（响应字体/字号/字重/行距/四向页边距/单双页/翻译显示模式，显隐菜单绝不触发重排）
+            // 真像素精确断行分页（响应字体/字号/字重/行距/首行缩进/四向页边距/单双页/双语样式/翻译模式，显隐菜单绝不触发重排）
             val pages = remember(
                 renderBlocks,
                 columnWidthPx,
@@ -639,6 +839,8 @@ fun DocumentViewerScreen(
                 readerPrefs.fontId,
                 measureFontWeight,
                 justifyText,
+                firstLineIndentEm,
+                bilingualStyleSpec,
                 translationViewMode,
                 translationEpoch,
                 isSpreadLayout,
@@ -646,7 +848,8 @@ fun DocumentViewerScreen(
                 perBlockExtraHeightPx,
                 bilingualGapPx,
                 activeMaxImageHeightPx,
-                bodyLargeStyle
+                bodyLargeStyle,
+                density.density
             ) {
                 paginateBlocksMeasured(
                     blocks = renderBlocks,
@@ -663,7 +866,10 @@ fun DocumentViewerScreen(
                     blockGapPx = spreadBlockGapPx,
                     perBlockExtraHeightPx = perBlockExtraHeightPx,
                     bilingualGapPx = bilingualGapPx,
-                    maxImageHeightPx = activeMaxImageHeightPx
+                    maxImageHeightPx = activeMaxImageHeightPx,
+                    firstLineIndentEm = firstLineIndentEm,
+                    bilingualStyleSpec = bilingualStyleSpec,
+                    densityScale = density.density
                 )
             }
             val spreadCount = remember(pages.size, isDoublePage) {
@@ -702,7 +908,7 @@ fun DocumentViewerScreen(
                 }
             }
 
-            // 仅在真正重排（调字号/字重/页边距/切换单双页/译文就绪）后重锚到当前段落，避免页数缩减夹紧误改锚点
+            // 仅在真正重排（调字号/字重/首行缩进/页边距/切换单双页/译文就绪）后重锚到当前段落，避免页数缩减夹紧误改锚点
             LaunchedEffect(pages, isDoublePage, hasAppliedRestoredProgress) {
                 if (!hasAppliedRestoredProgress || pages.isEmpty()) return@LaunchedEffect
                 val anchoredPage = findAnchorPageIndex(
@@ -808,16 +1014,16 @@ fun DocumentViewerScreen(
             }
 
             val chapterSubtitle = when {
-                isResolvingSeries -> stringResource(
+                isResolvingSeries && activeLocalBook == null -> stringResource(
                     R.string.comic_reader_resolving_count,
-                    chapters.size.coerceAtLeast(1)
+                    effectiveChapters.size.coerceAtLeast(1)
                 )
-                chapters.size > 1 -> stringResource(
+                effectiveChapters.size > 1 -> stringResource(
                     R.string.doc_chapter_progress,
                     currentChapterIndex + 1,
-                    chapters.size
+                    effectiveChapters.size
                 )
-                sourceLabel != null -> sourceLabel
+                effectiveSourceLabel != null -> effectiveSourceLabel
                 else -> null
             }
 
@@ -859,10 +1065,10 @@ fun DocumentViewerScreen(
                                 Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = readerTheme.secondary, modifier = Modifier.size(48.dp))
                                 Spacer(Modifier.height(12.dp))
                                 Text(stringResource(R.string.pdf_no_text_layer), fontSize = 13.sp, color = readerTheme.secondary)
-                                if (onSwitchToPdfPages != null) {
+                                if (effectiveOnSwitchToPdfPages != null) {
                                     Spacer(Modifier.height(14.dp))
                                     Surface(
-                                        onClick = onSwitchToPdfPages,
+                                        onClick = effectiveOnSwitchToPdfPages,
                                         shape = RoundedCornerShape(20.dp),
                                         color = readerTheme.accent.copy(alpha = 0.16f),
                                         border = BorderStroke(1.dp, readerTheme.accent.copy(alpha = 0.45f))
@@ -909,25 +1115,26 @@ fun DocumentViewerScreen(
                                             state = pagerState,
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .pointerInput(spreadCount, currentChapterIndex, chapters.size) {
+                                                .pointerInput(spreadCount, currentChapterIndex, effectiveChapters.size) {
                                                     detectTapGestures { offset ->
-                                                        val ratio = if (size.width > 0) offset.x / size.width.toFloat() else 0.5f
-                                                        when {
-                                                            ratio < 0.28f -> {
+                                                        when (classifyReaderTapZone(offset.x, size.width)) {
+                                                            ReaderTapZone.LEFT -> {
+                                                                controlsVisible = false
                                                                 if (pagerState.currentPage > 0) {
                                                                     scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                                                                } else if (onSelectChapter != null && currentChapterIndex > 0) {
-                                                                    onSelectChapter(currentChapterIndex - 1)
+                                                                } else if (effectiveOnSelectChapter != null && currentChapterIndex > 0) {
+                                                                    effectiveOnSelectChapter(currentChapterIndex - 1)
                                                                 }
                                                             }
-                                                            ratio > 0.72f -> {
+                                                            ReaderTapZone.RIGHT -> {
+                                                                controlsVisible = false
                                                                 if (pagerState.currentPage < spreadCount - 1) {
                                                                     scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                                                                } else if (onSelectChapter != null && currentChapterIndex < chapters.lastIndex) {
-                                                                    onSelectChapter(currentChapterIndex + 1)
+                                                                } else if (effectiveOnSelectChapter != null && currentChapterIndex < effectiveChapters.lastIndex) {
+                                                                    effectiveOnSelectChapter(currentChapterIndex + 1)
                                                                 }
                                                             }
-                                                            else -> controlsVisible = !controlsVisible
+                                                            ReaderTapZone.CENTER -> controlsVisible = !controlsVisible
                                                         }
                                                     }
                                                 }
@@ -992,6 +1199,8 @@ fun DocumentViewerScreen(
                                                         marginBottomDp = effectiveDoubleBottom,
                                                         marginLeftDp = effectiveDoubleLeft,
                                                         marginRightDp = effectiveDoubleRight,
+                                                        firstLineIndentEm = firstLineIndentEm,
+                                                        bilingualStyleSpec = bilingualStyleSpec,
                                                         totalMediaCount = documentMedia.size,
                                                         maxImageHeightDp = spreadMaxImageHeightDp,
                                                         onTapText = null,
@@ -1040,6 +1249,8 @@ fun DocumentViewerScreen(
                                                                     resolvedFont = resolvedReaderFont,
                                                                     fontWeight = fontWeight,
                                                                     justifyText = justifyText,
+                                                                    firstLineIndentEm = firstLineIndentEm,
+                                                                    bilingualStyleSpec = bilingualStyleSpec,
                                                                     onTapText = null,
                                                                     onTapImage = openMediaPreview,
                                                                     totalMediaCount = documentMedia.size,
@@ -1097,6 +1308,10 @@ fun DocumentViewerScreen(
                                             },
                                             onToggleControls = { controlsVisible = !controlsVisible },
                                             onTapImage = openMediaPreview,
+                                            firstLineIndentEm = firstLineIndentEm,
+                                            bilingualStyleSpec = bilingualStyleSpec,
+                                            controlsVisible = controlsVisible,
+                                            onHideControls = { controlsVisible = false },
                                             totalMediaCount = documentMedia.size,
                                             pages = pages,
                                             doublePageSpread = readerPrefs.assistDoublePage,
@@ -1140,6 +1355,9 @@ fun DocumentViewerScreen(
                                             },
                                             onToggleControls = { controlsVisible = !controlsVisible },
                                             onTapImage = openMediaPreview,
+                                            firstLineIndentEm = firstLineIndentEm,
+                                            controlsVisible = controlsVisible,
+                                            onHideControls = { controlsVisible = false },
                                             totalMediaCount = documentMedia.size,
                                             pages = pages,
                                             doublePageSpread = readerPrefs.assistDoublePage,
@@ -1176,6 +1394,9 @@ fun DocumentViewerScreen(
                                                 anchorCharOffset = 0
                                             },
                                             onToggleControls = { controlsVisible = !controlsVisible },
+                                            firstLineIndentEm = firstLineIndentEm,
+                                            controlsVisible = controlsVisible,
+                                            onHideControls = { controlsVisible = false },
                                             pages = pages,
                                             doublePageSpread = readerPrefs.assistDoublePage,
                                             onDoublePageSpreadChange = {
@@ -1192,7 +1413,7 @@ fun DocumentViewerScreen(
                                         )
                                     }
                                     ReaderLayoutMode.SCROLL -> {
-                                        // 连续滚动模式（图文混排，支持四向页边距）
+                                        // 连续滚动模式（图文混排，支持四向页边距、首行缩进与双语译文样式）
                                         LazyColumn(
                                             state = listState,
                                             modifier = Modifier
@@ -1221,6 +1442,8 @@ fun DocumentViewerScreen(
                                                     resolvedFont = resolvedReaderFont,
                                                     fontWeight = fontWeight,
                                                     justifyText = justifyText,
+                                                    firstLineIndentEm = firstLineIndentEm,
+                                                    bilingualStyleSpec = bilingualStyleSpec,
                                                     onTapText = { controlsVisible = !controlsVisible },
                                                     onTapImage = openMediaPreview,
                                                     totalMediaCount = documentMedia.size
@@ -1285,7 +1508,7 @@ fun DocumentViewerScreen(
                                         )
                                     }
                                 }
-                                if (onRefreshSeries != null) {
+                                if (onRefreshSeries != null && activeLocalBook == null) {
                                     IconButton(
                                         onClick = onRefreshSeries,
                                         enabled = !isResolvingSeries
@@ -1330,7 +1553,7 @@ fun DocumentViewerScreen(
                                     onClick = {
                                         scope.launch {
                                             val exportLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
-                                            val saved = exportTextToDownloads(context, title, exportLines)
+                                            val saved = exportTextToDownloads(context, effectiveTitle, exportLines)
                                             android.widget.Toast.makeText(
                                                 context,
                                                 if (saved != null) String.format(txtSavedTemplate, saved) else txtFailedText,
@@ -1532,7 +1755,7 @@ fun DocumentViewerScreen(
                             }
                         }
 
-                        // Apple Books 风格底部操作行（章节切换 / 阅读模式轮换 / 段落 / 逐行 / 快读 / Aa / 目录）
+                        // Apple Books 风格底部操作行（章节切换 / 排版切换 / 辅助阅读(快读·逐行·段落) / Aa / 本地书架 / 目录）
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1540,9 +1763,9 @@ fun DocumentViewerScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (chapters.size > 1 && onSelectChapter != null) {
+                            if (effectiveChapters.size > 1 && effectiveOnSelectChapter != null) {
                                 IconButton(
-                                    onClick = { onSelectChapter(currentChapterIndex - 1) },
+                                    onClick = { effectiveOnSelectChapter(currentChapterIndex - 1) },
                                     enabled = currentChapterIndex > 0,
                                     modifier = Modifier.size(36.dp)
                                 ) {
@@ -1588,86 +1811,108 @@ fun DocumentViewerScreen(
                                 }
                             )
 
-                            // Apple Books 段落模式直达按钮
-                            val isParagraphMode = layoutMode == ReaderLayoutMode.PARAGRAPH
-                            ReaderBottomToolButton(
-                                icon = ReaderLayoutMode.PARAGRAPH.icon,
-                                label = stringResource(R.string.doc_mode_paragraph),
-                                tint = if (isParagraphMode) readerTheme.accent else readerTheme.text,
-                                active = isParagraphMode,
-                                onClick = {
-                                    val next = if (isParagraphMode) {
-                                        if (readerPrefs.assistDoublePage) ReaderLayoutMode.DOUBLE_PAGE else ReaderLayoutMode.PAGED
-                                    } else {
+                            // 统一辅助阅读按钮（集成 快读 / 逐行 / 段落 三种模式）
+                            var assistMenuExpanded by remember { mutableStateOf(false) }
+                            Box {
+                                val assistIcon = if (isAssistMode) layoutMode.icon else Icons.Default.AutoAwesome
+                                val assistLabel = if (isAssistMode) {
+                                    stringResource(layoutMode.labelRes)
+                                } else {
+                                    stringResource(R.string.doc_assist_reading)
+                                }
+                                ReaderBottomToolButton(
+                                    icon = assistIcon,
+                                    label = assistLabel,
+                                    tint = if (isAssistMode) readerTheme.accent else readerTheme.text,
+                                    active = isAssistMode,
+                                    onClick = { assistMenuExpanded = true }
+                                )
+                                DropdownMenu(
+                                    expanded = assistMenuExpanded,
+                                    onDismissRequest = { assistMenuExpanded = false },
+                                    containerColor = readerTheme.sheetBg
+                                ) {
+                                    listOf(
+                                        ReaderLayoutMode.FAST_READ,
+                                        ReaderLayoutMode.LINE_GUIDE,
                                         ReaderLayoutMode.PARAGRAPH
-                                    }
-                                    val nextAssistDouble = if (!isParagraphMode && layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
-                                        true
-                                    } else {
-                                        readerPrefs.assistDoublePage
-                                    }
-                                    updateReaderPrefs(
-                                        readerPrefs.copy(
-                                            layoutModeName = next.name,
-                                            assistDoublePage = nextAssistDouble
+                                    ).forEach { mode ->
+                                        val selected = layoutMode == mode
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(mode.labelRes),
+                                                    color = if (selected) readerTheme.accent else readerTheme.text,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    fontSize = 13.5.sp
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = mode.icon,
+                                                    contentDescription = null,
+                                                    tint = if (selected) readerTheme.accent else readerTheme.secondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = readerTheme.accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                assistMenuExpanded = false
+                                                val nextAssistDouble = if (layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
+                                                    true
+                                                } else {
+                                                    readerPrefs.assistDoublePage
+                                                }
+                                                controlsVisible = false
+                                                updateReaderPrefs(
+                                                    readerPrefs.copy(
+                                                        layoutModeName = mode.name,
+                                                        assistDoublePage = nextAssistDouble
+                                                    )
+                                                )
+                                            }
                                         )
-                                    )
-                                }
-                            )
-
-                            // 逐行导读直达按钮
-                            val isLineGuideMode = layoutMode == ReaderLayoutMode.LINE_GUIDE
-                            ReaderBottomToolButton(
-                                icon = ReaderLayoutMode.LINE_GUIDE.icon,
-                                label = stringResource(R.string.doc_mode_line_guide),
-                                tint = if (isLineGuideMode) readerTheme.accent else readerTheme.text,
-                                active = isLineGuideMode,
-                                onClick = {
-                                    val next = if (isLineGuideMode) {
-                                        if (readerPrefs.assistDoublePage) ReaderLayoutMode.DOUBLE_PAGE else ReaderLayoutMode.PAGED
-                                    } else {
-                                        ReaderLayoutMode.LINE_GUIDE
                                     }
-                                    val nextAssistDouble = if (!isLineGuideMode && layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
-                                        true
-                                    } else {
-                                        readerPrefs.assistDoublePage
-                                    }
-                                    updateReaderPrefs(
-                                        readerPrefs.copy(
-                                            layoutModeName = next.name,
-                                            assistDoublePage = nextAssistDouble
+                                    if (isAssistMode) {
+                                        HorizontalDivider(color = readerTheme.divider, thickness = 0.5.dp)
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(R.string.doc_assist_exit),
+                                                    color = readerTheme.secondary,
+                                                    fontSize = 13.sp
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = null,
+                                                    tint = readerTheme.secondary,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                assistMenuExpanded = false
+                                                val exitMode = if (readerPrefs.assistDoublePage) {
+                                                    ReaderLayoutMode.DOUBLE_PAGE
+                                                } else {
+                                                    ReaderLayoutMode.PAGED
+                                                }
+                                                updateReaderPrefs(readerPrefs.copy(layoutModeName = exitMode.name))
+                                            }
                                         )
-                                    )
-                                }
-                            )
-
-                            // Apple Books 快读模式直达按钮
-                            val isFastReadMode = layoutMode == ReaderLayoutMode.FAST_READ
-                            ReaderBottomToolButton(
-                                icon = ReaderLayoutMode.FAST_READ.icon,
-                                label = stringResource(R.string.doc_mode_fast_read),
-                                tint = if (isFastReadMode) readerTheme.accent else readerTheme.text,
-                                active = isFastReadMode,
-                                onClick = {
-                                    val next = if (isFastReadMode) {
-                                        if (readerPrefs.assistDoublePage) ReaderLayoutMode.DOUBLE_PAGE else ReaderLayoutMode.PAGED
-                                    } else {
-                                        ReaderLayoutMode.FAST_READ
                                     }
-                                    val nextAssistDouble = if (!isFastReadMode && layoutMode == ReaderLayoutMode.DOUBLE_PAGE) {
-                                        true
-                                    } else {
-                                        readerPrefs.assistDoublePage
-                                    }
-                                    updateReaderPrefs(
-                                        readerPrefs.copy(
-                                            layoutModeName = next.name,
-                                            assistDoublePage = nextAssistDouble
-                                        )
-                                    )
                                 }
-                            )
+                            }
 
                             // Aa 主题与字体设置
                             ReaderBottomToolButton(
@@ -1677,11 +1922,20 @@ fun DocumentViewerScreen(
                                 onClick = { showAppearanceSheet = true }
                             )
 
+                            // 本地文件与文件夹书架
+                            ReaderBottomToolButton(
+                                icon = Icons.Default.FolderOpen,
+                                label = stringResource(R.string.doc_local_library_btn),
+                                tint = if (activeLocalBook != null) readerTheme.accent else readerTheme.text,
+                                active = activeLocalBook != null,
+                                onClick = { showLocalLibrarySheet = true }
+                            )
+
                             // 目录 / 系列章节
                             val hasHeadings = remember(renderBlocks) {
                                 renderBlocks.any { it is RenderBlock.TextBlock && it.isHeading }
                             }
-                            if (chapters.size > 1 || hasHeadings) {
+                            if (effectiveChapters.size > 1 || hasHeadings) {
                                 ReaderBottomToolButton(
                                     icon = Icons.AutoMirrored.Filled.FormatListBulleted,
                                     label = stringResource(R.string.doc_toc),
@@ -1690,25 +1944,25 @@ fun DocumentViewerScreen(
                                 )
                             }
 
-                            if (isPdf && onSwitchToPdfPages != null) {
+                            if (isPdf && effectiveOnSwitchToPdfPages != null) {
                                 ReaderBottomToolButton(
                                     icon = Icons.Default.PictureAsPdf,
                                     label = stringResource(R.string.doc_open_pages),
                                     tint = readerTheme.text,
-                                    onClick = onSwitchToPdfPages
+                                    onClick = effectiveOnSwitchToPdfPages
                                 )
                             }
 
-                            if (chapters.size > 1 && onSelectChapter != null) {
+                            if (effectiveChapters.size > 1 && effectiveOnSelectChapter != null) {
                                 IconButton(
-                                    onClick = { onSelectChapter(currentChapterIndex + 1) },
-                                    enabled = currentChapterIndex < chapters.lastIndex,
+                                    onClick = { effectiveOnSelectChapter(currentChapterIndex + 1) },
+                                    enabled = currentChapterIndex < effectiveChapters.lastIndex,
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.ChevronRight,
                                         contentDescription = stringResource(R.string.doc_next_chapter),
-                                        tint = if (currentChapterIndex < chapters.lastIndex) readerTheme.text else readerTheme.secondary.copy(alpha = 0.35f)
+                                        tint = if (currentChapterIndex < effectiveChapters.lastIndex) readerTheme.text else readerTheme.secondary.copy(alpha = 0.35f)
                                     )
                                 }
                             }
@@ -1718,7 +1972,7 @@ fun DocumentViewerScreen(
                 }
             }
 
-            // ── Apple Books `Aa` 主题、字体、双页/段落/快读、译文显示设置面板 ──
+            // ── Apple Books `Aa` 主题、字体、双页/段落/快读、双语样式、首行缩进设置面板 ──
             if (showAppearanceSheet) {
                 AppleBooksAppearanceSheet(
                     readerPrefs = readerPrefs,
@@ -1757,6 +2011,45 @@ fun DocumentViewerScreen(
                 )
             }
 
+            // ── 本地文件与链接文件夹书架弹窗 ──
+            if (showLocalLibrarySheet) {
+                DocumentLocalLibrarySheet(
+                    snapshot = localLibrarySnapshot,
+                    loading = localLibraryLoading,
+                    activeBookKey = effectiveFileUrl,
+                    theme = readerTheme,
+                    onImportLocalFiles = {
+                        localFileImportLauncher.launch(arrayOf("*/*"))
+                    },
+                    onLinkLocalFolder = {
+                        localFolderLinkLauncher.launch(null)
+                    },
+                    onRefresh = { refreshLocalLibrary() },
+                    onOpenBook = { book ->
+                        showLocalLibrarySheet = false
+                        activeLocalBook = book
+                    },
+                    onDeleteImportedBook = { book ->
+                        scope.launch {
+                            val removed = LocalLibraryManager.deleteImportedBook(context, book.id)
+                            if (removed) {
+                                if (activeLocalBook?.id == book.id) activeLocalBook = null
+                                refreshLocalLibrary()
+                                android.widget.Toast.makeText(context, localBookDeletedText, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onUnlinkFolder = { folder ->
+                        scope.launch {
+                            LocalLibraryManager.unlinkLocalFolder(context, folder.treeUri)
+                            refreshLocalLibrary()
+                            android.widget.Toast.makeText(context, localFolderUnlinkedText, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDismiss = { showLocalLibrarySheet = false }
+                )
+            }
+
             // ── 目录 / 章节列表弹窗 ──
             if (showTocSheet) {
                 val headings = remember(renderBlocks) {
@@ -1777,8 +2070,8 @@ fun DocumentViewerScreen(
                             .padding(bottom = 28.dp)
                     ) {
                         Text(
-                            text = if (chapters.size > 1) {
-                                stringResource(R.string.comic_reader_toc_header, chapters.size)
+                            text = if (effectiveChapters.size > 1) {
+                                stringResource(R.string.comic_reader_toc_header, effectiveChapters.size)
                             } else {
                                 stringResource(R.string.doc_toc)
                             },
@@ -1788,8 +2081,8 @@ fun DocumentViewerScreen(
                             modifier = Modifier.padding(bottom = 12.dp)
                         )
                         LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
-                            if (chapters.size > 1 && onSelectChapter != null) {
-                                itemsIndexed(chapters) { idx, ch ->
+                            if (effectiveChapters.size > 1 && effectiveOnSelectChapter != null) {
+                                itemsIndexed(effectiveChapters) { idx, ch ->
                                     val isCurrent = idx == currentChapterIndex
                                     Row(
                                         modifier = Modifier
@@ -1801,7 +2094,7 @@ fun DocumentViewerScreen(
                                             )
                                             .clickable {
                                                 showTocSheet = false
-                                                onSelectChapter(idx)
+                                                effectiveOnSelectChapter(idx)
                                             }
                                             .padding(horizontal = 12.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1847,6 +2140,17 @@ fun DocumentViewerScreen(
                 }
             }
         }
+    }
+
+    // 本地 PDF 切至原版分页视图
+    activeLocalPdfBook?.let { pdfBook ->
+        PdfViewerScreen(
+            pdfUrl = pdfBook.progressUrlKey,
+            title = pdfBook.title,
+            onClose = { activeLocalPdfBook = null },
+            localFile = pdfBook.localFile,
+            localUri = pdfBook.contentUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        )
     }
 
     // 内嵌图片点击全屏画廊预览（支持双指缩放、一键保存与底部文档全部媒体可左右滑动缩略图条）
@@ -1938,6 +2242,8 @@ internal fun RenderDocumentBlockItem(
     resolvedFont: ResolvedReaderFont,
     fontWeight: Int,
     justifyText: Boolean,
+    firstLineIndentEm: Float = 0f,
+    bilingualStyleSpec: BilingualStyleSpec = BilingualStyleSpec(),
     onTapText: (() -> Unit)?,
     onTapImage: (RenderBlock.ImageBlock) -> Unit,
     totalMediaCount: Int = 0,
@@ -2017,6 +2323,7 @@ internal fun RenderDocumentBlockItem(
                 paragraph = block.text,
                 isHeading = block.isHeading,
                 headingLevel = block.headingLevel,
+                isContinuationSlice = block.isContinuationSlice,
                 highlightQuery = highlightQuery,
                 entries = block.entries,
                 precomputedTranslation = block.precomputedTranslation,
@@ -2028,6 +2335,8 @@ internal fun RenderDocumentBlockItem(
                 resolvedFont = resolvedFont,
                 fontWeight = fontWeight,
                 justifyText = justifyText,
+                firstLineIndentEm = firstLineIndentEm,
+                bilingualStyleSpec = bilingualStyleSpec,
                 onTap = onTapText
             )
         }
@@ -2068,7 +2377,7 @@ internal fun findAnchorPageIndex(
 
 /**
  * 真像素级排版分页器：
- * 在真实视口/双页单栏宽度、字号、字体族、自定义字重、行距、四向页边距、对齐与译文模式下测量每段高度，
+ * 在真实视口/双页单栏宽度、字号、字体族、自定义字重、行距、首行缩进、四向页边距、对齐与双语译文样式下测量每段高度，
  * 当超长段落（含双语/仅译文）装不下当前页剩余空间时按精确行边界切分到下一页，做到零截断；
  * 同时为纯图页继承上一有效段落号并记录首块序号，保证重排时不跳回第一页。
  */
@@ -2087,7 +2396,10 @@ private fun paginateBlocksMeasured(
     blockGapPx: Int,
     perBlockExtraHeightPx: Int = 0,
     bilingualGapPx: Int = 0,
-    maxImageHeightPx: Int = (viewportHeightPx * 0.56f).roundToInt()
+    maxImageHeightPx: Int = (viewportHeightPx * 0.56f).roundToInt(),
+    firstLineIndentEm: Float = 0f,
+    bilingualStyleSpec: BilingualStyleSpec = BilingualStyleSpec(),
+    densityScale: Float = 1f
 ): List<ReaderPage> {
     if (blocks.isEmpty()) return emptyList()
     val strokeRatio = if (resolvedFont.isStaticFileFont) {
@@ -2100,6 +2412,9 @@ private fun paginateBlocksMeasured(
     val safeW = (viewportWidthPx * widthSafetyFactor).roundToInt().coerceAtLeast(110)
     val safeH = viewportHeightPx.coerceAtLeast(120)
     val constraints = Constraints(maxWidth = safeW)
+    val transHorizInsetPx = (bilingualStyleSpec.horizontalInsetDp() * densityScale).roundToInt().coerceAtLeast(0)
+    val transVertInsetPx = (bilingualStyleSpec.verticalInsetDp() * densityScale).roundToInt().coerceAtLeast(0)
+    val bilingualConstraints = Constraints(maxWidth = (safeW - transHorizInsetPx).coerceAtLeast(90))
 
     val pages = ArrayList<ReaderPage>()
     var curBlocks = ArrayList<RenderBlock>()
@@ -2129,7 +2444,10 @@ private fun paginateBlocksMeasured(
         blockIdx: Int,
         sourceBlock: RenderBlock.TextBlock,
         fullText: String,
-        style: TextStyle,
+        firstSliceStyle: TextStyle,
+        continuationStyle: TextStyle,
+        measureConstraints: Constraints,
+        extraVerticalInsetPx: Int,
         isTranslationSlice: Boolean,
         attachEntriesToFirstSlice: Boolean,
         suppressTranslationOnOriginal: Boolean,
@@ -2139,12 +2457,13 @@ private fun paginateBlocksMeasured(
         var consumedChars = 0
         var isFirstSlice = true
         while (remainingText.isNotEmpty()) {
+            val activeStyle = if (isFirstSlice) firstSliceStyle else continuationStyle
             val layout = textMeasurer.measure(
                 text = AnnotatedString(remainingText),
-                style = style,
-                constraints = constraints
+                style = activeStyle,
+                constraints = measureConstraints
             )
-            val totalH = layout.size.height + perBlockExtraHeightPx
+            val totalH = layout.size.height + extraVerticalInsetPx + perBlockExtraHeightPx
             val gap = if (curBlocks.isEmpty()) 0 else blockGapPx
             if (usedHeightPx + gap + totalH <= safeH) {
                 if (firstParaIdx < 0) firstParaIdx = sourceBlock.paragraphIndex
@@ -2154,21 +2473,23 @@ private fun paginateBlocksMeasured(
                         text = "",
                         entries = emptyList(),
                         sliceStartOffset = baseOffset + consumedChars,
-                        precomputedTranslation = remainingText
+                        precomputedTranslation = remainingText,
+                        isContinuationSlice = !isFirstSlice
                     )
-                    isFirstSlice && remainingText.length == sourceBlock.text.length && !suppressTranslationOnOriginal -> sourceBlock
+                    isFirstSlice && remainingText == sourceBlock.text && !suppressTranslationOnOriginal -> sourceBlock
                     else -> sourceBlock.copy(
                         text = remainingText,
                         entries = if (isFirstSlice && attachEntriesToFirstSlice) sourceBlock.entries else emptyList(),
                         sliceStartOffset = baseOffset + consumedChars,
-                        precomputedTranslation = if (suppressTranslationOnOriginal) "" else null
+                        precomputedTranslation = if (suppressTranslationOnOriginal) "" else null,
+                        isContinuationSlice = !isFirstSlice
                     )
                 }
                 curBlocks.add(sliceBlock)
                 usedHeightPx += gap + totalH
                 remainingText = ""
             } else {
-                val availH = safeH - usedHeightPx - gap - perBlockExtraHeightPx
+                val availH = safeH - usedHeightPx - gap - extraVerticalInsetPx - perBlockExtraHeightPx
                 var fitLines = 0
                 for (ln in 0 until layout.lineCount) {
                     if (layout.getLineBottom(ln) <= availH.toFloat()) {
@@ -2199,14 +2520,16 @@ private fun paginateBlocksMeasured(
                             text = "",
                             entries = emptyList(),
                             sliceStartOffset = baseOffset + consumedChars,
-                            precomputedTranslation = head
+                            precomputedTranslation = head,
+                            isContinuationSlice = !isFirstSlice
                         )
                     } else {
                         sourceBlock.copy(
                             text = head,
                             entries = if (isFirstSlice && attachEntriesToFirstSlice) sourceBlock.entries else emptyList(),
                             sliceStartOffset = baseOffset + consumedChars,
-                            precomputedTranslation = if (suppressTranslationOnOriginal) "" else null
+                            precomputedTranslation = if (suppressTranslationOnOriginal) "" else null,
+                            isContinuationSlice = !isFirstSlice
                         )
                     }
                     curBlocks.add(sliceBlock)
@@ -2272,12 +2595,26 @@ private fun paginateBlocksMeasured(
                         ReaderPreferences.MAX_FONT_WEIGHT
                     )
                 }
-                val style = baseBodyStyle.copy(
+                val baseIndent = computeParagraphTextIndent(
+                    fontSizeSp = effSp,
+                    firstLineIndentEm = firstLineIndentEm,
+                    isHeading = block.isHeading,
+                    isContinuationSlice = false
+                )
+                val styleCont = baseBodyStyle.copy(
                     fontSize = effSp.sp,
                     lineHeight = (effSp * lineHeightMult).sp,
                     fontWeight = FontWeight(effWeight),
                     fontFamily = resolvedFont.fontFamily,
-                    textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start
+                    textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start,
+                    textIndent = TextIndent.None
+                )
+                val styleFirst = styleCont.copy(textIndent = baseIndent)
+                val normalizedOriginal = normalizeParagraphForIndent(
+                    text = block.text,
+                    firstLineIndentEm = firstLineIndentEm,
+                    isHeading = block.isHeading,
+                    isContinuationSlice = false
                 )
                 val readyTranslation = if (translationMode == ReaderTranslationViewMode.ORIGINAL || block.entries.isEmpty()) {
                     ""
@@ -2286,7 +2623,13 @@ private fun paginateBlocksMeasured(
                     val allShowing = states.isNotEmpty() &&
                         states.all { it is TranslationUiState.Success && it.showing }
                     if (allShowing) {
-                        states.joinToString(" ") { (it as TranslationUiState.Success).translated }.trim()
+                        val rawTrans = states.joinToString(" ") { (it as TranslationUiState.Success).translated }.trim()
+                        normalizeParagraphForIndent(
+                            text = rawTrans,
+                            firstLineIndentEm = firstLineIndentEm,
+                            isHeading = block.isHeading,
+                            isContinuationSlice = false
+                        )
                     } else ""
                 }
 
@@ -2294,7 +2637,7 @@ private fun paginateBlocksMeasured(
                     translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY && readyTranslation.isNotEmpty() -> {
                         val transLayout = textMeasurer.measure(
                             text = AnnotatedString(readyTranslation),
-                            style = style,
+                            style = styleFirst,
                             constraints = constraints
                         )
                         val totalH = transLayout.size.height + perBlockExtraHeightPx
@@ -2313,7 +2656,10 @@ private fun paginateBlocksMeasured(
                                 blockIdx = blockIdx,
                                 sourceBlock = block,
                                 fullText = readyTranslation,
-                                style = style,
+                                firstSliceStyle = styleFirst,
+                                continuationStyle = styleCont,
+                                measureConstraints = constraints,
+                                extraVerticalInsetPx = 0,
                                 isTranslationSlice = true,
                                 attachEntriesToFirstSlice = false,
                                 suppressTranslationOnOriginal = false
@@ -2321,17 +2667,39 @@ private fun paginateBlocksMeasured(
                         }
                     }
                     translationMode == ReaderTranslationViewMode.BILINGUAL && readyTranslation.isNotEmpty() -> {
+                        val scaledTransSp = bilingualStyleSpec.effectiveFontSp(effSp)
+                        val scaledTransLineSp = (effSp * lineHeightMult * bilingualStyleSpec.clampedFontScale)
+                            .coerceAtLeast(scaledTransSp * 1.2f)
+                        val transIndent = computeParagraphTextIndent(
+                            fontSizeSp = scaledTransSp,
+                            firstLineIndentEm = firstLineIndentEm,
+                            isHeading = block.isHeading,
+                            isContinuationSlice = false
+                        )
+                        val bilingualContStyle = styleCont.copy(
+                            fontSize = scaledTransSp.sp,
+                            lineHeight = scaledTransLineSp.sp,
+                            fontStyle = if (bilingualStyleSpec.style == BilingualTranslationStyle.ITALIC) {
+                                FontStyle.Italic
+                            } else {
+                                FontStyle.Normal
+                            },
+                            textIndent = TextIndent.None
+                        )
+                        val bilingualFirstStyle = bilingualContStyle.copy(textIndent = transIndent)
+
                         val origLayout = textMeasurer.measure(
-                            text = AnnotatedString(block.text),
-                            style = style,
+                            text = AnnotatedString(normalizedOriginal),
+                            style = styleFirst,
                             constraints = constraints
                         )
                         val transLayout = textMeasurer.measure(
                             text = AnnotatedString(readyTranslation),
-                            style = style,
-                            constraints = constraints
+                            style = bilingualFirstStyle,
+                            constraints = bilingualConstraints
                         )
-                        val totalH = origLayout.size.height + bilingualGapPx + transLayout.size.height + perBlockExtraHeightPx
+                        val totalH = origLayout.size.height + bilingualGapPx +
+                            transLayout.size.height + transVertInsetPx + perBlockExtraHeightPx
                         if (totalH <= safeH) {
                             val gap = if (curBlocks.isEmpty()) 0 else blockGapPx
                             if (curBlocks.isNotEmpty() && usedHeightPx + gap + totalH > safeH) {
@@ -2347,8 +2715,11 @@ private fun paginateBlocksMeasured(
                             appendSplitSlices(
                                 blockIdx = blockIdx,
                                 sourceBlock = block,
-                                fullText = block.text,
-                                style = style,
+                                fullText = normalizedOriginal,
+                                firstSliceStyle = styleFirst,
+                                continuationStyle = styleCont,
+                                measureConstraints = constraints,
+                                extraVerticalInsetPx = 0,
                                 isTranslationSlice = false,
                                 attachEntriesToFirstSlice = false,
                                 suppressTranslationOnOriginal = true,
@@ -2358,11 +2729,14 @@ private fun paginateBlocksMeasured(
                                 blockIdx = blockIdx,
                                 sourceBlock = block,
                                 fullText = readyTranslation,
-                                style = style,
+                                firstSliceStyle = bilingualFirstStyle,
+                                continuationStyle = bilingualContStyle,
+                                measureConstraints = bilingualConstraints,
+                                extraVerticalInsetPx = transVertInsetPx,
                                 isTranslationSlice = true,
                                 attachEntriesToFirstSlice = false,
                                 suppressTranslationOnOriginal = false,
-                                baseOffset = block.text.length
+                                baseOffset = normalizedOriginal.length
                             )
                         }
                     }
@@ -2370,8 +2744,11 @@ private fun paginateBlocksMeasured(
                         appendSplitSlices(
                             blockIdx = blockIdx,
                             sourceBlock = block,
-                            fullText = block.text,
-                            style = style,
+                            fullText = normalizedOriginal,
+                            firstSliceStyle = styleFirst,
+                            continuationStyle = styleCont,
+                            measureConstraints = constraints,
+                            extraVerticalInsetPx = 0,
                             isTranslationSlice = false,
                             attachEntriesToFirstSlice = true,
                             suppressTranslationOnOriginal = false
@@ -2407,6 +2784,7 @@ private fun DocumentParagraph(
     paragraph: String,
     isHeading: Boolean,
     headingLevel: Int,
+    isContinuationSlice: Boolean = false,
     highlightQuery: String,
     entries: List<TranslationEntry>,
     precomputedTranslation: String? = null,
@@ -2418,11 +2796,16 @@ private fun DocumentParagraph(
     resolvedFont: ResolvedReaderFont,
     fontWeight: Int,
     justifyText: Boolean,
+    firstLineIndentEm: Float = 0f,
+    bilingualStyleSpec: BilingualStyleSpec = BilingualStyleSpec(),
     onTap: (() -> Unit)?
 ) {
     val highlightBg = theme.accent.copy(alpha = 0.36f)
-    val annotated = remember(paragraph, highlightQuery, highlightBg) {
-        highlightAnnotated(paragraph, highlightQuery, highlightBg)
+    val displayParagraph = remember(paragraph, firstLineIndentEm, isHeading, isContinuationSlice) {
+        normalizeParagraphForIndent(paragraph, firstLineIndentEm, isHeading, isContinuationSlice)
+    }
+    val annotated = remember(displayParagraph, highlightQuery, highlightBg) {
+        highlightAnnotated(displayParagraph, highlightQuery, highlightBg)
     }
 
     val states = entries.map { it.state.collectAsStateWithLifecycle().value }
@@ -2430,12 +2813,21 @@ private fun DocumentParagraph(
     val anyLoading = states.any { it is TranslationUiState.Loading }
     val failure = states.filterIsInstance<TranslationUiState.Failed>().firstOrNull()
     val translationShowing = allSuccess && states.all { (it as TranslationUiState.Success).showing }
-    val translatedText = remember(precomputedTranslation, allSuccess, translationShowing, states) {
-        when {
+    val translatedText = remember(
+        precomputedTranslation,
+        allSuccess,
+        translationShowing,
+        states,
+        firstLineIndentEm,
+        isHeading,
+        isContinuationSlice
+    ) {
+        val raw = when {
             precomputedTranslation != null -> precomputedTranslation
             allSuccess && translationShowing -> states.joinToString(" ") { (it as TranslationUiState.Success).translated }.trim()
             else -> ""
         }
+        if (raw.isEmpty()) "" else normalizeParagraphForIndent(raw, firstLineIndentEm, isHeading, isContinuationSlice)
     }
     val annotatedTranslated = remember(translatedText, highlightQuery, highlightBg) {
         highlightAnnotated(translatedText, highlightQuery, highlightBg)
@@ -2463,14 +2855,21 @@ private fun DocumentParagraph(
         )
     }
     val textAlign = if (justifyText && !isHeading) TextAlign.Justify else TextAlign.Start
+    val textIndent = computeParagraphTextIndent(
+        fontSizeSp = effectiveSize.value,
+        firstLineIndentEm = firstLineIndentEm,
+        isHeading = isHeading,
+        isContinuationSlice = isContinuationSlice
+    )
 
-    // 统一排版样式：原文与译文完全共享字号、字体族（含霞鹜文楷与自定义 TTF）、自定义字重、行距与对齐设置
+    // 统一排版样式：原文与译文完全共享字号、字体族（含霞鹜文楷与自定义 TTF）、自定义字重、行距、首行缩进与对齐设置
     val primaryStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = effectiveSize,
         lineHeight = effectiveLineHeight,
         fontFamily = resolvedFont.fontFamily,
         fontWeight = FontWeight(effectiveWeightValue),
         textAlign = textAlign,
+        textIndent = textIndent,
         color = theme.text
     )
     val bilingualTranslationStyle = primaryStyle.copy(
@@ -2480,7 +2879,7 @@ private fun DocumentParagraph(
     val showTranslation = translationMode != ReaderTranslationViewMode.ORIGINAL &&
         (precomputedTranslation != null || prefs.enabled || translationShowing || anyLoading || failure != null)
     val hideOriginalForTranslationOnly = (translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY &&
-        translatedText.isNotEmpty()) || paragraph.isEmpty()
+        translatedText.isNotEmpty()) || displayParagraph.isEmpty()
 
     val containerModifier = if (onTap != null) {
         Modifier
@@ -2519,13 +2918,25 @@ private fun DocumentParagraph(
                             if (!hideOriginalForTranslationOnly) {
                                 Spacer(Modifier.height(6.dp))
                             }
-                            WeightedReaderText(
-                                text = annotatedTranslated,
-                                style = if (translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY) primaryStyle else bilingualTranslationStyle,
-                                resolvedFont = resolvedFont,
-                                targetWeight = effectiveWeightValue,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            if (translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY) {
+                                WeightedReaderText(
+                                    text = annotatedTranslated,
+                                    style = primaryStyle,
+                                    resolvedFont = resolvedFont,
+                                    targetWeight = effectiveWeightValue,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                BilingualStyledTranslationText(
+                                    annotatedText = annotatedTranslated,
+                                    baseStyle = primaryStyle,
+                                    resolvedFont = resolvedFont,
+                                    targetWeight = effectiveWeightValue,
+                                    theme = theme,
+                                    spec = bilingualStyleSpec,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                         failure != null -> {
                             Spacer(Modifier.height(4.dp))
@@ -2548,6 +2959,7 @@ private suspend fun exportTextToDownloads(
     title: String,
     paragraphs: List<String>
 ): String? = withContext(Dispatchers.IO) {
+    val appCtx = context.applicationContext
     val safeTitle = title.trim()
         .replace(Regex("[^\\w\\u4e00-\\u9fff\\- ]"), "_")
         .trim().ifBlank { "document" }.take(60)
@@ -2560,10 +2972,10 @@ private suspend fun exportTextToDownloads(
                 put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Furay")
             }
-            val uri = context.contentResolver.insert(
+            val uri = appCtx.contentResolver.insert(
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
             ) ?: return@withContext null
-            context.contentResolver.openOutputStream(uri)?.use { os ->
+            appCtx.contentResolver.openOutputStream(uri)?.use { os ->
                 os.write(body.toByteArray(Charsets.UTF_8))
             } ?: return@withContext null
         } else {
@@ -2577,7 +2989,7 @@ private suspend fun exportTextToDownloads(
             dir.mkdirs()
             java.io.File(dir, name).writeText(body, Charsets.UTF_8)
             android.media.MediaScannerConnection.scanFile(
-                context, arrayOf(java.io.File(dir, name).absolutePath),
+                appCtx, arrayOf(java.io.File(dir, name).absolutePath),
                 arrayOf("text/plain"), null
             )
         }

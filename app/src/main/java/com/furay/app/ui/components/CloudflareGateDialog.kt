@@ -279,6 +279,12 @@ private fun CloudflareGateWebView(url: String) {
             solverRef = null
             webViewRef?.let { wv ->
                 runCatching { wv.stopLoading() }
+                runCatching { wv.onPause() }
+                runCatching { wv.webChromeClient = null }
+                runCatching { wv.webViewClient = WebViewClient() }
+                runCatching { wv.loadUrl("about:blank") }
+                runCatching { wv.removeAllViews() }
+                runCatching { (wv.parent as? android.view.ViewGroup)?.removeView(wv) }
                 runCatching { wv.destroy() }
             }
             webViewRef = null
@@ -370,7 +376,11 @@ private fun CloudflareGateWebView(url: String) {
             // attach 完成（首帧）后再发起挑战加载，且只发一次
             if (webView.tag == LOADED_TAG) return@AndroidView
             webView.tag = LOADED_TAG
-            webView.post { webView.loadUrl(url) }
+            webView.post {
+                if (webViewRef === webView && !passed.get()) {
+                    webView.loadUrl(url)
+                }
+            }
         }
     )
 }

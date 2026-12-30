@@ -75,6 +75,29 @@ data class DownloadTask(
     val submission: Submission? = null
 )
 
+internal fun pruneDownloadTasks(
+    list: List<DownloadTask>,
+    maxTerminal: Int = 40
+): List<DownloadTask> {
+    var terminalCount = 0
+    for (t in list) {
+        if (t.status == DownloadStatus.COMPLETED || t.status == DownloadStatus.FAILED) {
+            terminalCount++
+        }
+    }
+    if (terminalCount <= maxTerminal) return list
+    var toDrop = terminalCount - maxTerminal
+    return list.filter { t ->
+        val isTerminal = t.status == DownloadStatus.COMPLETED || t.status == DownloadStatus.FAILED
+        if (isTerminal && toDrop > 0) {
+            toDrop--
+            false
+        } else {
+            true
+        }
+    }
+}
+
 /**
  * 进程内下载队列：串行消费，逐任务上报进度/速度/状态。
  * - 支持图片、音乐、文学/文档、Flash、视频等全类型作品下载；
@@ -103,6 +126,7 @@ object DownloadManager {
 
     private const val REFERER = "https://www.furaffinity.net/"
     private const val MAX_THUMB_BYTES = 15 * 1024 * 1024
+    private const val MAX_TERMINAL_TASKS = 40
 
     internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
     internal val AUDIO_EXTS = setOf("mp3", "m4a", "ogg", "wav", "flac", "aac", "mid", "midi")
@@ -204,7 +228,7 @@ object DownloadManager {
             title = sub.title,
             submission = sub
         )
-        _tasks.update { it + task }
+        _tasks.update { pruneTasks(it + task) }
         AppLog.info("Download", "Enqueued submission download sub=${sub.id} type=${sub.fileType}")
         scope.launch { channel.send(task) }
     }
@@ -228,7 +252,7 @@ object DownloadManager {
             author = author,
             title = title
         )
-        _tasks.update { it + task }
+        _tasks.update { pruneTasks(it + task) }
         AppLog.info("Download", "Enqueued direct download sub=$submissionId file=$fileName")
         scope.launch { channel.send(task) }
     }
@@ -253,7 +277,7 @@ object DownloadManager {
             author = "",
             title = ""
         )
-        _tasks.update { it + task }
+        _tasks.update { pruneTasks(it + task) }
         AppLog.info("Download", "Enqueued batch download sub=$submissionId")
         scope.launch { channel.send(task) }
     }
@@ -335,7 +359,7 @@ object DownloadManager {
 
             // 已知扩展名时先查重，避免重复下载消耗流量
             if (hasKnownUrlExt && alreadyDownloaded(ctx, resolved, folderPref, forceDownloads = !isImage)) {
-                update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
+                update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0, submission = null) }
                 toast(ctx, ctx.getString(R.string.downloads_already_exists))
                 _refreshSignal.emit(Unit)
                 return
@@ -397,7 +421,7 @@ object DownloadManager {
                     }
 
                     if (!hasKnownUrlExt && alreadyDownloaded(ctx, resolved, folderPref, forceDownloads = !isImage)) {
-                        update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0) }
+                        update(task.id) { it.copy(status = DownloadStatus.COMPLETED, speedBps = 0, submission = null) }
                         toast(ctx, ctx.getString(R.string.downloads_already_exists))
                         _refreshSignal.emit(Unit)
                         return
@@ -541,7 +565,8 @@ object DownloadManager {
                     status = DownloadStatus.COMPLETED,
                     bytes = tmpFile.length(),
                     totalBytes = tmpFile.length(),
-                    speedBps = 0
+                    speedBps = 0,
+                    submission = null
                 )
             }
             AppLog.info(
@@ -783,8 +808,11 @@ object DownloadManager {
     }
 
     private fun update(taskId: Long, transform: (DownloadTask) -> DownloadTask) {
-        _tasks.update { list -> list.map { if (it.id == taskId) transform(it) else it } }
+        _tasks.update { list -> pruneTasks(list.map { if (it.id == taskId) transform(it) else it }) }
     }
+
+    internal fun pruneTasks(list: List<DownloadTask>): List<DownloadTask> =
+        pruneDownloadTasks(list, MAX_TERMINAL_TASKS)
 
     private fun toast(context: Context, message: String) {
         mainHandler.post { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }

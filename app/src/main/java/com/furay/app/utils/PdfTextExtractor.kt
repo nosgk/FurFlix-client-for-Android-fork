@@ -96,9 +96,27 @@ object PdfTextExtractor {
     suspend fun extract(context: Context, file: File): PdfText? = withContext(Dispatchers.IO) {
         init(context)
         mutex.withLock {
+            extractWithLoader { PDDocument.load(file) }
+        }
+    }
+
+    /** 从 SAF `content://` URI 抽取 PDF 文本与插图（供本地链接文件夹中的 PDF 直接阅读）。 */
+    suspend fun extractFromUri(context: Context, uri: android.net.Uri): PdfText? = withContext(Dispatchers.IO) {
+        init(context)
+        mutex.withLock {
+            val stream = runCatching {
+                context.applicationContext.contentResolver.openInputStream(uri)
+            }.getOrNull() ?: return@withLock null
+            stream.use { input ->
+                extractWithLoader { PDDocument.load(input) }
+            }
+        }
+    }
+
+    private fun extractWithLoader(loadDoc: () -> PDDocument): PdfText? {
             var doc: PDDocument? = null
-            try {
-                doc = PDDocument.load(file)
+            return try {
+                doc = loadDoc()
                 val pageCount = doc.numberOfPages
                 val pages = ArrayList<String>(pageCount)
                 val richPages = ArrayList<PdfPageData>(pageCount)
@@ -213,7 +231,6 @@ object PdfTextExtractor {
                     android.util.Log.w("PdfTextExtractor", "PDF close warning: ${e.message}")
                 }
             }
-        }
     }
 
     /**

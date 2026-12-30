@@ -371,6 +371,13 @@ fun FlashPlayerViewer(
 
     val accentColor = MaterialTheme.colorScheme.primary
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val appContext = remember(context) { context.applicationContext }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -431,7 +438,7 @@ fun FlashPlayerViewer(
                                     .removePrefix(RUFFLE_VIRTUAL_PREFIX)
                                     .substringBefore('?')
                                     .substringBefore('#')
-                                return interceptRuffleAsset(context, fileName)
+                                return interceptRuffleAsset(appContext, fileName)
                             }
 
                             // 2) 本地已缓存 SWF 直读（已缓存 → Flash 离线播放路径）
@@ -451,14 +458,14 @@ fun FlashPlayerViewer(
                             if (swfUrl.isNotBlank() && url.equals(swfUrl, ignoreCase = true)) {
                                 val file = runCatching {
                                     runBlocking {
-                                        DocFileCache.obtain(context, url, "swf") {
+                                        DocFileCache.obtain(appContext, url, "swf") {
                                             FurAffinityScraper.fetchBinary(url, maxBytes = 64_000_000)
                                         }
                                     }
                                 }.getOrNull() ?: return null
 
                                 DocFileCache.recordMetadata(
-                                    context = context,
+                                    context = appContext,
                                     url = url,
                                     ext = "swf",
                                     title = title,
@@ -499,10 +506,17 @@ fun FlashPlayerViewer(
                 }
             },
             onRelease = { wv ->
+                mainHandler.removeCallbacksAndMessages(null)
                 if (webViewRef === wv) webViewRef = null
-                wv.stopLoading()
-                wv.removeJavascriptInterface("FurFlashBridge")
-                wv.destroy()
+                runCatching { wv.stopLoading() }
+                runCatching { wv.onPause() }
+                runCatching { wv.removeJavascriptInterface("FurFlashBridge") }
+                runCatching { wv.webChromeClient = null }
+                runCatching { wv.webViewClient = WebViewClient() }
+                runCatching { wv.loadUrl("about:blank") }
+                runCatching { wv.removeAllViews() }
+                runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+                runCatching { wv.destroy() }
             }
         )
 

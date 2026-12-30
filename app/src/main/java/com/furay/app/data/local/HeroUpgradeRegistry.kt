@@ -14,17 +14,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 跨视图原图缓存复用登记表（内存 + v3 Room ROWID 持久化 + Coil 磁盘缓存探测）：
  */
 object HeroUpgradeRegistry {
     private const val MAX_MEM_ENTRIES = 2048
+    private const val MAX_DISK_PRESENCE_ENTRIES = 4096
     private const val MAX_DB_ENTRIES = 8192
 
     private val heroes = LruCache<String, String>(MAX_MEM_ENTRIES)
-    private val diskPresence = ConcurrentHashMap<String, Boolean>()
+    private val diskPresence = LruCache<String, Boolean>(MAX_DISK_PRESENCE_ENTRIES)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -76,7 +76,7 @@ object HeroUpgradeRegistry {
 
         context?.applicationContext?.let { if (appContext == null) appContext = it }
         heroes.put(cleanId, cleanUrl)
-        diskPresence[cleanUrl] = true
+        diskPresence.put(cleanUrl, true)
         _version.value++
 
         val ctx = appContext ?: return
@@ -107,10 +107,10 @@ object HeroUpgradeRegistry {
         if (clean.isEmpty()) return false
         val loader = ImageLoaderFactory.getInstance(context)
         if (loader.memoryCache?.get(coil3.memory.MemoryCache.Key(clean)) != null) {
-            diskPresence[clean] = true
+            diskPresence.put(clean, true)
             return true
         }
-        return diskPresence[clean]
+        return diskPresence.get(clean)
     }
 
     suspend fun probeDiskCache(context: Context, fullUrl: String): Boolean {
@@ -123,20 +123,20 @@ object HeroUpgradeRegistry {
                 diskCache?.openSnapshot(clean)?.use { true } ?: false
             }.getOrDefault(false)
         }
-        diskPresence[clean] = hit
+        diskPresence.put(clean, hit)
         return hit
     }
 
     fun markDiskMiss(fullUrl: String) {
         val clean = fullUrl.substringBefore('#')
         if (clean.isNotEmpty()) {
-            diskPresence[clean] = false
+            diskPresence.put(clean, false)
         }
     }
 
     fun clear() {
         heroes.evictAll()
-        diskPresence.clear()
+        diskPresence.evictAll()
         _version.value++
         val ctx = appContext ?: return
         ioScope.launch {

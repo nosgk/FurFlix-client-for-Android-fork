@@ -57,6 +57,7 @@ class TranslationEntry(
      * 为空沿用全局。构造期传入并保持不变——切换服务商会重建 entry。
      */
     private val configOverride: kotlinx.coroutines.flow.Flow<TranslationConfig>? = null,
+    private val onStateChanged: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
@@ -88,6 +89,7 @@ class TranslationEntry(
         val current = _state.value
         if (current is TranslationUiState.Success && current.showing != show) {
             _state.value = current.copy(showing = show)
+            onStateChanged?.invoke()
         }
     }
 
@@ -122,6 +124,7 @@ class TranslationEntry(
         }
         if (current is TranslationUiState.Success) {
             _state.value = current.copy(showing = !current.showing)
+            onStateChanged?.invoke()
             return null
         }
         if (text.isBlank()) return null
@@ -145,6 +148,7 @@ class TranslationEntry(
                     providerLabel = providerLabel(config),
                     showing = true,
                 )
+                onStateChanged?.invoke()
             } catch (e: TranslationException) {
                 _state.value = TranslationUiState.Failed(
                     e.message ?: TranslationErrors.NETWORK, e.code, e.detail,

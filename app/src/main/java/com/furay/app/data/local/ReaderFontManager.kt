@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.LruCache
 import androidx.compose.ui.text.font.FontFamily
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -45,7 +46,7 @@ data class ResolvedReaderFont(
     val isVariableFont: Boolean = false
 )
 
-/** Persisted reader-wide typography, 4-side margins, layout, translation, line-guide, and speed-reading preferences. */
+/** Persisted reader-wide typography, 4-side margins, first-line indent, bilingual style, layout, translation, line-guide, and speed-reading preferences. */
 data class ReaderPreferences(
     val themeName: String = "FOCUS",
     val layoutModeName: String = "PAGED",
@@ -57,8 +58,12 @@ data class ReaderPreferences(
     val marginBottomDp: Float = DEFAULT_MARGIN_VERTICAL_DP,
     val marginLeftDp: Float = DEFAULT_MARGIN_HORIZONTAL_DP,
     val marginRightDp: Float = DEFAULT_MARGIN_HORIZONTAL_DP,
+    val firstLineIndentEm: Float = DEFAULT_FIRST_LINE_INDENT_EM,
     val justifyText: Boolean = false,
     val translationViewMode: String = "BILINGUAL",
+    val bilingualStyleName: String = DEFAULT_BILINGUAL_STYLE,
+    val bilingualAccentColorArgb: Long = DEFAULT_BILINGUAL_ACCENT_COLOR_ARGB,
+    val bilingualFontScale: Float = DEFAULT_BILINGUAL_FONT_SCALE,
     val fastReadWpm: Int = 320,
     val fastReadStyle: String = "RSVP",
     val fastReadHighlightColorArgb: Long = DEFAULT_HIGHLIGHT_COLOR_ARGB,
@@ -77,6 +82,14 @@ data class ReaderPreferences(
         const val MAX_MARGIN_DP: Float = 64f
         const val DEFAULT_MARGIN_VERTICAL_DP: Float = 14f
         const val DEFAULT_MARGIN_HORIZONTAL_DP: Float = 22f
+        const val MIN_FIRST_LINE_INDENT_EM: Float = 0f
+        const val MAX_FIRST_LINE_INDENT_EM: Float = 4f
+        const val DEFAULT_FIRST_LINE_INDENT_EM: Float = 0f
+        const val DEFAULT_BILINGUAL_STYLE: String = "PLAIN"
+        const val DEFAULT_BILINGUAL_ACCENT_COLOR_ARGB: Long = 0L
+        const val MIN_BILINGUAL_FONT_SCALE: Float = 0.75f
+        const val MAX_BILINGUAL_FONT_SCALE: Float = 1.10f
+        const val DEFAULT_BILINGUAL_FONT_SCALE: Float = 1.0f
     }
 }
 
@@ -109,9 +122,13 @@ object ReaderFontManager {
     private val KEY_MARGIN_BOTTOM_DP = floatPreferencesKey("doc_reader_margin_bottom_dp_v3")
     private val KEY_MARGIN_LEFT_DP = floatPreferencesKey("doc_reader_margin_left_dp_v3")
     private val KEY_MARGIN_RIGHT_DP = floatPreferencesKey("doc_reader_margin_right_dp_v3")
+    private val KEY_FIRST_LINE_INDENT_EM = floatPreferencesKey("doc_reader_first_line_indent_em_v1")
     private val KEY_BOLD = booleanPreferencesKey("doc_reader_bold_v2")
     private val KEY_JUSTIFY = booleanPreferencesKey("doc_reader_justify_v2")
     private val KEY_TRANS_MODE = stringPreferencesKey("doc_reader_trans_mode_v2")
+    private val KEY_BILINGUAL_STYLE = stringPreferencesKey("doc_reader_bilingual_style_v1")
+    private val KEY_BILINGUAL_ACCENT_COLOR = longPreferencesKey("doc_reader_bilingual_accent_argb_v1")
+    private val KEY_BILINGUAL_FONT_SCALE = floatPreferencesKey("doc_reader_bilingual_font_scale_v1")
     private val KEY_FAST_WPM = intPreferencesKey("doc_reader_fast_wpm_v2")
     private val KEY_FAST_STYLE = stringPreferencesKey("doc_reader_fast_style_v2")
     private val KEY_FAST_HIGHLIGHT_COLOR = longPreferencesKey("doc_reader_fast_highlight_argb_v2")
@@ -125,9 +142,32 @@ object ReaderFontManager {
         val nativeWeight: Int
     )
 
-    private val familyCache = ConcurrentHashMap<String, FontFamily>()
+    private const val MAX_CACHED_FONT_FAMILIES = 8
+    private val familyCacheLock = Any()
+    private val familyCache = LruCache<String, FontFamily>(MAX_CACHED_FONT_FAMILIES)
     private val metricsCache = ConcurrentHashMap<String, FontFileMetrics>()
     private val bundledFontLock = Any()
+
+    private fun getOrPutFontFamily(key: String, create: () -> FontFamily): FontFamily {
+        synchronized(familyCacheLock) {
+            familyCache.get(key)?.let { return it }
+        }
+        val created = create()
+        synchronized(familyCacheLock) {
+            familyCache.get(key)?.let { return it }
+            familyCache.put(key, created)
+        }
+        return created
+    }
+
+    private fun evictFontFamiliesFor(fontId: String) {
+        synchronized(familyCacheLock) {
+            val keysToRemove = familyCache.snapshot().keys.filter {
+                it == fontId || it.startsWith("$fontId:")
+            }
+            keysToRemove.forEach { familyCache.remove(it) }
+        }
+    }
 
     /**
      * Computes the vector stroke width ratio (relative to font size in px) used to smoothly embolden
@@ -186,8 +226,15 @@ object ReaderFontManager {
                     .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP),
                 marginRightDp = (p[KEY_MARGIN_RIGHT_DP] ?: legacyHorizontal)
                     .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP),
+                firstLineIndentEm = (p[KEY_FIRST_LINE_INDENT_EM] ?: ReaderPreferences.DEFAULT_FIRST_LINE_INDENT_EM)
+                    .coerceIn(ReaderPreferences.MIN_FIRST_LINE_INDENT_EM, ReaderPreferences.MAX_FIRST_LINE_INDENT_EM),
                 justifyText = p[KEY_JUSTIFY] ?: false,
                 translationViewMode = p[KEY_TRANS_MODE] ?: "BILINGUAL",
+                bilingualStyleName = p[KEY_BILINGUAL_STYLE] ?: ReaderPreferences.DEFAULT_BILINGUAL_STYLE,
+                bilingualAccentColorArgb = p[KEY_BILINGUAL_ACCENT_COLOR]
+                    ?: ReaderPreferences.DEFAULT_BILINGUAL_ACCENT_COLOR_ARGB,
+                bilingualFontScale = (p[KEY_BILINGUAL_FONT_SCALE] ?: ReaderPreferences.DEFAULT_BILINGUAL_FONT_SCALE)
+                    .coerceIn(ReaderPreferences.MIN_BILINGUAL_FONT_SCALE, ReaderPreferences.MAX_BILINGUAL_FONT_SCALE),
                 fastReadWpm = (p[KEY_FAST_WPM] ?: 320).coerceIn(120, 800),
                 fastReadStyle = p[KEY_FAST_STYLE] ?: "RSVP",
                 fastReadHighlightColorArgb = p[KEY_FAST_HIGHLIGHT_COLOR]
@@ -220,6 +267,14 @@ object ReaderFontManager {
             ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP,
             ReaderPreferences.MAX_MARGIN_DP
         )
+        val clampedIndent = prefs.firstLineIndentEm.coerceIn(
+            ReaderPreferences.MIN_FIRST_LINE_INDENT_EM,
+            ReaderPreferences.MAX_FIRST_LINE_INDENT_EM
+        )
+        val clampedBilingualScale = prefs.bilingualFontScale.coerceIn(
+            ReaderPreferences.MIN_BILINGUAL_FONT_SCALE,
+            ReaderPreferences.MAX_BILINGUAL_FONT_SCALE
+        )
         context.applicationContext.dataStore.edit { p ->
             p[KEY_THEME] = prefs.themeName
             p[KEY_LAYOUT] = prefs.layoutModeName
@@ -234,8 +289,12 @@ object ReaderFontManager {
             p[KEY_MARGIN_RIGHT_DP] = clampedRight
             p[KEY_MARGIN_DP] = ((clampedLeft + clampedRight) / 2f)
                 .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP)
+            p[KEY_FIRST_LINE_INDENT_EM] = clampedIndent
             p[KEY_JUSTIFY] = prefs.justifyText
             p[KEY_TRANS_MODE] = prefs.translationViewMode
+            p[KEY_BILINGUAL_STYLE] = prefs.bilingualStyleName
+            p[KEY_BILINGUAL_ACCENT_COLOR] = prefs.bilingualAccentColorArgb
+            p[KEY_BILINGUAL_FONT_SCALE] = clampedBilingualScale
             p[KEY_FAST_WPM] = prefs.fastReadWpm.coerceIn(120, 800)
             p[KEY_FAST_STYLE] = prefs.fastReadStyle
             p[KEY_FAST_HIGHLIGHT_COLOR] = prefs.fastReadHighlightColorArgb
@@ -338,7 +397,7 @@ object ReaderFontManager {
         val metrics = metricsCache.getOrPut(file.absolutePath) { inspectFontMetrics(file) }
         if (metrics.isVariableWeight) {
             val cacheKey = "$fontId:var:$clampedWeight"
-            val family = familyCache.getOrPut(cacheKey) {
+            val family = getOrPutFontFamily(cacheKey) {
                 runCatching {
                     val tf = Typeface.Builder(file)
                         .setFontVariationSettings("'wght' $clampedWeight")
@@ -357,7 +416,7 @@ object ReaderFontManager {
             )
         }
 
-        val family = familyCache.getOrPut(fontId) {
+        val family = getOrPutFontFamily(fontId) {
             runCatching { FontFamily(Typeface.createFromFile(file)) }
                 .getOrDefault(FontFamily.SansSerif)
         }
@@ -544,9 +603,11 @@ object ReaderFontManager {
                         tmpFile.delete()
                     }
                     val id = CUSTOM_PREFIX + destFile.name
-                    familyCache.keys.removeAll { it == id || it.startsWith("$id:") }
+                    evictFontFamiliesFor(id)
                     metricsCache.remove(destFile.absolutePath)
-                    familyCache[id] = FontFamily(tf)
+                    synchronized(familyCacheLock) {
+                        familyCache.put(id, FontFamily(tf))
+                    }
                     ReaderFontItem(
                         id = id,
                         displayName = destFile.nameWithoutExtension.replace('_', ' ').replace('-', ' '),
@@ -563,7 +624,7 @@ object ReaderFontManager {
         withContext(Dispatchers.IO) {
             if (!fontId.startsWith(CUSTOM_PREFIX)) return@withContext false
             val fileName = fontId.removePrefix(CUSTOM_PREFIX)
-            familyCache.keys.removeAll { it == fontId || it.startsWith("$fontId:") }
+            evictFontFamiliesFor(fontId)
             val file = File(customFontsDir(context), fileName)
             metricsCache.remove(file.absolutePath)
             file.exists() && file.delete()

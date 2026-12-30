@@ -33,13 +33,13 @@ object AppLifecycleTracker {
     /** 当前处于 STARTED..STOPPED 之间的前台 Activity 计数，避免 ProcessLifecycleOwner 滞后把图片闸门锁死 */
     private val startedActivities = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** 最近进入 RESUMED 的 Activity（CF 静默验证 WebView 需要真实窗口挂载点） */
+    /** 最近进入 RESUMED 的 Activity 弱引用（避免静态强引用泄漏销毁中的 Activity） */
     @Volatile
-    private var resumedActivity: Activity? = null
+    private var resumedActivityRef: java.lang.ref.WeakReference<Activity>? = null
 
     /** 最近 resumed 的前台 Activity；无（后台/极端时序）返回 null */
     fun currentActivity(@Suppress("UNUSED_PARAMETER") context: Context): Activity? =
-        resumedActivity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        resumedActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
 
     private fun markForeground(reason: String) {
         val wasBg = !_isForeground.value
@@ -60,16 +60,22 @@ object AppLifecycleTracker {
             }
 
             override fun onActivityResumed(activity: Activity) {
-                resumedActivity = activity
+                resumedActivityRef = java.lang.ref.WeakReference(activity)
                 markForeground("activity-resumed")
             }
 
             override fun onActivityStopped(activity: Activity) {
                 startedActivities.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                if (resumedActivityRef?.get() === activity) {
+                    resumedActivityRef = null
+                }
             }
 
             override fun onActivityDestroyed(activity: Activity) {
-                if (resumedActivity === activity) resumedActivity = null
+                if (resumedActivityRef?.get() === activity) {
+                    resumedActivityRef = null
+                }
+                com.furay.app.data.remote.CloudflareSilentVerifier.onActivityDestroyed(activity)
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -104,14 +110,14 @@ object AppLifecycleTracker {
     fun blockUntilForeground(isCanceled: (() -> Boolean)? = null) {
         if (_isForeground.value || isCanceled?.invoke() == true) return
         // 自愈兜底：若前台 Activity 明显存活，说明进程生命周期回调出现错序，立即恢复放行
-        val active = resumedActivity
+        val active = resumedActivityRef?.get()
         if (startedActivities.get() > 0 || (active != null && !active.isFinishing && !active.isDestroyed)) {
             markForeground("self-heal")
             return
         }
         val sliceMs = if (isCanceled != null) 250L else 5_000L
         while (!_isForeground.value && isCanceled?.invoke() != true) {
-            val live = resumedActivity
+            val live = resumedActivityRef?.get()
             if (startedActivities.get() > 0 || (live != null && !live.isFinishing && !live.isDestroyed)) {
                 markForeground("self-heal-loop")
                 return
@@ -131,7 +137,7 @@ object AppLifecycleTracker {
 
     /** 协程用的挂起等待：后台时挂起，回前台自动恢复（不占线程）。 */
     suspend fun suspendUntilForeground() {
-        val live = resumedActivity
+        val live = resumedActivityRef?.get()
         if (!_isForeground.value && (startedActivities.get() > 0 || (live != null && !live.isFinishing && !live.isDestroyed))) {
             markForeground("suspend-self-heal")
             return

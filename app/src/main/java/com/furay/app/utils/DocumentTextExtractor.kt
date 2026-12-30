@@ -60,24 +60,61 @@ object DocumentTextExtractor {
 
     fun isSupported(ext: String): Boolean = ext.lowercase(Locale.ROOT) in SUPPORTED_EXTS
 
-    /** FA 文本多为 UTF-8；老上传可能是 cp1252——先按 UTF-8 严格解码，失败回落单字节。 */
-    fun decodeText(bytes: ByteArray): String = try {
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-            .removePrefix("\uFEFF")
-    } catch (_: Exception) {
-        String(bytes, java.nio.charset.Charset.forName("windows-1252")).removePrefix("\uFEFF")
+    /** FA 文本多为 UTF-8；本地中文小说常见 GB18030/GBK/UTF-16，老上传可能是 cp1252。 */
+    fun decodeText(bytes: ByteArray): String {
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) {
+                return String(bytes, Charsets.UTF_16LE).removePrefix("\uFEFF")
+            }
+            if (b0 == 0xFE && b1 == 0xFF) {
+                return String(bytes, Charsets.UTF_16BE).removePrefix("\uFEFF")
+            }
+        }
+        try {
+            return Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                .removePrefix("\uFEFF")
+        } catch (_: Exception) {
+            // Try GB18030 for local Chinese TXT books before falling back to windows-1252
+            val gbDecoded = runCatching {
+                java.nio.charset.Charset.forName("GB18030").newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    .removePrefix("\uFEFF")
+            }.getOrNull()
+            if (gbDecoded != null && gbDecoded.any { it.code in 0x4E00..0x9FFF }) {
+                return gbDecoded
+            }
+            return String(bytes, java.nio.charset.Charset.forName("windows-1252")).removePrefix("\uFEFF")
+        }
     }
 
-    /** 纯文本 → 段落（空行分隔；归一化 CRLF）。 */
-    fun textToParagraphs(text: String): List<String> =
-        text.replace("\r\n", "\n")
-            .replace("\r", "\n")
+    /** 纯文本 → 段落（优先空行分隔；无空行的单换行长文按行切分段落；归一化 CRLF）。 */
+    fun textToParagraphs(text: String): List<String> {
+        val normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        val byBlankLine = normalized
             .split(Regex("\n{2,}"))
             .map { it.trim('\n', ' ') }
             .filter { it.isNotBlank() }
+        if (byBlankLine.size > 1) return byBlankLine
+        val single = byBlankLine.firstOrNull() ?: return emptyList()
+        if (!single.contains('\n')) return byBlankLine
+        val lines = single.split('\n').map { it.trim('\n', ' ') }.filter { it.isNotBlank() }
+        // Only auto-split single-newline text into paragraphs when it looks like a single-spaced
+        // book/novel (e.g. >= 3 lines with CJK/indented paragraphs or long multi-sentence lines),
+        // keeping short markdown snippets intact.
+        val looksLikeSingleNewlineProse = lines.size >= 3 && (
+            lines.any { it.startsWith('\u3000') } ||
+                lines.count { it.length >= 24 } >= 2 ||
+                lines.size >= 6
+            ) && !single.contains("![")
+        return if (looksLikeSingleNewlineProse) lines else byBlankLine
+    }
 
     /**
      * Markdown 轻量解析：识别标题行（#..####）、内嵌/远程图片（`![alt](url)` 或 `data:image/...;base64,...`）

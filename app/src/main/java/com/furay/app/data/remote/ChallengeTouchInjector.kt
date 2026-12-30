@@ -142,19 +142,14 @@ object ChallengeTouchInjector {
 
         fun deliver() {
             val t0 = SystemClock.uptimeMillis()
-            val down = runCatching {
-                webView.dispatchTouchEvent(event(t0, t0, MotionEvent.ACTION_DOWN, px, py))
-            }.getOrDefault(false)
-            val move = runCatching {
-                webView.dispatchTouchEvent(
-                    event(t0, t0 + MOVE_MS, MotionEvent.ACTION_MOVE, px + jitter, py + jitter)
-                )
-            }.getOrDefault(false)
-            val up = runCatching {
-                webView.dispatchTouchEvent(
-                    event(t0, t0 + PRESS_MS, MotionEvent.ACTION_UP, px + jitter, py + jitter)
-                )
-            }.getOrDefault(false)
+            fun dispatchAndRecycle(ev: MotionEvent): Boolean = try {
+                runCatching { webView.dispatchTouchEvent(ev) }.getOrDefault(false)
+            } finally {
+                ev.recycle()
+            }
+            val down = dispatchAndRecycle(event(t0, t0, MotionEvent.ACTION_DOWN, px, py))
+            val move = dispatchAndRecycle(event(t0, t0 + MOVE_MS, MotionEvent.ACTION_MOVE, px + jitter, py + jitter))
+            val up = dispatchAndRecycle(event(t0, t0 + PRESS_MS, MotionEvent.ACTION_UP, px + jitter, py + jitter))
             AppLog.info(
                 "CFTap",
                 "touch tap css=(${cssX.toInt()},${cssY.toInt()}) px=(${px.toInt()},${py.toInt()}) " +

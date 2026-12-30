@@ -2,6 +2,7 @@ package com.furay.app.ui.components
 
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -12,6 +13,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -87,6 +90,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -301,7 +305,8 @@ internal sealed class RenderBlock {
         val entries: List<TranslationEntry>,
         val paragraphIndex: Int,
         val sliceStartOffset: Int = 0,
-        val precomputedTranslation: String? = null
+        val precomputedTranslation: String? = null,
+        val isContinuationSlice: Boolean = false
     ) : RenderBlock()
 
     data class ImageBlock(
@@ -568,6 +573,8 @@ internal fun DoublePageSpreadView(
     marginBottomDp: Dp,
     marginLeftDp: Dp,
     marginRightDp: Dp,
+    firstLineIndentEm: Float = 0f,
+    bilingualStyleSpec: BilingualStyleSpec = BilingualStyleSpec(),
     totalMediaCount: Int = 0,
     maxImageHeightDp: Dp = 460.dp,
     onTapText: (() -> Unit)? = null,
@@ -616,6 +623,8 @@ internal fun DoublePageSpreadView(
                         resolvedFont = resolvedFont,
                         fontWeight = fontWeight,
                         justifyText = justifyText,
+                        firstLineIndentEm = firstLineIndentEm,
+                        bilingualStyleSpec = bilingualStyleSpec,
                         onTapText = onTapText,
                         onTapImage = onTapImage,
                         totalMediaCount = totalMediaCount,
@@ -684,6 +693,8 @@ internal fun DoublePageSpreadView(
                         resolvedFont = resolvedFont,
                         fontWeight = fontWeight,
                         justifyText = justifyText,
+                        firstLineIndentEm = firstLineIndentEm,
+                        bilingualStyleSpec = bilingualStyleSpec,
                         onTapText = onTapText,
                         onTapImage = onTapImage,
                         totalMediaCount = totalMediaCount,
@@ -736,6 +747,10 @@ internal fun AppleBooksParagraphModeView(
     onFocusedParagraphChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
     onTapImage: (RenderBlock.ImageBlock) -> Unit,
+    firstLineIndentEm: Float = 0f,
+    bilingualStyleSpec: BilingualStyleSpec = BilingualStyleSpec(),
+    controlsVisible: Boolean = false,
+    onHideControls: () -> Unit = {},
     totalMediaCount: Int = 0,
     pages: List<ReaderPage> = emptyList(),
     doublePageSpread: Boolean = false,
@@ -788,6 +803,10 @@ internal fun AppleBooksParagraphModeView(
 
     val listState = rememberLazyListState()
 
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) onHideControls()
+    }
+
     LaunchedEffect(useSpread, safeFocusedPos, safeSpreadPos, textRenderIndices.size, spreadSlots.size) {
         if (useSpread) {
             activeSpreadSlot?.let { onFocusedParagraphChanged(it.block.paragraphIndex) }
@@ -813,7 +832,37 @@ internal fun AppleBooksParagraphModeView(
         renderBlocks.getOrNull(focusedRenderIdx) as? RenderBlock.TextBlock
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val stepParagraphAction by rememberUpdatedState<(Int) -> Unit> { delta ->
+        if (useSpread) {
+            val next = (safeSpreadPos + delta).coerceIn(0, (spreadSlots.size - 1).coerceAtLeast(0))
+            if (next != safeSpreadPos) focusedSpreadPos = next
+        } else {
+            val next = (safeFocusedPos + delta).coerceIn(0, (textRenderIndices.size - 1).coerceAtLeast(0))
+            if (next != safeFocusedPos) focusedPos = next
+        }
+    }
+    val latestToggleControls by rememberUpdatedState(onToggleControls)
+    val latestHideControls by rememberUpdatedState(onHideControls)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    when (classifyReaderTapZone(offset.x, size.width)) {
+                        ReaderTapZone.LEFT -> {
+                            latestHideControls()
+                            stepParagraphAction(-1)
+                        }
+                        ReaderTapZone.RIGHT -> {
+                            latestHideControls()
+                            stepParagraphAction(+1)
+                        }
+                        ReaderTapZone.CENTER -> latestToggleControls()
+                    }
+                }
+            }
+    ) {
         if (useSpread && activeSpreadSlot != null) {
             val spreadIdx = activeSpreadSlot.pageIdx / 2
             val totalPages = pages.size.coerceAtLeast(1)
@@ -864,17 +913,6 @@ internal fun AppleBooksParagraphModeView(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(cardBg)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) {
-                                        if (slot != null) {
-                                            if (slot.flatIdx == safeSpreadPos) onToggleControls()
-                                            else focusedSpreadPos = slot.flatIdx
-                                        } else {
-                                            onToggleControls()
-                                        }
-                                    }
                                     .padding(
                                         horizontal = if (isFocused) 8.dp else 2.dp,
                                         vertical = if (isFocused) 8.dp else 2.dp
@@ -904,13 +942,9 @@ internal fun AppleBooksParagraphModeView(
                                         resolvedFont = resolvedFont,
                                         fontWeight = fontWeight,
                                         justifyText = justifyText,
-                                        onTapText = {
-                                            if (slot != null && slot.flatIdx != safeSpreadPos) {
-                                                focusedSpreadPos = slot.flatIdx
-                                            } else {
-                                                onToggleControls()
-                                            }
-                                        },
+                                        firstLineIndentEm = firstLineIndentEm,
+                                        bilingualStyleSpec = bilingualStyleSpec,
+                                        onTapText = null,
                                         onTapImage = onTapImage,
                                         totalMediaCount = totalMediaCount,
                                         maxImageHeightDp = maxImageHeightDp
@@ -970,26 +1004,11 @@ internal fun AppleBooksParagraphModeView(
                         label = "paraFocusBg"
                     )
 
-                    val textPos = if (block is RenderBlock.TextBlock) textRenderIndices.indexOf(idx) else -1
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(cardBg)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (textPos >= 0) {
-                                    if (textPos == safeFocusedPos) {
-                                        onToggleControls()
-                                    } else {
-                                        focusedPos = textPos
-                                    }
-                                } else {
-                                    onToggleControls()
-                                }
-                            }
                             .padding(
                                 horizontal = if (isFocused && block is RenderBlock.TextBlock) 14.dp else 4.dp,
                                 vertical = if (isFocused && block is RenderBlock.TextBlock) 12.dp else 4.dp
@@ -1019,13 +1038,9 @@ internal fun AppleBooksParagraphModeView(
                                 resolvedFont = resolvedFont,
                                 fontWeight = fontWeight,
                                 justifyText = justifyText,
-                                onTapText = {
-                                    if (textPos >= 0 && textPos != safeFocusedPos) {
-                                        focusedPos = textPos
-                                    } else {
-                                        onToggleControls()
-                                    }
-                                },
+                                firstLineIndentEm = firstLineIndentEm,
+                                bilingualStyleSpec = bilingualStyleSpec,
+                                onTapText = null,
                                 onTapImage = onTapImage,
                                 totalMediaCount = totalMediaCount
                             )
@@ -1035,16 +1050,25 @@ internal fun AppleBooksParagraphModeView(
             }
         }
 
-        // Apple Books floating paragraph stepper pill
-        if (activeTotal > 0) {
+        // Apple Books floating paragraph stepper pill (auto-hides while main menu overlay is visible)
+        AnimatedVisibility(
+            visible = activeTotal > 0 && !controlsVisible,
+            enter = slideInVertically(tween(200)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp)
+        ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = theme.pillBg,
                 border = BorderStroke(0.75.dp, theme.divider),
                 shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 16.dp)
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1052,13 +1076,7 @@ internal fun AppleBooksParagraphModeView(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     IconButton(
-                        onClick = {
-                            if (useSpread) {
-                                if (safeSpreadPos > 0) focusedSpreadPos = safeSpreadPos - 1
-                            } else {
-                                if (safeFocusedPos > 0) focusedPos = safeFocusedPos - 1
-                            }
-                        },
+                        onClick = { stepParagraphAction(-1) },
                         enabled = activePos > 0,
                         modifier = Modifier.size(34.dp)
                     ) {
@@ -1080,13 +1098,7 @@ internal fun AppleBooksParagraphModeView(
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
                     IconButton(
-                        onClick = {
-                            if (useSpread) {
-                                if (safeSpreadPos < spreadSlots.lastIndex) focusedSpreadPos = safeSpreadPos + 1
-                            } else {
-                                if (safeFocusedPos < textRenderIndices.lastIndex) focusedPos = safeFocusedPos + 1
-                            }
-                        },
+                        onClick = { stepParagraphAction(+1) },
                         enabled = activePos < activeTotal - 1,
                         modifier = Modifier.size(34.dp)
                     ) {
@@ -1170,6 +1182,9 @@ internal fun AppleBooksLineGuideView(
     onFocusedParagraphChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
     onTapImage: (RenderBlock.ImageBlock) -> Unit,
+    firstLineIndentEm: Float = 0f,
+    controlsVisible: Boolean = false,
+    onHideControls: () -> Unit = {},
     totalMediaCount: Int = 0,
     pages: List<ReaderPage> = emptyList(),
     doublePageSpread: Boolean = false,
@@ -1203,6 +1218,10 @@ internal fun AppleBooksLineGuideView(
     var focusedLineInPara by rememberSaveable(renderBlocks.size) { mutableIntStateOf(0) }
     var isAutoGliding by remember { mutableStateOf(false) }
 
+    LaunchedEffect(isAutoGliding) {
+        if (isAutoGliding) onHideControls()
+    }
+
     // Keep reading position aligned when flipping Single ↔ Double Page
     LaunchedEffect(useSpread, spreadSlots.size) {
         if (useSpread) {
@@ -1225,16 +1244,16 @@ internal fun AppleBooksLineGuideView(
         }
     }
 
-    val lineCounts = remember(renderBlocks, fontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
+    val lineCounts = remember(renderBlocks, fontSizeSp, lineHeightMult, resolvedFont, fontWeight, firstLineIndentEm, translationMode, translationEpoch) {
         mutableStateMapOf<Int, Int>()
     }
-    val layouts = remember(renderBlocks, fontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
+    val layouts = remember(renderBlocks, fontSizeSp, lineHeightMult, resolvedFont, fontWeight, firstLineIndentEm, translationMode, translationEpoch) {
         mutableStateMapOf<Int, TextLayoutResult>()
     }
-    val spreadLineCounts = remember(pages, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
+    val spreadLineCounts = remember(pages, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, firstLineIndentEm, translationMode, translationEpoch) {
         mutableStateMapOf<Int, Int>()
     }
-    val spreadLayouts = remember(pages, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
+    val spreadLayouts = remember(pages, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, firstLineIndentEm, translationMode, translationEpoch) {
         mutableStateMapOf<Int, TextLayoutResult>()
     }
 
@@ -1242,6 +1261,13 @@ internal fun AppleBooksLineGuideView(
     val focusedRenderIdx = textRenderIndices.getOrNull(safeTextPos) ?: 0
     val safeSpreadPos = focusedSpreadPos.coerceIn(0, (spreadSlots.size - 1).coerceAtLeast(0))
     val activeSpreadSlot = spreadSlots.getOrNull(safeSpreadPos)
+
+    LaunchedEffect(focusedRenderIdx) {
+        pruneLayoutMap(layouts, focusedRenderIdx)
+    }
+    LaunchedEffect(safeSpreadPos) {
+        pruneLayoutMap(spreadLayouts, safeSpreadPos)
+    }
 
     val activePos = if (useSpread) safeSpreadPos else safeTextPos
     val activeTotal = if (useSpread) spreadSlots.size else textRenderIndices.size
@@ -1253,6 +1279,10 @@ internal fun AppleBooksLineGuideView(
     val safeWindow = windowLines.coerceIn(1, 3)
 
     val listState = rememberLazyListState()
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) onHideControls()
+    }
 
     fun stepLine(delta: Int): Boolean {
         if (useSpread) {
@@ -1344,7 +1374,29 @@ internal fun AppleBooksLineGuideView(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val latestStepLine by rememberUpdatedState<(Int) -> Boolean> { delta -> stepLine(delta) }
+    val latestToggleControls by rememberUpdatedState(onToggleControls)
+    val latestHideControls by rememberUpdatedState(onHideControls)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    when (classifyReaderTapZone(offset.x, size.width)) {
+                        ReaderTapZone.LEFT -> {
+                            latestHideControls()
+                            latestStepLine(-1)
+                        }
+                        ReaderTapZone.RIGHT -> {
+                            latestHideControls()
+                            latestStepLine(+1)
+                        }
+                        ReaderTapZone.CENTER -> latestToggleControls()
+                    }
+                }
+            }
+    ) {
         if (useSpread && activeSpreadSlot != null) {
             val activeSpreadIdx = activeSpreadSlot.pageIdx / 2
             val totalPages = pages.size.coerceAtLeast(1)
@@ -1392,7 +1444,8 @@ internal fun AppleBooksLineGuideView(
                                         resolvedFont = resolvedFont,
                                         fontWeight = fontWeight,
                                         justifyText = justifyText,
-                                        onTapText = onToggleControls,
+                                        firstLineIndentEm = firstLineIndentEm,
+                                        onTapText = null,
                                         onTapImage = onTapImage,
                                         totalMediaCount = totalMediaCount,
                                         maxImageHeightDp = maxImageHeightDp
@@ -1418,25 +1471,12 @@ internal fun AppleBooksLineGuideView(
                                     resolvedFont = resolvedFont,
                                     fontWeight = fontWeight,
                                     justifyText = justifyText,
+                                    firstLineIndentEm = firstLineIndentEm,
                                     compactInset = true,
                                     onTextLayout = { result ->
                                         if (flatIdx >= 0) {
                                             spreadLineCounts[flatIdx] = result.lineCount.coerceAtLeast(1)
                                             spreadLayouts[flatIdx] = result
-                                        }
-                                    },
-                                    onTapLine = { tappedLine ->
-                                        if (flatIdx >= 0) {
-                                            val insideActiveWindow = flatIdx == safeSpreadPos &&
-                                                tappedLine in safeLineInPara..(safeLineInPara + safeWindow - 1)
-                                            if (insideActiveWindow) {
-                                                onToggleControls()
-                                            } else {
-                                                focusedSpreadPos = flatIdx
-                                                focusedLineInPara = tappedLine
-                                            }
-                                        } else {
-                                            onToggleControls()
                                         }
                                     }
                                 )
@@ -1492,14 +1532,14 @@ internal fun AppleBooksLineGuideView(
                                 resolvedFont = resolvedFont,
                                 fontWeight = fontWeight,
                                 justifyText = justifyText,
-                                onTapText = onToggleControls,
+                                firstLineIndentEm = firstLineIndentEm,
+                                onTapText = null,
                                 onTapImage = onTapImage,
                                 totalMediaCount = totalMediaCount
                             )
                         }
                     } else if (block is RenderBlock.TextBlock) {
                         val isFocusedPara = idx == focusedRenderIdx
-                        val textPos = remember(idx, textRenderIndices) { textRenderIndices.indexOf(idx) }
                         LineGuideParagraphBlock(
                             block = block,
                             isFocusedPara = isFocusedPara,
@@ -1516,24 +1556,11 @@ internal fun AppleBooksLineGuideView(
                             resolvedFont = resolvedFont,
                             fontWeight = fontWeight,
                             justifyText = justifyText,
+                            firstLineIndentEm = firstLineIndentEm,
                             compactInset = false,
                             onTextLayout = { result ->
                                 lineCounts[idx] = result.lineCount.coerceAtLeast(1)
                                 layouts[idx] = result
-                            },
-                            onTapLine = { tappedLine ->
-                                if (textPos >= 0) {
-                                    val insideActiveWindow = textPos == safeTextPos &&
-                                        tappedLine in safeLineInPara..(safeLineInPara + safeWindow - 1)
-                                    if (insideActiveWindow) {
-                                        onToggleControls()
-                                    } else {
-                                        focusedTextPos = textPos
-                                        focusedLineInPara = tappedLine
-                                    }
-                                } else {
-                                    onToggleControls()
-                                }
                             }
                         )
                     }
@@ -1541,14 +1568,23 @@ internal fun AppleBooksLineGuideView(
             }
         }
 
-        // Floating Apple Books Line-Guide Control Dock
-        if (activeTotal > 0) {
+        // Floating Apple Books Line-Guide Control Dock (auto-hides while main menu overlay is visible)
+        AnimatedVisibility(
+            visible = activeTotal > 0 && !controlsVisible,
+            enter = slideInVertically(tween(200)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 12.dp, vertical = 14.dp)
+        ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 12.dp, vertical = 14.dp)
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
             ) {
                 // Compact style bar: highlight color swatches + surrounding blur toggle + double-page toggle
                 Surface(
@@ -1779,13 +1815,18 @@ private fun LineGuideParagraphBlock(
     resolvedFont: ResolvedReaderFont,
     fontWeight: Int,
     justifyText: Boolean,
+    firstLineIndentEm: Float,
     compactInset: Boolean,
-    onTextLayout: (TextLayoutResult) -> Unit,
-    onTapLine: (Int) -> Unit
+    onTextLayout: (TextLayoutResult) -> Unit
 ) {
     val density = LocalDensity.current
-    val displayText = remember(block, translationMode, translationEpoch) {
-        resolveEffectiveParagraphText(block, translationMode)
+    val displayText = remember(block, translationMode, translationEpoch, firstLineIndentEm) {
+        normalizeParagraphForIndent(
+            text = resolveEffectiveParagraphText(block, translationMode),
+            firstLineIndentEm = firstLineIndentEm,
+            isHeading = block.isHeading,
+            isContinuationSlice = block.isContinuationSlice
+        )
     }
 
     val targetAlpha = when {
@@ -1917,30 +1958,26 @@ private fun LineGuideParagraphBlock(
                     )
                 }
             }
-            .pointerInput(block, paraLayout, safeLineInPara, safeWindow, isFocusedPara) {
-                detectTapGestures(
-                    onTap = { tapOffset ->
-                        val tappedLine = if (paraLayout != null && paraLayout.lineCount > 0) {
-                            paraLayout.getLineForVerticalPosition(tapOffset.y)
-                                .coerceIn(0, paraLayout.lineCount - 1)
-                        } else 0
-                        onTapLine(tappedLine)
-                    }
-                )
-            }
     ) {
         val effWeight = if (block.isHeading) {
             (fontWeight + 150).coerceIn(ReaderPreferences.MIN_FONT_WEIGHT, ReaderPreferences.MAX_FONT_WEIGHT)
         } else {
             fontWeight
         }
+        val indent = computeParagraphTextIndent(
+            fontSizeSp = effFontSize,
+            firstLineIndentEm = firstLineIndentEm,
+            isHeading = block.isHeading,
+            isContinuationSlice = block.isContinuationSlice
+        )
         WeightedReaderText(
             text = annotatedText,
             style = TextStyle(
                 fontSize = effFontSize.sp,
                 lineHeight = (effFontSize * lineHeightMult).sp,
                 color = theme.text,
-                textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start
+                textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start,
+                textIndent = indent
             ),
             resolvedFont = resolvedFont,
             targetWeight = effWeight,
@@ -1978,6 +2015,9 @@ internal fun AppleBooksFastReadModeView(
     onBlurSurroundingChange: (Boolean) -> Unit,
     onActiveParagraphChanged: (Int) -> Unit = {},
     onToggleControls: () -> Unit,
+    firstLineIndentEm: Float = 0f,
+    controlsVisible: Boolean = false,
+    onHideControls: () -> Unit = {},
     pages: List<ReaderPage> = emptyList(),
     doublePageSpread: Boolean = false,
     onDoublePageSpreadChange: ((Boolean) -> Unit)? = null,
@@ -2007,11 +2047,25 @@ internal fun AppleBooksFastReadModeView(
     val useSpread = doublePageSpread && spreadSlots.isNotEmpty()
 
     // Collect active translation states so Fast Read immediately reflects translated content
-    val effectiveParagraphs = remember(useSpread, textBlocks, spreadSlots, translationMode, translationEpoch) {
+    val effectiveParagraphs = remember(useSpread, textBlocks, spreadSlots, translationMode, translationEpoch, firstLineIndentEm) {
         if (useSpread) {
-            spreadSlots.map { resolveEffectiveParagraphText(it.block, translationMode) }
+            spreadSlots.map { slot ->
+                normalizeParagraphForIndent(
+                    text = resolveEffectiveParagraphText(slot.block, translationMode),
+                    firstLineIndentEm = firstLineIndentEm,
+                    isHeading = slot.block.isHeading,
+                    isContinuationSlice = slot.block.isContinuationSlice
+                )
+            }
         } else {
-            textBlocks.map { resolveEffectiveParagraphText(it, translationMode) }
+            textBlocks.map { block ->
+                normalizeParagraphForIndent(
+                    text = resolveEffectiveParagraphText(block, translationMode),
+                    firstLineIndentEm = firstLineIndentEm,
+                    isHeading = block.isHeading,
+                    isContinuationSlice = block.isContinuationSlice
+                )
+            }
         }
     }
     val tokens = remember(effectiveParagraphs) {
@@ -2024,6 +2078,10 @@ internal fun AppleBooksFastReadModeView(
     var tokenIndex by rememberSaveable(textBlocks.size) { mutableIntStateOf(0) }
     var lastOriginalParaIndex by rememberSaveable(textBlocks.size) { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) onHideControls()
+    }
 
     // Preserve reading spot when toggling Single ↔ Double Page
     LaunchedEffect(useSpread, effectiveParagraphs.size) {
@@ -2076,8 +2134,19 @@ internal fun AppleBooksFastReadModeView(
     }
     val progress = if (tokens.size <= 1) 1f else safeIndex.toFloat() / tokens.lastIndex.toFloat()
     val guidedListState = rememberLazyListState()
-    val guidedLayouts = remember(effectiveParagraphs, fontSizeSp, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, useSpread) {
+
+    LaunchedEffect(guidedListState.isScrollInProgress) {
+        if (guidedListState.isScrollInProgress) onHideControls()
+    }
+
+    val guidedLayouts = remember(effectiveParagraphs, fontSizeSp, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, firstLineIndentEm, useSpread) {
         mutableStateMapOf<Int, TextLayoutResult>()
+    }
+
+    LaunchedEffect(currentToken?.paragraphIndex) {
+        currentToken?.paragraphIndex?.let { activeIdx ->
+            pruneLayoutMap(guidedLayouts, activeIdx)
+        }
     }
 
     // Smooth auto-scroll in single-column Guided Fast Read to keep the active paragraph & word centered
@@ -2096,6 +2165,19 @@ internal fun AppleBooksFastReadModeView(
         }
     }
 
+    val stepSentenceAction by rememberUpdatedState<(Boolean) -> Unit> { forward ->
+        if (tokens.isNotEmpty()) {
+            tokenIndex = DocumentFastReadEngine.findSentenceJumpIndex(tokens, safeIndex, forward = forward)
+        }
+    }
+    val latestToggleControls by rememberUpdatedState(onToggleControls)
+    val latestHideControls by rememberUpdatedState(onHideControls)
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (controlsVisible) 0f else 1f,
+        animationSpec = tween(160),
+        label = "fastReadChromeAlpha"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2111,6 +2193,7 @@ internal fun AppleBooksFastReadModeView(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer { alpha = chromeAlpha }
                 .onSizeChanged { if (it.height > 0) topChromePx = it.height }
         ) {
             // Sub-mode pill switcher: Spotlight RSVP vs Guided Bionic Pacer
@@ -2238,7 +2321,7 @@ internal fun AppleBooksFastReadModeView(
             Spacer(Modifier.height(8.dp))
         }
 
-        // Main focal reading stage with smooth animated switch between RSVP and Guided Fast Read
+        // Main focal reading stage with 3-zone tap navigation (Left = prev sentence, Center = toggle menu, Right = next sentence)
         AnimatedContent(
             targetState = subStyle to useSpread,
             transitionSpec = {
@@ -2247,7 +2330,22 @@ internal fun AppleBooksFastReadModeView(
             },
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        when (classifyReaderTapZone(offset.x, size.width)) {
+                            ReaderTapZone.LEFT -> {
+                                latestHideControls()
+                                stepSentenceAction(false)
+                            }
+                            ReaderTapZone.RIGHT -> {
+                                latestHideControls()
+                                stepSentenceAction(true)
+                            }
+                            ReaderTapZone.CENTER -> latestToggleControls()
+                        }
+                    }
+                },
             label = "fastReadSubTransition"
         ) { (activeSubStyle, spreadActive) ->
             if (currentToken == null) {
@@ -2279,14 +2377,7 @@ internal fun AppleBooksFastReadModeView(
                     marginRightDp = marginRightDp,
                     leftContent = {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(Unit) {
-                                    detectTapGestures(
-                                        onTap = { isPlaying = !isPlaying },
-                                        onDoubleTap = { onToggleControls() }
-                                    )
-                                },
+                            modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -2386,16 +2477,11 @@ internal fun AppleBooksFastReadModeView(
                                         lineHeightMult = lineHeightMult,
                                         resolvedFont = resolvedFont,
                                         fontWeight = fontWeight,
+                                        firstLineIndentEm = firstLineIndentEm,
+                                        isHeading = block.isHeading,
+                                        isContinuationSlice = block.isContinuationSlice,
                                         compactInset = true,
-                                        onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
-                                        onJumpOrTogglePlay = { targetTok ->
-                                            if (targetTok == null || targetTok == safeIndex) {
-                                                isPlaying = !isPlaying
-                                            } else {
-                                                tokenIndex = targetTok
-                                            }
-                                        },
-                                        onDoubleTap = onToggleControls
+                                        onTextLayout = { lr -> guidedLayouts[pIdx] = lr }
                                     )
                                 }
                             }
@@ -2404,14 +2490,7 @@ internal fun AppleBooksFastReadModeView(
                 )
             } else if (activeSubStyle == FastReadSubStyle.RSVP) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { isPlaying = !isPlaying },
-                                onDoubleTap = { onToggleControls() }
-                            )
-                        },
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -2589,16 +2668,11 @@ internal fun AppleBooksFastReadModeView(
                                         lineHeightMult = lineHeightMult,
                                         resolvedFont = resolvedFont,
                                         fontWeight = fontWeight,
+                                        firstLineIndentEm = firstLineIndentEm,
+                                        isHeading = block.isHeading,
+                                        isContinuationSlice = block.isContinuationSlice,
                                         compactInset = true,
-                                        onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
-                                        onJumpOrTogglePlay = { targetTok ->
-                                            if (targetTok == null || targetTok == safeIndex) {
-                                                isPlaying = !isPlaying
-                                            } else {
-                                                tokenIndex = targetTok
-                                            }
-                                        },
-                                        onDoubleTap = onToggleControls
+                                        onTextLayout = { lr -> guidedLayouts[pIdx] = lr }
                                     )
                                 }
                             }
@@ -2628,6 +2702,7 @@ internal fun AppleBooksFastReadModeView(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     itemsIndexed(effectiveParagraphs, key = { pIdx, _ -> "fr_guided_$pIdx" }) { pIdx, paraText ->
+                        val sourceBlock = textBlocks.getOrNull(pIdx)
                         FastReadGuidedParagraphRow(
                             pIdx = pIdx,
                             paraText = paraText,
@@ -2643,26 +2718,22 @@ internal fun AppleBooksFastReadModeView(
                             lineHeightMult = lineHeightMult,
                             resolvedFont = resolvedFont,
                             fontWeight = fontWeight,
+                            firstLineIndentEm = firstLineIndentEm,
+                            isHeading = sourceBlock?.isHeading == true,
+                            isContinuationSlice = sourceBlock?.isContinuationSlice == true,
                             compactInset = false,
-                            onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
-                            onJumpOrTogglePlay = { targetTok ->
-                                if (targetTok == null || targetTok == safeIndex) {
-                                    isPlaying = !isPlaying
-                                } else {
-                                    tokenIndex = targetTok
-                                }
-                            },
-                            onDoubleTap = onToggleControls
+                            onTextLayout = { lr -> guidedLayouts[pIdx] = lr }
                         )
                     }
                 }
             }
         }
 
-        // Progress bar + remaining time
+        // Progress bar + remaining time (fades out cleanly while main menu overlay is shown, preserving layout height)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer { alpha = chromeAlpha }
                 .onSizeChanged { if (it.height > 0) bottomChromePx = it.height },
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -2843,10 +2914,11 @@ private fun FastReadGuidedParagraphRow(
     lineHeightMult: Float,
     resolvedFont: ResolvedReaderFont,
     fontWeight: Int,
+    firstLineIndentEm: Float = 0f,
+    isHeading: Boolean = false,
+    isContinuationSlice: Boolean = false,
     compactInset: Boolean,
-    onTextLayout: (TextLayoutResult) -> Unit,
-    onJumpOrTogglePlay: (Int?) -> Unit,
-    onDoubleTap: () -> Unit
+    onTextLayout: (TextLayoutResult) -> Unit
 ) {
     val density = LocalDensity.current
     val pillCornerPx = with(density) { (if (compactInset) 5.dp else 6.dp).toPx() }
@@ -3013,6 +3085,13 @@ private fun FastReadGuidedParagraphRow(
         }
     }
 
+    val textIndent = computeParagraphTextIndent(
+        fontSizeSp = fontSizeSp,
+        firstLineIndentEm = firstLineIndentEm,
+        isHeading = isHeading,
+        isContinuationSlice = isContinuationSlice
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3045,7 +3124,8 @@ private fun FastReadGuidedParagraphRow(
             style = TextStyle(
                 fontSize = fontSizeSp.sp,
                 lineHeight = (fontSizeSp * lineHeightMult).sp,
-                color = theme.text
+                color = theme.text,
+                textIndent = textIndent
             ),
             resolvedFont = resolvedFont,
             targetWeight = fontWeight,
@@ -3073,26 +3153,6 @@ private fun FastReadGuidedParagraphRow(
                             }
                         }
                     }
-                }
-                .pointerInput(pIdx, paraLayout, indexedParaTokens, safeIndex) {
-                    detectTapGestures(
-                        onTap = { tapOffset ->
-                            if (paraLayout != null && indexedParaTokens.isNotEmpty()) {
-                                val charIdx = paraLayout.getOffsetForPosition(tapOffset)
-                                val tapped = indexedParaTokens.firstOrNull {
-                                    charIdx in it.value.startOffsetInParagraph..it.value.endOffsetInParagraph
-                                } ?: indexedParaTokens.minByOrNull {
-                                    abs(it.value.startOffsetInParagraph - charIdx)
-                                }
-                                if (tapped != null) {
-                                    onJumpOrTogglePlay(tapped.index)
-                                    return@detectTapGestures
-                                }
-                            }
-                            onJumpOrTogglePlay(null)
-                        },
-                        onDoubleTap = { onDoubleTap() }
-                    )
                 }
         )
     }
@@ -3627,6 +3687,277 @@ internal fun AppleBooksAppearanceSheet(
                         }
                     }
                 }
+
+                // 4.5) Bilingual Translation Style (style presets, accent color, relative font scale + live preview)
+                val activeBilingualStyle = BilingualTranslationStyle.fromStored(readerPrefs.bilingualStyleName)
+                val bilingualSpec = BilingualStyleSpec(
+                    style = activeBilingualStyle,
+                    accentColorArgb = readerPrefs.bilingualAccentColorArgb,
+                    fontScale = readerPrefs.bilingualFontScale
+                )
+                var bilingualStyleExpanded by remember(activeTransMode) {
+                    mutableStateOf(activeTransMode == ReaderTranslationViewMode.BILINGUAL)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surface,
+                    border = BorderStroke(0.75.dp, theme.divider),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { bilingualStyleExpanded = !bilingualStyleExpanded }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.doc_bilingual_style_title),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.text
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(activeBilingualStyle.labelRes),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = theme.accent
+                                )
+                                Icon(
+                                    imageVector = if (bilingualStyleExpanded) {
+                                        Icons.Default.KeyboardArrowUp
+                                    } else {
+                                        Icons.Default.KeyboardArrowDown
+                                    },
+                                    contentDescription = null,
+                                    tint = theme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (bilingualStyleExpanded) {
+                            // Live bilingual preview card
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = theme.bg,
+                                border = BorderStroke(0.75.dp, theme.divider),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    WeightedReaderText(
+                                        text = AnnotatedString(stringResource(R.string.doc_bilingual_preview_original)),
+                                        style = TextStyle(
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 19.sp,
+                                            color = theme.text
+                                        ),
+                                        resolvedFont = previewResolvedFont,
+                                        targetWeight = readerPrefs.fontWeight,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    BilingualStyledTranslationText(
+                                        annotatedText = AnnotatedString(
+                                            stringResource(R.string.doc_bilingual_preview_translated)
+                                        ),
+                                        baseStyle = TextStyle(
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 19.sp,
+                                            color = theme.text
+                                        ),
+                                        resolvedFont = previewResolvedFont,
+                                        targetWeight = readerPrefs.fontWeight,
+                                        theme = theme,
+                                        spec = bilingualSpec,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            // 2×3 Style Selector
+                            val styleRows = remember { BilingualTranslationStyle.entries.chunked(3) }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                styleRows.forEach { row ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        row.forEach { st ->
+                                            val selected = st == activeBilingualStyle
+                                            Surface(
+                                                onClick = {
+                                                    onUpdatePrefs(readerPrefs.copy(bilingualStyleName = st.name))
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.bg.copy(alpha = 0.5f),
+                                                border = BorderStroke(
+                                                    width = if (selected) 1.35.dp else 0.75.dp,
+                                                    color = if (selected) theme.accent else theme.divider
+                                                ),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(st.labelRes),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) theme.accent else theme.text,
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Accent color swatches (Follow Theme + palette)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.doc_bilingual_style_color),
+                                    fontSize = 12.sp,
+                                    color = theme.secondary
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val followSelected = readerPrefs.bilingualAccentColorArgb == 0L
+                                    Surface(
+                                        onClick = {
+                                            onUpdatePrefs(readerPrefs.copy(bilingualAccentColorArgb = 0L))
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (followSelected) theme.accent.copy(alpha = 0.18f) else theme.bg.copy(alpha = 0.6f),
+                                        border = BorderStroke(
+                                            width = if (followSelected) 1.25.dp else 0.75.dp,
+                                            color = if (followSelected) theme.accent else theme.divider
+                                        )
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.doc_bilingual_style_follow_theme),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (followSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (followSelected) theme.accent else theme.secondary,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    READER_HIGHLIGHT_SWATCHES.forEach { argb ->
+                                        val selected = readerPrefs.bilingualAccentColorArgb == argb
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(argb))
+                                                .border(
+                                                    width = if (selected) 2.dp else 0.75.dp,
+                                                    color = if (selected) Color.White else theme.divider,
+                                                    shape = CircleShape
+                                                )
+                                                .clickable {
+                                                    onUpdatePrefs(readerPrefs.copy(bilingualAccentColorArgb = argb))
+                                                }
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Relative translation font scale slider + quick presets
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.doc_bilingual_style_scale),
+                                        fontSize = 12.sp,
+                                        color = theme.secondary
+                                    )
+                                    Text(
+                                        text = "${(bilingualSpec.clampedFontScale * 100f).roundToInt()}%",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.accent
+                                    )
+                                }
+                                Slider(
+                                    value = bilingualSpec.clampedFontScale,
+                                    onValueChange = { raw ->
+                                        val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(
+                                            ReaderPreferences.MIN_BILINGUAL_FONT_SCALE,
+                                            ReaderPreferences.MAX_BILINGUAL_FONT_SCALE
+                                        )
+                                        if (abs(snapped - readerPrefs.bilingualFontScale) > 0.001f) {
+                                            onUpdatePrefs(readerPrefs.copy(bilingualFontScale = snapped))
+                                        }
+                                    },
+                                    valueRange = ReaderPreferences.MIN_BILINGUAL_FONT_SCALE..ReaderPreferences.MAX_BILINGUAL_FONT_SCALE,
+                                    steps = 6,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = theme.accent,
+                                        activeTrackColor = theme.accent,
+                                        inactiveTrackColor = theme.divider
+                                    )
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(0.85f, 0.95f, 1.00f, 1.05f).forEach { presetScale ->
+                                        val selected = abs(bilingualSpec.clampedFontScale - presetScale) < 0.02f
+                                        Surface(
+                                            onClick = { onUpdatePrefs(readerPrefs.copy(bilingualFontScale = presetScale)) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.bg.copy(alpha = 0.5f),
+                                            border = BorderStroke(
+                                                width = if (selected) 1.25.dp else 0.75.dp,
+                                                color = if (selected) theme.accent else theme.divider
+                                            ),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = "${(presetScale * 100f).roundToInt()}%",
+                                                fontSize = 11.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) theme.accent else theme.secondary,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 5) Fonts (Bundled LXGW WenKai Medium + System + Custom TTF Import)
@@ -3730,7 +4061,7 @@ internal fun AppleBooksAppearanceSheet(
                 }
             }
 
-            // 6) Line Spacing + Page Margins + Alignment
+            // 6) Line Spacing + First-Line Indent + Page Margins + Alignment
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column {
                     Row(
@@ -3754,6 +4085,104 @@ internal fun AppleBooksAppearanceSheet(
                             inactiveTrackColor = theme.divider
                         )
                     )
+                }
+
+                // First-Line Paragraph Indentation (0–4 em, 0.5 steps + quick presets)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.surface,
+                    border = BorderStroke(0.75.dp, theme.divider),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.doc_first_line_indent),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.text
+                            )
+                            val indentValueText = if (readerPrefs.firstLineIndentEm <= 0.01f) {
+                                stringResource(R.string.doc_first_line_indent_off)
+                            } else {
+                                val formatted = if (abs(readerPrefs.firstLineIndentEm - readerPrefs.firstLineIndentEm.roundToInt()) < 0.05f) {
+                                    "${readerPrefs.firstLineIndentEm.roundToInt()}"
+                                } else {
+                                    String.format(java.util.Locale.ROOT, "%.1f", readerPrefs.firstLineIndentEm)
+                                }
+                                stringResource(R.string.doc_first_line_indent_value, formatted)
+                            }
+                            Text(
+                                text = indentValueText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (readerPrefs.firstLineIndentEm > 0.01f) theme.accent else theme.secondary
+                            )
+                        }
+                        Slider(
+                            value = readerPrefs.firstLineIndentEm.coerceIn(
+                                ReaderPreferences.MIN_FIRST_LINE_INDENT_EM,
+                                ReaderPreferences.MAX_FIRST_LINE_INDENT_EM
+                            ),
+                            onValueChange = { raw ->
+                                val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(
+                                    ReaderPreferences.MIN_FIRST_LINE_INDENT_EM,
+                                    ReaderPreferences.MAX_FIRST_LINE_INDENT_EM
+                                )
+                                if (abs(snapped - readerPrefs.firstLineIndentEm) > 0.01f) {
+                                    onUpdatePrefs(readerPrefs.copy(firstLineIndentEm = snapped))
+                                }
+                            },
+                            valueRange = ReaderPreferences.MIN_FIRST_LINE_INDENT_EM..ReaderPreferences.MAX_FIRST_LINE_INDENT_EM,
+                            steps = 7,
+                            colors = SliderDefaults.colors(
+                                thumbColor = theme.accent,
+                                activeTrackColor = theme.accent,
+                                inactiveTrackColor = theme.divider
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0, 1, 2, 3, 4).forEach { presetEm ->
+                                val selected = abs(readerPrefs.firstLineIndentEm - presetEm.toFloat()) < 0.1f
+                                Surface(
+                                    onClick = {
+                                        onUpdatePrefs(readerPrefs.copy(firstLineIndentEm = presetEm.toFloat()))
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.bg.copy(alpha = 0.5f),
+                                    border = BorderStroke(
+                                        width = if (selected) 1.25.dp else 0.75.dp,
+                                        color = if (selected) theme.accent else theme.divider
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = if (presetEm == 0) {
+                                            stringResource(R.string.doc_first_line_indent_off)
+                                        } else {
+                                            stringResource(R.string.doc_first_line_indent_preset_em, presetEm)
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) theme.accent else theme.secondary,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 4-Side Independent Page Margins (Top / Bottom / Left / Right)
@@ -3891,6 +4320,15 @@ internal fun AppleBooksAppearanceSheet(
             }
         }
     }
+}
+
+private const val LAYOUT_CACHE_MAX_SIZE = 48
+private const val LAYOUT_CACHE_KEEP_RADIUS = 24
+
+private fun pruneLayoutMap(map: MutableMap<Int, TextLayoutResult>, centerIndex: Int) {
+    if (map.size <= LAYOUT_CACHE_MAX_SIZE) return
+    val keysToDrop = map.keys.filter { key -> abs(key - centerIndex) > LAYOUT_CACHE_KEEP_RADIUS }
+    keysToDrop.forEach { map.remove(it) }
 }
 
 @Composable

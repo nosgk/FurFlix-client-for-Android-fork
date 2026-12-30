@@ -59,17 +59,30 @@ object ImageLoaderFactory {
     }
 
     @OptIn(coil3.annotation.DelicateCoilApi::class)
-    fun reset(context: Context? = null) {
-        val loader = imageLoader
-        imageLoader = null
-        evictConnectionPool()
-        loader?.memoryCache?.clear()
-        loader?.diskCache?.clear()
+    fun reset(context: Context? = null, deleteDiskCacheDir: Boolean = false) {
+        val (oldLoader, oldClient) = synchronized(this) {
+            val l = imageLoader
+            val c = okHttpClient
+            imageLoader = null
+            okHttpClient = null
+            l to c
+        }
+        com.furay.app.data.remote.ScraperTransport.evictAll()
+        runCatching { oldClient?.dispatcher?.cancelAll() }
+        runCatching { oldClient?.connectionPool?.evictAll() }
+        runCatching { oldLoader?.memoryCache?.clear() }
+        runCatching { oldLoader?.diskCache?.clear() }
+        runCatching { oldLoader?.shutdown() }
+        runCatching { oldClient?.dispatcher?.executorService?.shutdown() }
+
         val appCtx = context?.applicationContext ?: runCatching { com.furay.app.FurayApp.instance }.getOrNull()
+        if (deleteDiskCacheDir && appCtx != null) {
+            runCatching { appCtx.cacheDir.resolve("image_cache").deleteRecursively() }
+        }
         if (appCtx != null) {
             coil3.SingletonImageLoader.setUnsafe(getInstance(appCtx))
         }
-        AppLog.info("HttpImage", "ImageLoader reset (memory+disk cache and pool cleared)")
+        AppLog.info("HttpImage", "ImageLoader reset (old loader shutdown, memory+disk cache and pool cleared)")
     }
 
     private fun resolvePriority(original: Request): com.furay.app.data.remote.ScrapeThrottle.Priority {

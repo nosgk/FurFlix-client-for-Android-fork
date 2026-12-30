@@ -435,7 +435,7 @@ fun VideoEmbedFullscreenViewer(
                                     request.isForMainFrame &&
                                     !VideoEmbedHelper.isSameOrSubdomain(target, safeEmbedUrl)
                                 ) {
-                                    openExternalVideoUrl(context, target)
+                                    view?.context?.let { openExternalVideoUrl(it, target) }
                                     return true
                                 }
                                 return false
@@ -463,15 +463,20 @@ video{width:100%;height:100%;object-fit:contain;background:#000}</style>
                     container
                 },
                 onRelease = { container ->
-                    customViewCallbackHolder[0]?.onCustomViewHidden()
+                    runCatching { customViewCallbackHolder[0]?.onCustomViewHidden() }
                     customViewCallbackHolder[0] = null
                     customViewHolder[0] = null
                     webViewHolder[0]?.let { wv ->
-                        wv.stopLoading()
-                        wv.loadUrl("about:blank")
+                        runCatching { wv.stopLoading() }
+                        runCatching { wv.onPause() }
+                        runCatching { wv.webChromeClient = null }
+                        runCatching { wv.webViewClient = WebViewClient() }
+                        runCatching { wv.loadUrl("about:blank") }
+                        runCatching { wv.removeAllViews() }
                         container.removeView(wv)
-                        wv.destroy()
+                        runCatching { wv.destroy() }
                     }
+                    container.removeAllViews()
                     webViewHolder[0] = null
                 }
             )

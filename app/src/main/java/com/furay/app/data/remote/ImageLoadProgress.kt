@@ -25,15 +25,15 @@ data class ImageLoadState(
 object ImageLoadProgress {
 
     private val flows = ConcurrentHashMap<String, MutableStateFlow<ImageLoadState?>>()
-    private const val MAX_TRACKED_URLS = 96
+    internal const val MAX_TRACKED_URLS = 96
 
-    fun stateFor(url: String): StateFlow<ImageLoadState?> =
-        flows.getOrPut(url) { MutableStateFlow(null) }.asStateFlow()
+    fun stateFor(url: String): StateFlow<ImageLoadState?> {
+        pruneIfNeeded(excludeUrl = url)
+        return flows.getOrPut(url) { MutableStateFlow(null) }.asStateFlow()
+    }
 
     fun begin(url: String) {
-        if (flows.size > MAX_TRACKED_URLS) {
-            flows.entries.removeAll { it.value.value == null }
-        }
+        pruneIfNeeded(excludeUrl = url)
         flows.getOrPut(url) { MutableStateFlow(null) }.value = ImageLoadState(url, 0, -1, 0)
     }
 
@@ -49,13 +49,46 @@ object ImageLoadProgress {
     }
 
     fun clear(url: String) {
-        flows[url]?.value = null
+        val flow = flows[url] ?: return
+        flow.value = null
+        if (flow.subscriptionCount.value == 0) {
+            flows.remove(url, flow)
+        }
+    }
+
+    private fun pruneIfNeeded(excludeUrl: String? = null) {
+        if (flows.size <= MAX_TRACKED_URLS) return
+        // 1. 优先清理已完成且无 UI 订阅者的条目
+        flows.entries.removeIf { (k, flow) ->
+            k != excludeUrl && flow.value == null && flow.subscriptionCount.value == 0
+        }
+        if (flows.size <= MAX_TRACKED_URLS) return
+        // 2. 仍超限：清理所有无订阅者的条目（例如预取或未挂 RetryImage 的请求）
+        flows.entries.removeIf { (k, flow) ->
+            k != excludeUrl && flow.subscriptionCount.value == 0
+        }
+        if (flows.size <= MAX_TRACKED_URLS * 2) return
+        // 3. 兜底硬上限，防止极端场景下无限增长
+        val iter = flows.entries.iterator()
+        while (flows.size > MAX_TRACKED_URLS && iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.key != excludeUrl) {
+                iter.remove()
+            }
+        }
+    }
+
+    internal fun trackedCount(): Int = flows.size
+
+    internal fun resetForTest() {
+        flows.clear()
     }
 }
 
 /**
  * 只包装图片响应（本 client 仅供 Coil 使用，GET 且 Content-Type 为 image 开头即图片请求）；
- * 回调按 120ms 节流、600ms 滑窗测速，与下载任务共用 [ProgressResponseBody]。
+ * 回调按 120ms 节流、300ms 滑窗测速，与下载任务共用 [ProgressResponseBody]。
+ * 响应读取完毕或关闭时自动回调 [ImageLoadProgress.clear]，避免非 RetryImage 请求条目常驻内存。
  */
 class ImageLoadProgressInterceptor : Interceptor {
 
@@ -70,7 +103,10 @@ class ImageLoadProgressInterceptor : Interceptor {
         ImageLoadProgress.begin(url)
         val speedometer = Speedometer()
         var lastFlush = 0L
-        val wrapped = ProgressResponseBody(body) { totalRead, length ->
+        val wrapped = ProgressResponseBody(
+            delegate = body,
+            onComplete = { ImageLoadProgress.clear(url) }
+        ) { totalRead, length ->
             val now = SystemClock.elapsedRealtime()
             if (now - lastFlush >= 120) {
                 lastFlush = now

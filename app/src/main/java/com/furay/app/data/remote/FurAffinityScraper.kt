@@ -71,12 +71,30 @@ object FurAffinityScraper {
     var searchNextUrl: String? = null
 
     private const val MAX_USER_FOLDERS_CACHE = 200
-    private val galleryNextUrls = ConcurrentHashMap<String, String>()
-    private val scrapsNextUrls = ConcurrentHashMap<String, String>()
-    private val favoritesNextUrls = ConcurrentHashMap<String, String>()
-    private val folderNextUrls = ConcurrentHashMap<String, String>()
-    private val userFoldersCache = ConcurrentHashMap<String, List<GalleryFolder>>()
-    private val journalsNextUrls = ConcurrentHashMap<String, String>()
+    private const val MAX_PAGINATION_CURSORS = 200
+
+    private class BoundedLruMap<K, V>(private val maxEntries: Int) {
+        private val lock = Any()
+        private val map = object : LinkedHashMap<K, V>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                size > maxEntries
+        }
+
+        operator fun get(key: K): V? = synchronized(lock) { map[key] }
+        operator fun set(key: K, value: V) { synchronized(lock) { map[key] = value } }
+        fun remove(key: K): V? = synchronized(lock) { map.remove(key) }
+        fun removeKeysIf(predicate: (K) -> Boolean) {
+            synchronized(lock) { map.keys.removeIf(predicate) }
+        }
+        fun clear() { synchronized(lock) { map.clear() } }
+    }
+
+    private val galleryNextUrls = BoundedLruMap<String, String>(MAX_PAGINATION_CURSORS)
+    private val scrapsNextUrls = BoundedLruMap<String, String>(MAX_PAGINATION_CURSORS)
+    private val favoritesNextUrls = BoundedLruMap<String, String>(MAX_PAGINATION_CURSORS)
+    private val folderNextUrls = BoundedLruMap<String, String>(MAX_PAGINATION_CURSORS)
+    private val userFoldersCache = BoundedLruMap<String, List<GalleryFolder>>(MAX_USER_FOLDERS_CACHE)
+    private val journalsNextUrls = BoundedLruMap<String, String>(MAX_PAGINATION_CURSORS)
 
     /**
      * 页面级内存 HTML 缓存（LRU + 按页面类型分档 TTL，严格按完整 Cookie 指纹隔离）。
@@ -149,9 +167,6 @@ object FurAffinityScraper {
 
     private fun cacheUserFolders(username: String, folders: List<GalleryFolder>, sessionKey: String) {
         if (folders.isEmpty()) return
-        if (userFoldersCache.size >= MAX_USER_FOLDERS_CACHE) {
-            userFoldersCache.clear()
-        }
         userFoldersCache[userFolderKey(username, sessionKey)] = folders
     }
 
@@ -768,8 +783,9 @@ object FurAffinityScraper {
         galleryNextUrls.remove(username)
         scrapsNextUrls.remove(username)
         favoritesNextUrls.remove(username)
-        folderNextUrls.keys.removeAll { it.startsWith("$username:") }
-        userFoldersCache.keys.removeAll { it.startsWith(userFolderPrefix(username)) }
+        journalsNextUrls.remove(username)
+        folderNextUrls.removeKeysIf { it.startsWith("$username:") }
+        userFoldersCache.removeKeysIf { it.startsWith(userFolderPrefix(username)) }
         val galleryPrefix = DocumentHtmlCache.normalizeUrl("$FA_BASE/gallery/$username/")
         val scrapsPrefix = DocumentHtmlCache.normalizeUrl("$FA_BASE/scraps/$username/")
         val favsPrefix = DocumentHtmlCache.normalizeUrl("$FA_BASE/favorites/$username/")

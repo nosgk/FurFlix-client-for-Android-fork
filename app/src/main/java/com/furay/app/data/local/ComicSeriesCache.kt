@@ -28,8 +28,16 @@ class ComicSeriesCache private constructor(private val appContext: Context) {
     private val interner = DbStringInterner.getInstance(appContext)
     private val memLock = Any()
     private val memBySeriesId = object : LinkedHashMap<Long, CachedSeriesEntry>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedSeriesEntry>?): Boolean =
-            size > MAX_MEMORY_ENTRIES
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedSeriesEntry>?): Boolean {
+            if (size > MAX_MEMORY_ENTRIES) {
+                val evictedSeriesId = eldest?.key
+                if (evictedSeriesId != null) {
+                    postToSeriesId.entries.removeAll { it.value == evictedSeriesId }
+                }
+                return true
+            }
+            return false
+        }
     }
     private val postToSeriesId = HashMap<Long, Long>()
 

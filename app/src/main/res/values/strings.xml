@@ -1560,6 +1560,9 @@
     <string name="doc_mode_paragraph">Paragraph</string>
     <string name="doc_mode_line_guide">Line Focus</string>
     <string name="doc_mode_fast_read">Fast Read</string>
+    <string name="doc_assist_reading">Focus</string>
+    <string name="doc_assist_exit">Exit focus mode</string>
+    <string name="doc_local_library_btn">Local</string>
     <string name="doc_reading_mode">Reading Mode</string>
     <string name="doc_assist_double_page">Double-page spread in assist modes</string>
     <string name="doc_rsvp_context_page">Live Context</string>
@@ -1574,6 +1577,10 @@
     <string name="doc_weight_semibold">Semibold</string>
     <string name="doc_weight_bold">Bold</string>
     <string name="doc_weight_heavy">Heavy</string>
+    <string name="doc_first_line_indent">First-line indent</string>
+    <string name="doc_first_line_indent_off">Off</string>
+    <string name="doc_first_line_indent_value">%1$s em</string>
+    <string name="doc_first_line_indent_preset_em">%1$dem</string>
     <string name="doc_margins">Margins</string>
     <string name="doc_margins_reset">Reset</string>
     <string name="doc_margin_top">Top</string>
@@ -1602,6 +1609,29 @@
     <string name="doc_trans_original_only">Original</string>
     <string name="doc_trans_bilingual">Bilingual</string>
     <string name="doc_trans_only">Translation</string>
+    <string name="doc_bilingual_style_title">Bilingual translation style</string>
+    <string name="doc_bilingual_style_plain">Plain</string>
+    <string name="doc_bilingual_style_left_bar">Quote bar</string>
+    <string name="doc_bilingual_style_highlight">Highlight</string>
+    <string name="doc_bilingual_style_card">Card</string>
+    <string name="doc_bilingual_style_underline">Underline</string>
+    <string name="doc_bilingual_style_italic">Italic</string>
+    <string name="doc_bilingual_style_color">Accent</string>
+    <string name="doc_bilingual_style_follow_theme">Theme</string>
+    <string name="doc_bilingual_style_scale">Translation scale</string>
+    <string name="doc_bilingual_preview_original">The fox paused beneath the lanterns.</string>
+    <string name="doc_bilingual_preview_translated">The fox paused beneath the lanterns. (Translated)</string>
+    <string name="doc_local_library_title">Local Bookshelf</string>
+    <string name="doc_local_refresh">Refresh local library</string>
+    <string name="doc_import_local_file">Import Files</string>
+    <string name="doc_link_local_folder">Link Folder</string>
+    <string name="doc_unlink_local_folder">Unlink folder</string>
+    <string name="doc_local_empty_title">No local books yet</string>
+    <string name="doc_local_empty_desc">Import TXT, EPUB, DOCX, or PDF files, or link a local folder for offline reading.</string>
+    <string name="doc_local_imported_section">Imported Files (%d)</string>
+    <string name="doc_local_folder_count">%d supported files</string>
+    <string name="doc_local_folder_inaccessible">Permission expired — link folder again</string>
+    <string name="doc_local_folder_no_docs">No supported documents in this folder.</string>
     <string name="doc_paragraph_prev">Previous paragraph</string>
     <string name="doc_paragraph_next">Next paragraph</string>
     <string name="doc_paragraph_counter">Paragraph %1$d / %2$d</string>
@@ -1675,5 +1705,23 @@
     <string name="cached_flash_empty_title">No cached Flash works</string>
     <string name="cached_flash_empty_desc">Flash games and animations you play are cached locally here for offline playback.</string>
     <string name="cached_flash_play">Play Flash</string>
+
+    <!-- Local Bookshelf (Imported Files & Linked Local Folders) -->
+    <string name="local_library_import_files">Import Files</string>
+    <string name="local_library_link_folder">Link Folder</string>
+    <string name="local_library_unlink_folder">Unlink folder</string>
+    <string name="local_library_section_folders">Linked Folders (%d)</string>
+    <string name="local_library_section_imported">Imported Files (%d)</string>
+    <string name="local_library_section_cached">Cached Books (%d)</string>
+    <string name="local_library_folder_count">%d supported files</string>
+    <string name="local_library_folder_inaccessible">Folder access lost — link again to restore</string>
+    <string name="local_library_folder_empty">No supported documents found in this folder.</string>
+    <string name="local_library_source_imported">Imported</string>
+    <string name="local_library_imported_toast">Imported %d document(s)</string>
+    <string name="local_library_import_failed">No supported documents imported</string>
+    <string name="local_library_folder_linked_toast">Linked folder: %s</string>
+    <string name="local_library_folder_link_failed">Failed to link folder</string>
+    <string name="local_library_deleted_toast">Removed imported book</string>
+    <string name="local_library_folder_unlinked_toast">Folder unlinked</string>
 
 </resources>

@@ -111,9 +111,6 @@ object PlaybackController {
         p.setWakeMode(C.WAKE_MODE_NETWORK)
         p.addListener(listener)
         exo = p
-        // 常驻进度轮询：不随暂停而停，否则"暂停时后台仍在缓冲"的进度会僵在暂停
-        // 那一刻（缓冲进度也喂给进度条）。空闲时值不变，StateFlow 自动去重。
-        startTicker()
         return p
     }
 
@@ -133,6 +130,7 @@ object PlaybackController {
                 p.prepare()
             }
             p.play()
+            startTicker()
             ensureService()
             return
         }
@@ -195,6 +193,7 @@ object PlaybackController {
             p.setMediaItem(resolvedStart.toMediaItem(startUrl))
             p.playWhenReady = playWhenReady
             p.prepare()
+            startTicker()
             ensureService()
             syncTrack()
             // 其余按"起始项之后 → 起始项之前"补齐（从当前曲往后听更符合直觉）
@@ -227,12 +226,17 @@ object PlaybackController {
         } else if (p.playbackState != Player.STATE_IDLE) {
             ensureService()
             p.play()
+            startTicker()
         }
     }
 
     fun seekTo(positionMs: Long) {
-        exo?.seekTo(positionMs.coerceAtLeast(0L))
+        val p = exo ?: return
+        p.seekTo(positionMs.coerceAtLeast(0L))
         syncProgress()
+        if (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY) {
+            startTicker()
+        }
     }
 
     fun next() {
@@ -240,6 +244,7 @@ object PlaybackController {
         if (p.hasNextMediaItem()) {
             p.seekToNextMediaItem()
             p.play()
+            startTicker()
         }
     }
 
@@ -248,6 +253,7 @@ object PlaybackController {
         if (p.hasPreviousMediaItem()) {
             p.seekToPreviousMediaItem()
             p.play()
+            startTicker()
         }
     }
 
@@ -271,6 +277,7 @@ object PlaybackController {
         _state.update { it.copy(failed = false) }
         p.prepare()
         p.play()
+        startTicker()
     }
 
     /** 停止并清空队列（迷你条关闭按钮）。 */
@@ -279,6 +286,7 @@ object PlaybackController {
         playbackSessionId++
         resolveJob?.cancel()
         resolveJob = null
+        stopTicker()
         currentPlaylist = null
         currentStartIndex = 0
         p.stop()
@@ -302,6 +310,7 @@ object PlaybackController {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
             syncProgress()
+            if (isPlaying) startTicker()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -313,7 +322,13 @@ object PlaybackController {
                     durationMs = exo?.duration?.coerceAtLeast(0L) ?: it.durationMs
                 )
             }
-            if (playbackState == Player.STATE_READY) syncProgress()
+            when (playbackState) {
+                Player.STATE_BUFFERING, Player.STATE_READY -> {
+                    if (playbackState == Player.STATE_READY) syncProgress()
+                    startTicker()
+                }
+                Player.STATE_IDLE, Player.STATE_ENDED -> stopTicker()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -326,6 +341,7 @@ object PlaybackController {
 
         override fun onPlayerError(error: PlaybackException) {
             android.util.Log.w("PlaybackController", "playback error: ${error.errorCodeName}", error)
+            stopTicker()
             _state.update { it.copy(failed = true, isPlaying = false, isBuffering = false) }
         }
 
@@ -377,9 +393,27 @@ object PlaybackController {
         ticker = scope.launch {
             while (isActive) {
                 syncProgress()
+                val p = exo
+                val idleOrEnded = p == null ||
+                    p.playbackState == Player.STATE_IDLE ||
+                    p.playbackState == Player.STATE_ENDED
+                val pausedAndBuffered = p != null &&
+                    !p.isPlaying &&
+                    p.playbackState == Player.STATE_READY &&
+                    p.duration > 0L &&
+                    p.bufferedPosition >= p.duration
+                if (idleOrEnded || pausedAndBuffered) {
+                    ticker = null
+                    break
+                }
                 delay(200)
             }
         }
+    }
+
+    private fun stopTicker() {
+        ticker?.cancel()
+        ticker = null
     }
 
     /** 从已选中的音轨 Format 读真实流参数。 */

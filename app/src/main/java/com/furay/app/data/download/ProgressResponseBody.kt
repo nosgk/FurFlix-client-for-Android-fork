@@ -6,6 +6,7 @@ import okio.Buffer
 import okio.BufferedSource
 import okio.ForwardingSource
 import okio.buffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * OkHttp 响应体进度包装：把每次 read 换算成累计字节回调。
@@ -13,14 +14,30 @@ import okio.buffer
  */
 class ProgressResponseBody(
     private val delegate: ResponseBody,
+    private val onComplete: (() -> Unit)? = null,
     private val onBytesRead: (totalRead: Long, contentLength: Long) -> Unit
 ) : ResponseBody() {
 
     private var bufferedSource: BufferedSource? = null
+    private val completed = AtomicBoolean(false)
+
+    private fun notifyComplete() {
+        if (onComplete != null && completed.compareAndSet(false, true)) {
+            onComplete.invoke()
+        }
+    }
 
     override fun contentType(): MediaType? = delegate.contentType()
 
     override fun contentLength(): Long = delegate.contentLength()
+
+    override fun close() {
+        try {
+            super.close()
+        } finally {
+            notifyComplete()
+        }
+    }
 
     override fun source(): BufferedSource {
         var bs = bufferedSource
@@ -35,8 +52,18 @@ class ProgressResponseBody(
                     if (read > 0) {
                         totalRead += read
                         onBytesRead(totalRead, length)
+                    } else if (read == -1L) {
+                        notifyComplete()
                     }
                     return read
+                }
+
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        notifyComplete()
+                    }
                 }
             }.buffer()
             bufferedSource = bs
