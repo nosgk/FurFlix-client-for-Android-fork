@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 下载最新版本与更新记录 (GitHub Releases)
+    url: https://github.com/nosgk/FurFlix-client-for-Android-fork/releases
+    about: 查看各版本发布说明、变更摘要与 SHA-256 校验值
+  - name: 官方网站与安装指南
+    url: https://nosgk.github.io/FurFlix-client-for-Android-fork/
+    about: 浏览 Furay 功能介绍与 Android 安装/升级步骤

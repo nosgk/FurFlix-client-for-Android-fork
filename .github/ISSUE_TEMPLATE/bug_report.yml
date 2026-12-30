@@ -1,0 +1,48 @@
+name: 缺陷反馈 (Bug Report)
+description: 报告应用闪退、显示异常、网络或功能问题
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 清晰简洁地描述遇到的异常表现
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 列出可以稳定复现该问题的操作步骤
+      placeholder: |
+        1. 打开设置 → 外观
+        2. 切换某项开关或进入某页面
+        3. 观察到异常现象
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望表现
+      description: 正常情况下应该呈现什么行为
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      placeholder: 例如 v1.1.5-pre.4 / v1.1.4
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统版本
+      placeholder: 例如 Pixel 9 / Android 15，或 Xiaomi 14 / HyperOS 2
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 截图、录屏或应用内日志（可选）
+      description: 可在「设置 → 应用日志」中导出脱敏日志，请勿粘贴个人 Cookie 或密码

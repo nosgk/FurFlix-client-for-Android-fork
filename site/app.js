@@ -153,7 +153,7 @@
       foot_repo: 'GitHub 源码',
       foot_releases: '历史版本',
       foot_guide: '安装指南',
-      foot_changelog: '更新日志',
+      foot_issues: '问题反馈',
       foot_upstream: '上游项目',
       foot_disclaimer:
         'Furay 社区分支为独立维护的第三方开源客户端，与上游原作者的捐赠渠道或社交账号无关，亦与 FurAffinity 及 IMVU Inc. 无任何官方隶属关系。请在 FurAffinity 服务条款允许的范围内使用。',
@@ -305,7 +305,7 @@
       foot_repo: 'GitHub Source',
       foot_releases: 'Releases',
       foot_guide: 'Install Guide',
-      foot_changelog: 'Changelog',
+      foot_issues: 'Issues',
       foot_upstream: 'Upstream',
       foot_disclaimer:
         'This community fork is an independent open-source client, unrelated to upstream donation channels or personal accounts, and not affiliated with FurAffinity or IMVU Inc.',

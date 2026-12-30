@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """
-Furay 静态自检 —— 零依赖基线扫描(阶段 3)。
+Furay 静态自检 —— 零依赖基线扫描。
 
 用途:
-  在确认 detekt / ktlint 的 Gradle 插件版本矩阵(AGP 9 内置 Kotlin + KGP 2.4.20)
+  在确认 detekt / ktlint 的 Gradle 插件版本矩阵(AGP 9 内置 Kotlin + KGP 2.5.0)
   之前,用纯 Python 完成等价的存量盘点,输出可归档的报告。
 
 不阻断构建:退出码恒为 0(除非 --strict)。
-结果用于填充 ISSUES.md 的存量条目与阶段 4 的清理任务。
 
 用法:
-  python scripts/lint-baseline.py                 # 全量扫描,打印摘要
-  python scripts/lint-baseline.py --format json   # 机器可读
-  python scripts/lint-baseline.py --strict        # 有超阈项则退出码 1
-  python scripts/lint-baseline.py --root app/src/main
+  python3 scripts/lint-baseline.py                 # 全量扫描,打印摘要
+  python3 scripts/lint-baseline.py --format json   # 机器可读
+  python3 scripts/lint-baseline.py --strict        # 有超阈项则退出码 1
+  python3 scripts/lint-baseline.py --root app/src/main
 
-检查项(对应 ISSUES.md):
+检查项:
   S-001  调试日志进入发布构建      Log.d / Log.v / println
   S-002  日志含敏感上下文          URL / HTML 片段落日志
   S-003  空 catch 吞异常           catch (...) {} 空体
