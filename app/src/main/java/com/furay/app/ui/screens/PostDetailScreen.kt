@@ -1413,6 +1413,7 @@ fun PostDetailScreen(
                     title = descSubmission.title,
                     fileUrl = "",
                     initialText = descParagraphs.joinToString("\n\n"),
+                    initialHtml = descSubmission.description,
                     sourceLabel = stringResource(R.string.doc_read_description),
                     onClose = { showDescriptionStory = false }
                 )

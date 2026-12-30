@@ -123,4 +123,135 @@ class DocumentTextExtractorTest {
         // Unknown extension returns empty document cleanly without crashing
         assertEquals(0, DocumentTextExtractor.parse("bin", "x".toByteArray()).paragraphs.size)
     }
+
+    @Test
+    fun `docx preserves exact text-image-text order and deduplicates AlternateContent Choice vs Fallback`() {
+        val relsXml = """
+            <?xml version="1.0"?>
+            <Relationships>
+              <Relationship Id="rId1" Target="media/inline.png"/>
+            </Relationships>
+        """.trimIndent().toByteArray()
+        val docXml = """
+            <?xml version="1.0"?>
+            <w:document xmlns:w="urn:w" xmlns:a="urn:a" xmlns:r="urn:r" xmlns:mc="urn:mc" xmlns:v="urn:v" xmlns:wp="urn:wp">
+              <w:body>
+                <w:p>
+                  <w:r><w:t>Before image</w:t></w:r>
+                  <w:r>
+                    <mc:AlternateContent>
+                      <mc:Choice>
+                        <w:drawing>
+                          <wp:docPr descr="Scene art"/>
+                          <a:blip r:embed="rId1"/>
+                        </w:drawing>
+                      </mc:Choice>
+                      <mc:Fallback>
+                        <w:pict><v:imagedata r:id="rId1"/></w:pict>
+                      </mc:Fallback>
+                    </mc:AlternateContent>
+                  </w:r>
+                  <w:r><w:t>After image</w:t></w:r>
+                </w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent().toByteArray()
+        val bytes = zipOf(
+            mapOf(
+                "word/_rels/document.xml.rels" to relsXml,
+                "word/document.xml" to docXml,
+                "word/media/inline.png" to byteArrayOf(11, 22, 33)
+            )
+        )
+        val parsed = DocumentTextExtractor.parse("docx", bytes)
+        assertEquals(3, parsed.blocks.size)
+        assertEquals("Before image", (parsed.blocks[0] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+        val img = parsed.blocks[1] as DocumentTextExtractor.DocumentBlock.Image
+        assertEquals("Scene art", img.caption)
+        assertEquals(3, img.bytes.size)
+        assertEquals("After image", (parsed.blocks[2] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+        assertEquals(1, parsed.media.size)
+    }
+
+    @Test
+    fun `html and markdown preserve inline media order, figure captions, and remote image urls`() {
+        val html = """
+            <html><body>
+              <p>Intro text<br/><img src="https://d.furaffinity.net/art/sample.png" alt="Mid art"/>Outro text</p>
+              <figure><img src="//d.furaffinity.net/art/fig.jpg"/><figcaption>Figure caption</figcaption></figure>
+            </body></html>
+        """.trimIndent()
+        val parsedHtml = DocumentTextExtractor.parseHtml(html)
+        assertEquals(4, parsedHtml.blocks.size)
+        assertEquals("Intro text", (parsedHtml.blocks[0] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+        val img1 = parsedHtml.blocks[1] as DocumentTextExtractor.DocumentBlock.Image
+        assertEquals("https://d.furaffinity.net/art/sample.png", img1.url)
+        assertEquals("Mid art", img1.caption)
+        assertEquals("Outro text", (parsedHtml.blocks[2] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+        val img2 = parsedHtml.blocks[3] as DocumentTextExtractor.DocumentBlock.Image
+        assertEquals("https://d.furaffinity.net/art/fig.jpg", img2.url)
+        assertEquals("Figure caption", img2.caption)
+
+        val md = "Top text\n![Cover](https://example.com/a.png)\nBottom text"
+        val parsedMd = DocumentTextExtractor.parse("md", md.toByteArray())
+        assertEquals(3, parsedMd.blocks.size)
+        assertEquals("Top text", (parsedMd.blocks[0] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+        assertEquals("https://example.com/a.png", (parsedMd.blocks[1] as DocumentTextExtractor.DocumentBlock.Image).url)
+        assertEquals("Bottom text", (parsedMd.blocks[2] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+    }
+
+    @Test
+    fun `odt preserves inline draw frame image order inside text paragraph`() {
+        val contentXml = """
+            <?xml version="1.0"?>
+            <office:document-content xmlns:office="urn:o" xmlns:text="urn:t" xmlns:draw="urn:d" xmlns:xlink="urn:x" xmlns:svg="urn:s">
+              <office:body>
+                <office:text>
+                  <text:p>Before ODT image<draw:frame><svg:title>Wolf sketch</svg:title><draw:image xlink:href="Pictures/wolf.png"/></draw:frame>After ODT image</text:p>
+                </office:text>
+              </office:body>
+            </office:document-content>
+        """.trimIndent().toByteArray()
+        val bytes = zipOf(
+            mapOf(
+                "content.xml" to contentXml,
+                "Pictures/wolf.png" to byteArrayOf(5, 6, 7, 8)
+            )
+        )
+        val parsed = DocumentTextExtractor.parse("odt", bytes)
+        assertEquals(3, parsed.blocks.size)
+        assertEquals("Before ODT image", (parsed.blocks[0] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+        val img = parsed.blocks[1] as DocumentTextExtractor.DocumentBlock.Image
+        assertEquals("Wolf sketch", img.caption)
+        assertEquals("After ODT image", (parsed.blocks[2] as DocumentTextExtractor.DocumentBlock.Paragraph).text)
+    }
+
+    @Test
+    fun `pdf page merger places embedded image accurately between text above and below it`() {
+        val lines = listOf(
+            PdfTextExtractor.PositionedLine("Paragraph one line one.", topY = 50f, bottomY = 64f, lineHeight = 14f),
+            PdfTextExtractor.PositionedLine("Paragraph one line two.", topY = 66f, bottomY = 80f, lineHeight = 14f),
+            PdfTextExtractor.PositionedLine("Paragraph two after image.", topY = 340f, bottomY = 354f, lineHeight = 14f)
+        )
+        val images = listOf(
+            PdfTextExtractor.PositionedImage(bytes = byteArrayOf(1, 2, 3), topY = 110f, bottomY = 310f)
+        )
+        val blocks = PdfTextExtractor.mergePageLinesAndImages(
+            lines = lines,
+            fallbackPageText = "",
+            images = images
+        )
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[0] is DocumentTextExtractor.DocumentBlock.Paragraph)
+        assertTrue(blocks[1] is DocumentTextExtractor.DocumentBlock.Image)
+        assertTrue(blocks[2] is DocumentTextExtractor.DocumentBlock.Paragraph)
+        assertEquals(
+            "Paragraph one line one. Paragraph one line two.",
+            (blocks[0] as DocumentTextExtractor.DocumentBlock.Paragraph).text
+        )
+        assertEquals(
+            "Paragraph two after image.",
+            (blocks[2] as DocumentTextExtractor.DocumentBlock.Paragraph).text
+        )
+    }
 }

@@ -3,6 +3,8 @@ package com.furay.app.utils
 import android.util.Base64
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -11,20 +13,26 @@ import java.util.zip.ZipInputStream
 
 /**
  * 文档类作品（FA 文档/story 类型：txt/md/html/docx/odt/rtf/epub/fb2）的纯 JVM/轻量解析器，
- * 供自研文档查看器取有序图文块（标题、段落、内嵌图片）与纯文本段落。
+ * 供自研文档查看器取严格保序的图文块（标题、段落、内嵌/远程图片）与纯文本段落。
  * 零外部重型依赖：docx/odt/epub 走 zip+xml（jsoup），fb2/html 走 jsoup，rtf 走控制词状态机，
  * txt/md 直解码。
  */
 object DocumentTextExtractor {
 
-    /** 文档内保序内容块：支持标题、正文段落与内嵌图片混排。 */
+    /** 文档内保序内容块：支持标题、正文段落与内嵌/远程图片混排。 */
     sealed class DocumentBlock {
         data class Heading(val text: String, val level: Int = 1) : DocumentBlock()
         data class Paragraph(val text: String) : DocumentBlock()
-        data class Image(val bytes: ByteArray, val caption: String = "") : DocumentBlock()
+        data class Image(
+            val bytes: ByteArray = ByteArray(0),
+            val caption: String = "",
+            val url: String = ""
+        ) : DocumentBlock() {
+            val hasContent: Boolean get() = bytes.isNotEmpty() || url.isNotBlank()
+        }
     }
 
-    /** 解析产物：段落列表（兼容旧调用方/翻译链路）+ 内嵌媒体图 + 保序图文块。 */
+    /** 解析产物：段落列表（兼容旧调用方/翻译链路）+ 内嵌媒体图 + 严格保序图文块。 */
     data class ParsedDocument(
         val paragraphs: List<String>,
         val media: List<ByteArray> = emptyList(),
@@ -43,6 +51,12 @@ object DocumentTextExtractor {
 
     private val SUPPORTED_EXTS = setOf("txt", "md", "markdown", "html", "htm", "doc", "docx", "odt", "rtf", "epub", "fb2")
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
+    private val MD_IMAGE_RE = Regex("""!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
+    private val HTML_BLOCK_TAGS = setOf(
+        "p", "div", "section", "article", "main", "aside", "header", "footer", "nav",
+        "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "ul", "ol", "li",
+        "figure", "figcaption", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "hr"
+    )
 
     fun isSupported(ext: String): Boolean = ext.lowercase(Locale.ROOT) in SUPPORTED_EXTS
 
@@ -65,12 +79,50 @@ object DocumentTextExtractor {
             .map { it.trim('\n', ' ') }
             .filter { it.isNotBlank() }
 
-    /** Markdown 轻量解析：识别标题行（#..###）与正文段落。 */
+    /**
+     * Markdown 轻量解析：识别标题行（#..####）、内嵌/远程图片（`![alt](url)` 或 `data:image/...;base64,...`）
+     * 与正文段落，保证图片落在原文准确位置。
+     */
     private fun parseMarkdown(text: String): ParsedDocument {
         val blocks = ArrayList<DocumentBlock>()
         val paragraphs = ArrayList<String>()
+        val media = ArrayList<ByteArray>()
         val rawBlocks = textToParagraphs(text)
         val headingRe = Regex("^(#{1,4})\\s+(.+)$")
+
+        fun emitInlineMarkdown(chunk: String) {
+            val matches = MD_IMAGE_RE.findAll(chunk).toList()
+            if (matches.isEmpty()) {
+                val clean = chunk.trim()
+                if (clean.isNotEmpty()) {
+                    blocks.add(DocumentBlock.Paragraph(clean))
+                    paragraphs.add(clean)
+                }
+                return
+            }
+            var cursor = 0
+            for (m in matches) {
+                if (m.range.first > cursor) {
+                    val before = chunk.substring(cursor, m.range.first).trim()
+                    if (before.isNotEmpty()) {
+                        blocks.add(DocumentBlock.Paragraph(before))
+                        paragraphs.add(before)
+                    }
+                }
+                val alt = m.groupValues[1].trim()
+                val rawUrl = m.groupValues[2].trim().trim('<', '>')
+                emitResolvedImage(rawUrl, alt, null, blocks, media)
+                cursor = m.range.last + 1
+            }
+            if (cursor < chunk.length) {
+                val after = chunk.substring(cursor).trim()
+                if (after.isNotEmpty()) {
+                    blocks.add(DocumentBlock.Paragraph(after))
+                    paragraphs.add(after)
+                }
+            }
+        }
+
         for (chunk in rawBlocks) {
             val lines = chunk.split('\n')
             if (lines.size == 1) {
@@ -85,15 +137,13 @@ object DocumentTextExtractor {
                     }
                 }
             }
-            blocks.add(DocumentBlock.Paragraph(chunk))
-            paragraphs.add(chunk)
+            emitInlineMarkdown(chunk)
         }
-        return ParsedDocument(paragraphs = paragraphs, blocks = blocks)
+        return ParsedDocument(paragraphs = paragraphs, media = media, blocks = blocks)
     }
 
     /**
-     * 作品描述（FA 详情页的 HTML）→ 段落列表，供「从作品描述查看故事」把描述
-     * 当正文送进文档查看器。
+     * 作品描述（FA 详情页的 HTML）→ 段落列表（保持旧 API 兼容）。
      */
     fun htmlToParagraphs(html: String): List<String> {
         if (html.isBlank()) return emptyList()
@@ -106,7 +156,56 @@ object DocumentTextExtractor {
         )
     }
 
-    /** HTML/XHTML 文档解析（保留标题、段落与内嵌 base64/相对路径图片）。 */
+    /** 公开 HTML 富文本解析入口（例如作品描述故事模式，保留内嵌远程图与图文顺序）。 */
+    fun parseHtml(html: String): ParsedDocument = parseHtmlDocument(html)
+
+    private fun normalizeRemoteImageUrl(src: String): String? {
+        val trimmed = src.trim()
+        return when {
+            trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            else -> null
+        }
+    }
+
+    private fun emitResolvedImage(
+        src: String,
+        alt: String,
+        imageResolver: ((String) -> ByteArray?)?,
+        blocks: MutableList<DocumentBlock>,
+        media: MutableList<ByteArray>
+    ) {
+        val trimmed = src.trim()
+        if (trimmed.isBlank()) return
+        if (trimmed.startsWith("data:image/", ignoreCase = true) && trimmed.contains("base64,", ignoreCase = true)) {
+            val b64 = trimmed.substringAfter("base64,").trim()
+            val bytes = runCatching { decodeBase64Flexible(b64) }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                blocks.add(DocumentBlock.Image(bytes = bytes, caption = alt.trim()))
+                media.add(bytes)
+            }
+            return
+        }
+        val localBytes = imageResolver?.invoke(trimmed)
+        if (localBytes != null && localBytes.isNotEmpty()) {
+            blocks.add(DocumentBlock.Image(bytes = localBytes, caption = alt.trim()))
+            media.add(localBytes)
+            return
+        }
+        val remoteUrl = normalizeRemoteImageUrl(trimmed)
+        if (remoteUrl != null) {
+            blocks.add(DocumentBlock.Image(caption = alt.trim(), url = remoteUrl))
+        }
+    }
+
+    /**
+     * HTML/XHTML 文档严格保序解析：
+     * - 逐节点遍历 [Node]（混排 [TextNode] 与子 [Element]），遇到 `<img>` / `<svg><image>` 时先刷出前置文本，
+     *   再输出图片，再继续收集后置文本，彻底消除图片跑到段落上方或混排文字丢失的问题；
+     * - 识别 `<figure><figcaption>` 将图注绑定为图片 caption 而不重复出段；
+     * - 同时支持 base64 data URI、EPUB 相对路径资源与远程 `http(s)://` / `//` 图片链接。
+     */
     private fun parseHtmlDocument(
         html: String,
         imageResolver: ((String) -> ByteArray?)? = null
@@ -119,65 +218,133 @@ object DocumentTextExtractor {
         val media = ArrayList<ByteArray>()
 
         fun emitImage(src: String, alt: String) {
-            if (src.isBlank()) return
-            val bytes = when {
-                src.startsWith("data:image/", ignoreCase = true) && src.contains("base64,", ignoreCase = true) -> {
-                    val b64 = src.substringAfter("base64,").trim()
-                    runCatching { decodeBase64Flexible(b64) }.getOrNull()
-                }
-                imageResolver != null -> imageResolver(src)
-                else -> null
-            }
-            if (bytes != null && bytes.isNotEmpty()) {
-                blocks.add(DocumentBlock.Image(bytes, alt.trim()))
-                media.add(bytes)
+            emitResolvedImage(src, alt, imageResolver, blocks, media)
+        }
+
+        fun normalizeInlineText(raw: String): String {
+            val unescaped = Parser.unescapeEntities(raw, false)
+            return unescaped.lines()
+                .joinToString("\n") { line -> line.replace(Regex("[ \\t\\u00A0]+"), " ").trim() }
+                .replace(Regex("\n{3,}"), "\n\n")
+                .trim()
+        }
+
+        fun flushInlineBuffer(buf: StringBuilder) {
+            val txt = normalizeInlineText(buf.toString())
+            buf.setLength(0)
+            if (txt.isNotEmpty()) {
+                blocks.add(DocumentBlock.Paragraph(txt))
+                paragraphs.add(txt)
             }
         }
 
-        fun walk(el: Element) {
-            val tag = el.normalName()
-            when (tag) {
-                "h1", "h2", "h3", "h4", "h5", "h6" -> {
-                    val txt = Parser.unescapeEntities(el.text(), false).trim()
-                    if (txt.isNotEmpty()) {
-                        blocks.add(DocumentBlock.Heading(txt, tag.drop(1).toIntOrNull() ?: 2))
-                        paragraphs.add(txt)
-                    }
-                }
-                "img" -> emitImage(el.attr("src").trim(), el.attr("alt"))
-                "image" -> {
-                    val href = el.attr("xlink:href").ifBlank { el.attr("href") }.trim()
-                    emitImage(href, "")
-                }
-                "p", "li", "blockquote", "pre" -> {
-                    el.select("img").forEach { img -> emitImage(img.attr("src").trim(), img.attr("alt")) }
-                    val txt = Parser.unescapeEntities(
-                        el.html().replace(Regex("(?i)<br\\s*/?>"), "\n").let { Jsoup.parse(it).wholeText() },
-                        false
-                    ).trim()
-                    if (txt.isNotEmpty()) {
-                        blocks.add(DocumentBlock.Paragraph(txt))
-                        paragraphs.add(txt)
-                    }
-                }
-                else -> {
-                    if (el.children().isEmpty()) {
-                        val txt = Parser.unescapeEntities(el.text(), false).trim()
+        fun emitFigure(figEl: Element) {
+            val captionText = figEl.select("figcaption").joinToString(" ") {
+                Parser.unescapeEntities(it.text(), false).trim()
+            }.trim()
+            val imgs = figEl.select("img")
+            val svgImgs = figEl.select("image")
+            if (imgs.isEmpty() && svgImgs.isEmpty()) {
+                // Non-image figure: walk children normally
+                for (child in figEl.childNodes()) {
+                    if (child is Element && child.normalName() != "figcaption") {
+                        val txt = normalizeInlineText(child.wholeText())
                         if (txt.isNotEmpty()) {
                             blocks.add(DocumentBlock.Paragraph(txt))
                             paragraphs.add(txt)
                         }
-                    } else {
-                        for (child in el.children()) {
-                            walk(child)
+                    }
+                }
+                if (captionText.isNotEmpty()) {
+                    blocks.add(DocumentBlock.Paragraph(captionText))
+                    paragraphs.add(captionText)
+                }
+                return
+            }
+            imgs.forEachIndexed { idx, img ->
+                val alt = if (idx == imgs.lastIndex && captionText.isNotEmpty()) {
+                    captionText
+                } else {
+                    img.attr("alt").trim()
+                }
+                emitImage(img.attr("src").trim(), alt)
+            }
+            svgImgs.forEachIndexed { idx, svgImg ->
+                val href = svgImg.attr("xlink:href").ifBlank { svgImg.attr("href") }.trim()
+                val alt = if (imgs.isEmpty() && idx == svgImgs.lastIndex) captionText else ""
+                emitImage(href, alt)
+            }
+        }
+
+        fun walkInlineNodes(nodes: List<Node>, inlineBuf: StringBuilder) {
+            for (node in nodes) {
+                when (node) {
+                    is TextNode -> inlineBuf.append(node.wholeText)
+                    is Element -> {
+                        val tag = node.normalName()
+                        when (tag) {
+                            "br" -> inlineBuf.append('\n')
+                            "img" -> {
+                                flushInlineBuffer(inlineBuf)
+                                emitImage(node.attr("src").trim(), node.attr("alt"))
+                            }
+                            "image" -> {
+                                flushInlineBuffer(inlineBuf)
+                                val href = node.attr("xlink:href").ifBlank { node.attr("href") }.trim()
+                                emitImage(href, "")
+                            }
+                            "svg" -> {
+                                val svgImgs = node.select("image")
+                                if (svgImgs.isNotEmpty()) {
+                                    flushInlineBuffer(inlineBuf)
+                                    svgImgs.forEach { svgImg ->
+                                        val href = svgImg.attr("xlink:href").ifBlank { svgImg.attr("href") }.trim()
+                                        emitImage(href, "")
+                                    }
+                                }
+                            }
+                            "figure" -> {
+                                flushInlineBuffer(inlineBuf)
+                                emitFigure(node)
+                            }
+                            "h1", "h2", "h3", "h4", "h5", "h6" -> {
+                                flushInlineBuffer(inlineBuf)
+                                val txt = normalizeInlineText(node.wholeText())
+                                if (txt.isNotEmpty()) {
+                                    blocks.add(DocumentBlock.Heading(txt, tag.drop(1).toIntOrNull() ?: 2))
+                                    paragraphs.add(txt)
+                                }
+                                node.select("img").forEach { img -> emitImage(img.attr("src").trim(), img.attr("alt")) }
+                            }
+                            "pre" -> {
+                                flushInlineBuffer(inlineBuf)
+                                val txt = Parser.unescapeEntities(node.wholeText(), false).trim('\n', '\r')
+                                if (txt.isNotBlank()) {
+                                    blocks.add(DocumentBlock.Paragraph(txt))
+                                    paragraphs.add(txt)
+                                }
+                            }
+                            "hr" -> flushInlineBuffer(inlineBuf)
+                            else -> {
+                                if (tag in HTML_BLOCK_TAGS) {
+                                    flushInlineBuffer(inlineBuf)
+                                    val childBuf = StringBuilder()
+                                    walkInlineNodes(node.childNodes(), childBuf)
+                                    flushInlineBuffer(childBuf)
+                                } else {
+                                    walkInlineNodes(node.childNodes(), inlineBuf)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        val body = doc.body()
-        walk(body)
+        val rootBuf = StringBuilder()
+        walkInlineNodes(doc.body().childNodes(), rootBuf)
+        flushInlineBuffer(rootBuf)
+
         if (blocks.isEmpty()) {
             val fallback = htmlToParagraphs(html)
             return ParsedDocument(
@@ -197,14 +364,6 @@ object DocumentTextExtractor {
             Base64.decode(cleaned, Base64.DEFAULT)
         }
     }
-
-    private fun zipMediaEntries(entries: Map<String, ByteArray>, prefix: String): List<ByteArray> =
-        entries.entries.asSequence()
-            .filter { it.key.startsWith(prefix) }
-            .filter { it.key.substringAfterLast('.', "").lowercase(Locale.ROOT) in IMAGE_EXTS }
-            .sortedBy { it.key }
-            .map { it.value }
-            .toList()
 
     private fun readZipEntries(bytes: ByteArray): Map<String, ByteArray> {
         val map = LinkedHashMap<String, ByteArray>()
@@ -231,7 +390,12 @@ object DocumentTextExtractor {
         return map
     }
 
-    /** docx：按文档流顺序解析 word/document.xml 中的标题、段落与内嵌图片（通过 word/_rels/document.xml.rels 映射）。 */
+    /**
+     * docx：按文档流 `w:r` / 子节点严格保序解析 `word/document.xml` 中的标题、段落与内嵌图片：
+     * - 遇到 `<mc:AlternateContent>` 只走 `<mc:Choice>`（无 Choice 才回落 `<mc:Fallback>`），
+     *   彻底避免 DrawingML `a:blip` 与旧版 VML `v:imagedata` 把同一张图输出两次；
+     * - 同一段落内文字与图片严格按出现顺序切分，不再把段落后的插图提前到文字上方。
+     */
     private fun parseDocx(bytes: ByteArray): ParsedDocument {
         val entries = readZipEntries(bytes)
         val relsMap = HashMap<String, String>()
@@ -239,9 +403,15 @@ object DocumentTextExtractor {
             val relDoc = Jsoup.parse(String(relBytes, Charsets.UTF_8), "", Parser.xmlParser())
             for (rel in relDoc.getElementsByTag("Relationship")) {
                 val id = rel.attr("Id")
-                val target = rel.attr("Target").trimStart('/')
+                val target = rel.attr("Target").trim()
                 if (id.isNotEmpty() && target.isNotEmpty()) {
-                    val normalized = if (target.startsWith("word/")) target else "word/$target"
+                    val normalized = if (target.startsWith("/")) {
+                        target.trimStart('/')
+                    } else if (target.startsWith("word/")) {
+                        target
+                    } else {
+                        resolveRelativePath("word", target)
+                    }
                     relsMap[id] = normalized
                 }
             }
@@ -255,46 +425,157 @@ object DocumentTextExtractor {
 
         if (xml != null) {
             val doc = Jsoup.parse(xml, "", Parser.xmlParser())
-            for (p in doc.getElementsByTag("w:p")) {
-                // 内嵌图片（DrawingML a:blip 或旧版 VML v:imagedata）
-                val embedIds = buildList {
-                    p.getElementsByTag("a:blip").forEach { el ->
-                        el.attr("r:embed").takeIf { it.isNotEmpty() }?.let(::add)
-                    }
-                    p.getElementsByTag("v:imagedata").forEach { el ->
-                        el.attr("r:id").takeIf { it.isNotEmpty() }?.let(::add)
-                    }
-                }
-                for (rId in embedIds) {
-                    val path = relsMap[rId] ?: continue
-                    val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    if (ext in IMAGE_EXTS) {
-                        val imgBytes = entries[path]
-                        if (imgBytes != null && imgBytes.isNotEmpty()) {
-                            usedMediaPaths.add(path)
-                            orderedMedia.add(imgBytes)
-                            blocks.add(DocumentBlock.Image(imgBytes))
+            val body = doc.getElementsByTag("w:body").firstOrNull() ?: doc
+
+            fun emitDocxImage(rId: String, caption: String) {
+                val path = relsMap[rId] ?: return
+                val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (ext !in IMAGE_EXTS) return
+                val imgBytes = entries[path] ?: return
+                if (imgBytes.isEmpty()) return
+                usedMediaPaths.add(path)
+                orderedMedia.add(imgBytes)
+                blocks.add(DocumentBlock.Image(bytes = imgBytes, caption = caption))
+            }
+
+            fun extractDocxCaption(drawingContainer: Element): String {
+                val docPr = drawingContainer.getElementsByTag("wp:docPr").firstOrNull()
+                    ?: drawingContainer.getElementsByTag("pic:cNvPr").firstOrNull()
+                    ?: return ""
+                val descr = docPr.attr("descr").trim()
+                if (descr.isNotEmpty()) return descr
+                val title = docPr.attr("title").trim()
+                if (title.isNotEmpty()) return title
+                return ""
+            }
+
+            fun processParagraph(p: Element) {
+                val styleVal = p.children()
+                    .firstOrNull { it.tagName() == "w:pPr" }
+                    ?.getElementsByTag("w:pStyle")
+                    ?.firstOrNull()
+                    ?.attr("w:val")
+                    .orEmpty()
+                val isHeading = styleVal.startsWith("Heading", ignoreCase = true) ||
+                    styleVal.equals("Title", ignoreCase = true)
+                val headingLevel = (styleVal.filter { it.isDigit() }.toIntOrNull() ?: 1).coerceIn(1, 4)
+
+                val textBuf = StringBuilder()
+                var emittedHeading = false
+
+                fun flushText() {
+                    val text = textBuf.toString().trim()
+                    textBuf.setLength(0)
+                    if (text.isNotEmpty()) {
+                        if (isHeading && !emittedHeading) {
+                            blocks.add(DocumentBlock.Heading(text, headingLevel))
+                            emittedHeading = true
+                        } else {
+                            blocks.add(DocumentBlock.Paragraph(text))
                         }
+                        paragraphs.add(text)
                     }
                 }
 
-                // w:t 内文本用原始 TextNode 拼接，保留词间空格
-                val text = p.getElementsByTag("w:t").joinToString("") { t ->
-                    t.textNodes().joinToString("") { n -> n.getWholeText() }
-                }.trim()
-                if (text.isNotEmpty()) {
-                    val styleVal = p.getElementsByTag("w:pStyle").firstOrNull()?.attr("w:val").orEmpty()
-                    val isHeading = styleVal.startsWith("Heading", ignoreCase = true) ||
-                        styleVal.equals("Title", ignoreCase = true)
-                    if (isHeading) {
-                        val level = styleVal.filter { it.isDigit() }.toIntOrNull() ?: 1
-                        blocks.add(DocumentBlock.Heading(text, level.coerceIn(1, 4)))
-                    } else {
-                        blocks.add(DocumentBlock.Paragraph(text))
+                fun walkNode(el: Element) {
+                    when (el.tagName()) {
+                        "w:pPr", "w:rPr", "w:bookmarkStart", "w:bookmarkEnd" -> return
+                        "mc:AlternateContent" -> {
+                            val choice = el.children().firstOrNull { it.tagName() == "mc:Choice" }
+                            val fallback = el.children().firstOrNull { it.tagName() == "mc:Fallback" }
+                            (choice ?: fallback)?.let { branch ->
+                                branch.children().forEach { walkNode(it) }
+                            }
+                            return
+                        }
+                        "w:t" -> {
+                            el.textNodes().forEach { n -> textBuf.append(n.wholeText) }
+                            return
+                        }
+                        "w:br", "w:cr" -> {
+                            textBuf.append('\n')
+                            return
+                        }
+                        "w:tab" -> {
+                            textBuf.append('\t')
+                            return
+                        }
+                        "w:drawing" -> {
+                            val blips = el.getElementsByTag("a:blip")
+                                .mapNotNull { it.attr("r:embed").takeIf { id -> id.isNotEmpty() } }
+                                .distinct()
+                            if (blips.isNotEmpty()) {
+                                flushText()
+                                val cap = extractDocxCaption(el)
+                                blips.forEachIndexed { idx, rId ->
+                                    emitDocxImage(rId, if (idx == 0) cap else "")
+                                }
+                            }
+                            // Preserve any nested textbox paragraphs after the drawing
+                            el.getElementsByTag("w:txbxContent").forEach { txbx ->
+                                txbx.children().filter { it.tagName() == "w:p" }.forEach { processParagraph(it) }
+                            }
+                            return
+                        }
+                        "w:pict" -> {
+                            val vmlIds = el.getElementsByTag("v:imagedata")
+                                .mapNotNull { it.attr("r:id").takeIf { id -> id.isNotEmpty() } }
+                                .distinct()
+                            if (vmlIds.isNotEmpty()) {
+                                flushText()
+                                vmlIds.forEach { emitDocxImage(it, "") }
+                            }
+                            return
+                        }
+                        "a:blip" -> {
+                            val rId = el.attr("r:embed")
+                            if (rId.isNotEmpty()) {
+                                flushText()
+                                emitDocxImage(rId, "")
+                            }
+                            return
+                        }
+                        "v:imagedata" -> {
+                            val rId = el.attr("r:id")
+                            if (rId.isNotEmpty()) {
+                                flushText()
+                                emitDocxImage(rId, "")
+                            }
+                            return
+                        }
                     }
-                    paragraphs.add(text)
+                    for (child in el.children()) {
+                        walkNode(child)
+                    }
+                }
+
+                for (child in p.children()) {
+                    walkNode(child)
+                }
+                flushText()
+            }
+
+            fun walkBody(container: Element) {
+                for (child in container.children()) {
+                    when (child.tagName()) {
+                        "w:p" -> processParagraph(child)
+                        "w:tbl" -> {
+                            for (row in child.children().filter { it.tagName() == "w:tr" }) {
+                                for (cell in row.children().filter { it.tagName() == "w:tc" }) {
+                                    walkBody(cell)
+                                }
+                            }
+                        }
+                        "w:sdt" -> {
+                            child.children()
+                                .firstOrNull { it.tagName() == "w:sdtContent" }
+                                ?.let { walkBody(it) }
+                        }
+                    }
                 }
             }
+
+            walkBody(body)
         }
 
         // 未被段落引用的 word/media/* 图片追加到文末
@@ -312,7 +593,10 @@ object DocumentTextExtractor {
         return ParsedDocument(paragraphs = paragraphs, media = orderedMedia, blocks = blocks)
     }
 
-    /** odt：按顺序解析 content.xml 的 text:h / text:p 与内嵌 draw:image。 */
+    /**
+     * odt：按节点流严格保序解析 `content.xml` 中的 `text:h` / `text:p` 与内嵌 `draw:frame`/`draw:image`，
+     * 避免段落内插图跑到段落之后或图框内标题重复。
+     */
     private fun parseOdt(bytes: ByteArray): ParsedDocument {
         val entries = readZipEntries(bytes)
         val xml = entries["content.xml"]?.let { String(it, Charsets.UTF_8) }
@@ -323,32 +607,97 @@ object DocumentTextExtractor {
 
         if (xml != null) {
             val doc = Jsoup.parse(xml, "", Parser.xmlParser())
-            val body = doc.getElementsByTag("office:text").firstOrNull() ?: doc
-            for (el in body.allElements) {
-                val tag = el.tagName()
-                if (tag == "draw:image") {
-                    val href = el.attr("xlink:href").trimStart('/')
-                    val ext = href.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    val imgBytes = entries[href]
-                    if (ext in IMAGE_EXTS && imgBytes != null && imgBytes.isNotEmpty() && usedPaths.add(href)) {
-                        orderedMedia.add(imgBytes)
-                        blocks.add(DocumentBlock.Image(imgBytes))
-                    }
-                } else if (tag == "text:h") {
-                    val txt = el.text().trim()
+            val body = doc.getElementsByTag("office:text").firstOrNull()
+                ?: doc.getElementsByTag("office:body").firstOrNull()
+                ?: doc
+
+            fun emitOdtImage(el: Element, caption: String) {
+                val href = el.attr("xlink:href").trimStart('/')
+                val ext = href.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                val imgBytes = entries[href]
+                if (ext in IMAGE_EXTS && imgBytes != null && imgBytes.isNotEmpty() && usedPaths.add(href)) {
+                    orderedMedia.add(imgBytes)
+                    blocks.add(DocumentBlock.Image(bytes = imgBytes, caption = caption))
+                }
+            }
+
+            fun processOdtTextBlock(el: Element, isHeading: Boolean, level: Int) {
+                val buf = StringBuilder()
+                var headingEmitted = false
+
+                fun flushText() {
+                    val txt = buf.toString().trim()
+                    buf.setLength(0)
                     if (txt.isNotEmpty()) {
-                        val lvl = el.attr("text:outline-level").toIntOrNull()?.coerceIn(1, 4) ?: 1
-                        blocks.add(DocumentBlock.Heading(txt, lvl))
-                        paragraphs.add(txt)
-                    }
-                } else if (tag == "text:p") {
-                    val txt = el.text().trim()
-                    if (txt.isNotEmpty()) {
-                        blocks.add(DocumentBlock.Paragraph(txt))
+                        if (isHeading && !headingEmitted) {
+                            blocks.add(DocumentBlock.Heading(txt, level))
+                            headingEmitted = true
+                        } else {
+                            blocks.add(DocumentBlock.Paragraph(txt))
+                        }
                         paragraphs.add(txt)
                     }
                 }
+
+                fun walkInline(nodes: List<Node>) {
+                    for (node in nodes) {
+                        when (node) {
+                            is TextNode -> buf.append(node.wholeText)
+                            is Element -> when (node.tagName()) {
+                                "text:s" -> {
+                                    val count = node.attr("text:c").toIntOrNull()?.coerceIn(1, 32) ?: 1
+                                    repeat(count) { buf.append(' ') }
+                                }
+                                "text:tab" -> buf.append('\t')
+                                "text:line-break" -> buf.append('\n')
+                                "draw:frame" -> {
+                                    val imgs = node.getElementsByTag("draw:image")
+                                    if (imgs.isNotEmpty()) {
+                                        flushText()
+                                        val cap = node.getElementsByTag("svg:title").firstOrNull()?.text()?.trim()
+                                            ?.ifEmpty { null }
+                                            ?: node.getElementsByTag("svg:desc").firstOrNull()?.text()?.trim().orEmpty()
+                                        imgs.forEachIndexed { idx, img ->
+                                            emitOdtImage(img, if (idx == 0) cap else "")
+                                        }
+                                    }
+                                }
+                                "draw:image" -> {
+                                    flushText()
+                                    emitOdtImage(node, "")
+                                }
+                                else -> walkInline(node.childNodes())
+                            }
+                        }
+                    }
+                }
+
+                walkInline(el.childNodes())
+                flushText()
             }
+
+            fun walkOdtContainer(container: Element) {
+                for (child in container.children()) {
+                    when (child.tagName()) {
+                        "text:h" -> {
+                            val lvl = child.attr("text:outline-level").toIntOrNull()?.coerceIn(1, 4) ?: 1
+                            processOdtTextBlock(child, isHeading = true, level = lvl)
+                        }
+                        "text:p" -> processOdtTextBlock(child, isHeading = false, level = 0)
+                        "draw:frame" -> {
+                            val imgs = child.getElementsByTag("draw:image")
+                            val cap = child.getElementsByTag("svg:title").firstOrNull()?.text()?.trim()
+                                ?.ifEmpty { null }
+                                ?: child.getElementsByTag("svg:desc").firstOrNull()?.text()?.trim().orEmpty()
+                            imgs.forEachIndexed { idx, img -> emitOdtImage(img, if (idx == 0) cap else "") }
+                        }
+                        "draw:image" -> emitOdtImage(child, "")
+                        else -> walkOdtContainer(child)
+                    }
+                }
+            }
+
+            walkOdtContainer(body)
         }
 
         entries.entries.asSequence()
@@ -410,9 +759,10 @@ object DocumentTextExtractor {
             val chBytes = entries[chapterPath] ?: continue
             val chDir = chapterPath.substringBeforeLast('/', "").takeIf { chapterPath.contains('/') }.orEmpty()
             val parsed = parseHtmlDocument(decodeText(chBytes)) { relSrc ->
-                val resolved = resolveRelativePath(chDir, relSrc.substringBefore('#').substringBefore('?'))
+                val cleanRel = relSrc.substringBefore('#').substringBefore('?')
+                val resolved = resolveRelativePath(chDir, cleanRel)
                 entries[resolved] ?: entries.entries.firstOrNull {
-                    it.key.endsWith("/${relSrc.substringAfterLast('/')}", ignoreCase = true)
+                    it.key.endsWith("/${cleanRel.substringAfterLast('/')}", ignoreCase = true)
                 }?.value
             }
             allBlocks.addAll(parsed.blocks)
@@ -423,7 +773,7 @@ object DocumentTextExtractor {
         return ParsedDocument(paragraphs = allParagraphs, media = allMedia, blocks = allBlocks)
     }
 
-    /** FictionBook 2.0 (.fb2) 解析：正文段落、章节标题与 <binary> 内嵌图。 */
+    /** FictionBook 2.0 (.fb2) 严格保序解析：封面、正文段落、章节标题与 `<binary>` 内嵌图。 */
     private fun parseFb2(bytes: ByteArray): ParsedDocument {
         val xml = decodeText(bytes)
         val doc = Jsoup.parse(xml, "", Parser.xmlParser())
@@ -439,33 +789,73 @@ object DocumentTextExtractor {
         val blocks = ArrayList<DocumentBlock>()
         val paragraphs = ArrayList<String>()
         val media = ArrayList<ByteArray>()
-        val body = doc.getElementsByTag("body").firstOrNull() ?: doc
-        for (el in body.allElements) {
-            when (el.tagName().lowercase(Locale.ROOT)) {
-                "title" -> {
-                    val t = el.text().trim()
-                    if (t.isNotEmpty()) {
-                        blocks.add(DocumentBlock.Heading(t, 1))
-                        paragraphs.add(t)
-                    }
+
+        fun emitFb2Image(el: Element) {
+            val ref = el.attr("l:href").ifBlank { el.attr("xlink:href") }.trimStart('#')
+            binaries[ref]?.let { img ->
+                blocks.add(DocumentBlock.Image(bytes = img, caption = el.attr("title").trim()))
+                media.add(img)
+            }
+        }
+
+        // Coverpage image (if declared in <description>)
+        doc.getElementsByTag("coverpage").firstOrNull()
+            ?.getElementsByTag("image")
+            ?.forEach { emitFb2Image(it) }
+
+        fun processFb2Paragraph(pEl: Element) {
+            val buf = StringBuilder()
+            fun flush() {
+                val t = buf.toString().trim()
+                buf.setLength(0)
+                if (t.isNotEmpty()) {
+                    blocks.add(DocumentBlock.Paragraph(t))
+                    paragraphs.add(t)
                 }
-                "p" -> {
-                    if (el.parent()?.tagName()?.equals("title", ignoreCase = true) == true) continue
-                    val t = el.text().trim()
-                    if (t.isNotEmpty()) {
-                        blocks.add(DocumentBlock.Paragraph(t))
-                        paragraphs.add(t)
-                    }
-                }
-                "image" -> {
-                    val ref = el.attr("l:href").ifBlank { el.attr("xlink:href") }.trimStart('#')
-                    binaries[ref]?.let { img ->
-                        blocks.add(DocumentBlock.Image(img))
-                        media.add(img)
+            }
+            fun walk(nodes: List<Node>) {
+                for (n in nodes) {
+                    when (n) {
+                        is TextNode -> buf.append(n.wholeText)
+                        is Element -> if (n.tagName().equals("image", ignoreCase = true)) {
+                            flush()
+                            emitFb2Image(n)
+                        } else {
+                            walk(n.childNodes())
+                        }
                     }
                 }
             }
+            walk(pEl.childNodes())
+            flush()
         }
+
+        fun walkFb2(el: Element) {
+            for (child in el.children()) {
+                when (child.tagName().lowercase(Locale.ROOT)) {
+                    "title" -> {
+                        val t = child.text().trim()
+                        if (t.isNotEmpty()) {
+                            blocks.add(DocumentBlock.Heading(t, 1))
+                            paragraphs.add(t)
+                        }
+                    }
+                    "subtitle" -> {
+                        val t = child.text().trim()
+                        if (t.isNotEmpty()) {
+                            blocks.add(DocumentBlock.Heading(t, 2))
+                            paragraphs.add(t)
+                        }
+                    }
+                    "p", "v" -> processFb2Paragraph(child)
+                    "image" -> emitFb2Image(child)
+                    else -> walkFb2(child)
+                }
+            }
+        }
+
+        val body = doc.getElementsByTag("body").firstOrNull() ?: doc
+        walkFb2(body)
         return ParsedDocument(paragraphs = paragraphs, media = media, blocks = blocks)
     }
 

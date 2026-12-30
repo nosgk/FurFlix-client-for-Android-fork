@@ -1,5 +1,6 @@
 package com.furay.app.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,15 +17,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,11 +48,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -84,22 +82,23 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -109,7 +108,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -118,8 +116,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -128,6 +124,7 @@ import com.furay.app.data.local.DocFileCache
 import com.furay.app.data.local.ReaderFontItem
 import com.furay.app.data.local.ReaderFontManager
 import com.furay.app.data.local.ReaderPreferences
+import com.furay.app.data.local.ResolvedReaderFont
 import com.furay.app.data.local.db.CompactBinaryCodec
 import com.furay.app.data.local.db.DocReadingProgressEntity
 import com.furay.app.data.local.db.FurayHistoryDatabase
@@ -177,6 +174,7 @@ fun DocumentViewerScreen(
     fileUrl: String,
     initialText: String,
     onClose: () -> Unit,
+    initialHtml: String = "",
     sourceLabel: String? = null,
     coverUrl: String? = null,
     chapters: List<DocumentChapterItem> = emptyList(),
@@ -247,13 +245,16 @@ fun DocumentViewerScreen(
         ReaderTranslationViewMode.fromStored(readerPrefs.translationViewMode)
     }
     val fastReadStyle = remember(readerPrefs.fastReadStyle) { FastReadSubStyle.fromStored(readerPrefs.fastReadStyle) }
-    val readerFontFamily = remember(readerPrefs.fontId, customFonts) {
-        ReaderFontManager.resolveFontFamily(context, readerPrefs.fontId)
+    val fontWeight = readerPrefs.fontWeight
+    val resolvedReaderFont = remember(readerPrefs.fontId, fontWeight, customFonts) {
+        ReaderFontManager.resolveFont(context, readerPrefs.fontId, fontWeight)
     }
     val fontSizeSp = readerPrefs.fontSizeSp
     val lineHeightMult = readerPrefs.lineHeightMult
-    val horizontalMarginDp = readerPrefs.horizontalMarginDp.dp
-    val boldText = readerPrefs.boldText || readerTheme.defaultBoldBoost
+    val marginTopDp = readerPrefs.marginTopDp.dp
+    val marginBottomDp = readerPrefs.marginBottomDp.dp
+    val marginLeftDp = readerPrefs.marginLeftDp.dp
+    val marginRightDp = readerPrefs.marginRightDp.dp
     val justifyText = readerPrefs.justifyText
 
     // v3 数据库断点续读键（按 fileUrl 或 title 确定性映射到 64-bit ROWID）
@@ -271,15 +272,29 @@ fun DocumentViewerScreen(
         }
     }
 
-    var attempt by remember(fileUrl, initialText) { mutableIntStateOf(0) }
-    var loading by remember(fileUrl, initialText) { mutableStateOf(initialText.isBlank()) }
-    var failed by remember(fileUrl, initialText) { mutableStateOf(false) }
-    var docBlocks by remember(fileUrl, initialText) { mutableStateOf<List<DocumentBlock>>(emptyList()) }
-    var unsupported by remember(fileUrl, initialText) { mutableStateOf(false) }
-    var pdfNoTextLayer by remember(fileUrl, initialText) { mutableStateOf(false) }
-    var isPdf by remember(fileUrl, initialText) { mutableStateOf(false) }
+    var attempt by remember(fileUrl, initialText, initialHtml) { mutableIntStateOf(0) }
+    var loading by remember(fileUrl, initialText, initialHtml) { mutableStateOf(initialText.isBlank() && initialHtml.isBlank()) }
+    var failed by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
+    var docBlocks by remember(fileUrl, initialText, initialHtml) { mutableStateOf<List<DocumentBlock>>(emptyList()) }
+    var unsupported by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
+    var pdfNoTextLayer by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
+    var isPdf by remember(fileUrl, initialText, initialHtml) { mutableStateOf(false) }
 
-    LaunchedEffect(fileUrl, initialText, localFile, attempt) {
+    LaunchedEffect(fileUrl, initialText, initialHtml, localFile, attempt) {
+        if (initialHtml.isNotBlank()) {
+            val parsedHtml = runCatching { DocumentTextExtractor.parseHtml(initialHtml) }.getOrNull()
+            val htmlBlocks = parsedHtml?.effectiveBlocks.orEmpty()
+            docBlocks = if (htmlBlocks.isNotEmpty()) {
+                htmlBlocks
+            } else {
+                DocumentTextExtractor.textToParagraphs(initialText).map { DocumentBlock.Paragraph(it) }
+            }
+            loading = false
+            failed = docBlocks.isEmpty()
+            unsupported = false
+            pdfNoTextLayer = false
+            return@LaunchedEffect
+        }
         if (initialText.isNotBlank()) {
             val paras = DocumentTextExtractor.textToParagraphs(initialText)
             docBlocks = paras.map { DocumentBlock.Paragraph(it) }
@@ -347,13 +362,14 @@ fun DocumentViewerScreen(
         loading = false
     }
 
-    // 构造保序图文渲染块，同时将封面图（若有且文档自身无首图）优雅置于篇首
+    // 构造保序图文渲染块，同时将封面图（若有且文档自身无首图）优雅置于篇首，并为每张媒体赋予确定序号与固有宽高
     val renderBlocks = remember(docBlocks, coverUrl, prefs.storyGranularity, documentConfig) {
         var pIdx = 0
+        var mediaIdx = 0
         val list = ArrayList<RenderBlock>(docBlocks.size + 1)
         val firstIsImage = docBlocks.firstOrNull() is DocumentBlock.Image
         if (!coverUrl.isNullOrBlank() && !firstIsImage) {
-            list.add(RenderBlock.ImageBlock(url = coverUrl))
+            list.add(RenderBlock.ImageBlock(url = coverUrl, mediaIndex = mediaIdx++))
         }
         for (block in docBlocks) {
             when (block) {
@@ -390,13 +406,30 @@ fun DocumentViewerScreen(
                     )
                 }
                 is DocumentBlock.Image -> {
-                    list.add(RenderBlock.ImageBlock(bytes = block.bytes, caption = block.caption))
+                    if (block.hasContent) {
+                        val (imgW, imgH) = if (block.bytes.isNotEmpty()) {
+                            decodeImageBounds(block.bytes)
+                        } else {
+                            0 to 0
+                        }
+                        list.add(
+                            RenderBlock.ImageBlock(
+                                bytes = block.bytes.takeIf { it.isNotEmpty() },
+                                url = block.url.takeIf { it.isNotBlank() },
+                                caption = block.caption,
+                                intrinsicWidth = imgW,
+                                intrinsicHeight = imgH,
+                                mediaIndex = mediaIdx++
+                            )
+                        )
+                    }
                 }
             }
         }
         list
     }
 
+    val documentMedia = remember(renderBlocks) { renderBlocks.filterIsInstance<RenderBlock.ImageBlock>() }
     val textBlocks = remember(renderBlocks) { renderBlocks.filterIsInstance<RenderBlock.TextBlock>() }
     val paragraphs = remember(textBlocks) { textBlocks.map { it.text } }
     val allEntries = remember(textBlocks) { textBlocks.flatMap { it.entries } }
@@ -438,7 +471,13 @@ fun DocumentViewerScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showTranslationSettings by remember { mutableStateOf(false) }
-    var previewImageBlock by remember { mutableStateOf<RenderBlock.ImageBlock?>(null) }
+    var previewMediaIndex by remember(fileUrl, initialText, initialHtml) { mutableStateOf<Int?>(null) }
+
+    val openMediaPreview: (RenderBlock.ImageBlock) -> Unit = { clicked ->
+        val idx = documentMedia.indexOfFirst { it.mediaIndex == clicked.mediaIndex }
+            .let { if (it >= 0) it else documentMedia.indexOf(clicked) }
+        if (idx >= 0) previewMediaIndex = idx
+    }
 
     val allCopiedToast = stringResource(R.string.toast_document_full_copied)
     val txtSavedTemplate = stringResource(R.string.toast_document_txt_saved)
@@ -456,7 +495,7 @@ fun DocumentViewerScreen(
         label = "readerSurface"
     )
 
-    BackHandler(enabled = previewImageBlock != null) { previewImageBlock = null }
+    BackHandler(enabled = previewMediaIndex != null) { previewMediaIndex = null }
 
     Surface(modifier = Modifier.fillMaxSize(), color = animatedBg) {
         BoxWithConstraints(
@@ -473,26 +512,24 @@ fun DocumentViewerScreen(
                 layoutMode == ReaderLayoutMode.LINE_GUIDE ||
                 layoutMode == ReaderLayoutMode.FAST_READ
             val isSpreadLayout = isDoublePage || (isAssistMode && readerPrefs.assistDoublePage)
-            val effectiveDoubleOuter = horizontalMarginDp.coerceIn(10.dp, 26.dp)
-            val assistOuter = effectiveDoubleOuter.coerceIn(8.dp, 22.dp)
+            val effectiveDoubleLeft = marginLeftDp.coerceIn(4.dp, 48.dp)
+            val effectiveDoubleRight = marginRightDp.coerceIn(4.dp, 48.dp)
+            val maxDoubleOuter = maxOf(effectiveDoubleLeft, effectiveDoubleRight)
+            val assistLeft = marginLeftDp.coerceIn(4.dp, 40.dp)
+            val assistRight = marginRightDp.coerceIn(4.dp, 40.dp)
+            val maxAssistOuter = maxOf(assistLeft, assistRight)
+            val effectiveDoubleTop = marginTopDp.coerceIn(0.dp, 64.dp)
+            val effectiveDoubleBottom = marginBottomDp.coerceIn(0.dp, 64.dp)
+            val assistTop = marginTopDp.coerceIn(0.dp, 48.dp)
+            val assistBottom = marginBottomDp.coerceIn(0.dp, 48.dp)
 
             val showBottomBar = !loading && !failed && !unsupported && !pdfNoTextLayer
             val showTopTranslationBar = showBottomBar && paragraphs.isNotEmpty()
-            var topHeaderRowHeightPx by remember { mutableIntStateOf(with(density) { 56.dp.roundToPx() }) }
-            var topTranslationBarHeightPx by remember { mutableIntStateOf(with(density) { 42.dp.roundToPx() }) }
-            var findBarHeightPx by remember { mutableIntStateOf(with(density) { 64.dp.roundToPx() }) }
-            var bottomBarHeightPx by remember { mutableIntStateOf(with(density) { 108.dp.roundToPx() }) }
             var fastReadChromeHeightPx by remember { mutableIntStateOf(with(density) { 304.dp.roundToPx() }) }
 
-            val activeTopChromePx = if (controlsVisible) {
-                topHeaderRowHeightPx +
-                    (if (findOpen) findBarHeightPx else 0) +
-                    (if (showTopTranslationBar) topTranslationBarHeightPx else 0)
-            } else 0
-            val activeBottomChromePx = if (controlsVisible && showBottomBar) bottomBarHeightPx else 0
+            // 顶/底菜单采用悬浮覆层，不再挤压阅读区高度，显隐控制栏时零重新分页、零页码跳变
             val stageHeightPx = with(density) {
-                (maxHeight.roundToPx() - activeTopChromePx - activeBottomChromePx)
-                    .coerceAtLeast(180.dp.roundToPx())
+                maxHeight.roundToPx().coerceAtLeast(180.dp.roundToPx())
             }
 
             val columnWidthPx = with(density) {
@@ -500,25 +537,25 @@ fun DocumentViewerScreen(
                     val rawColDp = when (layoutMode) {
                         ReaderLayoutMode.DOUBLE_PAGE -> {
                             // Two columns + left/right outer margins + 12dp spine + 2*12dp inner gutters
-                            (maxWidth - effectiveDoubleOuter * 2 - 36.dp) / 2f
+                            (maxWidth - 12.dp) / 2f - maxDoubleOuter - 12.dp
                         }
                         ReaderLayoutMode.PARAGRAPH -> {
                             // AssistSpreadBookFrame + focused block horizontal padding (16dp) & accent bar (8.5dp)
-                            (maxWidth - assistOuter * 2 - 32.dp) / 2f - 26.dp
+                            (maxWidth - 12.dp) / 2f - maxAssistOuter - 10.dp - 26.dp
                         }
                         ReaderLayoutMode.LINE_GUIDE -> {
                             // AssistSpreadBookFrame + compactInset horizontal padding (6dp + 2dp)
-                            (maxWidth - assistOuter * 2 - 32.dp) / 2f - 10.dp
+                            (maxWidth - 12.dp) / 2f - maxAssistOuter - 10.dp - 10.dp
                         }
                         ReaderLayoutMode.FAST_READ -> {
                             // FastRead outer horizontal padding (16dp) + AssistSpreadBookFrame + compactInset active row (22.5dp)
-                            (maxWidth - 16.dp - assistOuter * 2 - 32.dp) / 2f - 24.dp
+                            (maxWidth - 16.dp - 12.dp) / 2f - maxAssistOuter - 10.dp - 24.dp
                         }
-                        else -> (maxWidth - effectiveDoubleOuter * 2 - 36.dp) / 2f
+                        else -> (maxWidth - 12.dp) / 2f - maxDoubleOuter - 12.dp
                     }
                     rawColDp.coerceAtLeast(96.dp).roundToPx()
                 } else {
-                    (maxWidth - horizontalMarginDp * 2).coerceAtLeast(200.dp).roundToPx()
+                    (maxWidth - marginLeftDp - marginRightDp).coerceAtLeast(160.dp).roundToPx()
                 }
             }
 
@@ -528,25 +565,22 @@ fun DocumentViewerScreen(
                 when {
                     !isSpreadLayout -> {
                         val singleLinePx = (11.sp.toPx() * 1.45f).roundToInt()
-                        singleLinePx * 2 + (12 + 12 + 10 + 8 + 8).dp.roundToPx()
+                        singleLinePx * 2 + (marginTopDp + marginBottomDp + 26.dp).roundToPx()
                     }
                     layoutMode == ReaderLayoutMode.DOUBLE_PAGE -> {
-                        // DoublePageSpreadView: top/bottom 10dp + header (10.5sp + 8dp) + footer (10.5sp + 6dp) + safety
-                        doubleLinePx * 2 + (10 + 10 + 8 + 6 + 10).dp.roundToPx()
+                        doubleLinePx * 2 + (effectiveDoubleTop + effectiveDoubleBottom + 24.dp).roundToPx()
                     }
                     layoutMode == ReaderLayoutMode.PARAGRAPH -> {
-                        // AssistSpreadBookFrame (top 8dp + bottom 76dp + header/footer) + focused card extra pad
-                        assistLinePx * 2 + (8 + 76 + 6 + 4 + 26).dp.roundToPx()
+                        assistLinePx * 2 + (assistTop + assistBottom + 66.dp + 36.dp).roundToPx()
                     }
                     layoutMode == ReaderLayoutMode.LINE_GUIDE -> {
-                        // AssistSpreadBookFrame (top 8dp + bottom 120dp + header/footer) + safety
-                        assistLinePx * 2 + (8 + 120 + 6 + 4 + 12).dp.roundToPx()
+                        assistLinePx * 2 + (assistTop + assistBottom + 110.dp + 22.dp).roundToPx()
                     }
                     layoutMode == ReaderLayoutMode.FAST_READ -> {
-                        // FastRead outer vertical chrome + AssistSpreadBookFrame (top 8dp + bottom 6dp + header/footer) + active row pad
-                        fastReadChromeHeightPx + assistLinePx * 2 + (8 + 6 + 6 + 4 + 20).dp.roundToPx()
+                        fastReadChromeHeightPx + assistLinePx * 2 +
+                            (marginTopDp.coerceAtMost(24.dp) + 6.dp + 30.dp).roundToPx()
                     }
-                    else -> doubleLinePx * 2 + 44.dp.roundToPx()
+                    else -> doubleLinePx * 2 + (effectiveDoubleTop + effectiveDoubleBottom + 24.dp).roundToPx()
                 }
             }
 
@@ -580,12 +614,22 @@ fun DocumentViewerScreen(
             } else {
                 effectivePageFontSp
             }
-            val measureBoldText = boldText || (isSpreadLayout && layoutMode == ReaderLayoutMode.FAST_READ)
+            val measureFontWeight = if (isSpreadLayout && layoutMode == ReaderLayoutMode.FAST_READ) {
+                maxOf(fontWeight, 600)
+            } else {
+                fontWeight
+            }
+            val singleMaxImageHeightDp = with(density) {
+                (viewportHeightPx * 0.62f).toDp().coerceIn(80.dp, 460.dp)
+            }
             val spreadMaxImageHeightDp = with(density) {
                 (viewportHeightPx * 0.50f).toDp().coerceIn(80.dp, 460.dp)
             }
+            val activeMaxImageHeightPx = with(density) {
+                (if (isSpreadLayout) spreadMaxImageHeightDp else singleMaxImageHeightDp).roundToPx()
+            }
 
-            // 真像素精确断行分页（同步响应字体/字号/行距/页边距/粗体/单双页/翻译显示模式，双页下零截断零滚动）
+            // 真像素精确断行分页（响应字体/字号/字重/行距/四向页边距/单双页/翻译显示模式，显隐菜单绝不触发重排）
             val pages = remember(
                 renderBlocks,
                 columnWidthPx,
@@ -593,7 +637,7 @@ fun DocumentViewerScreen(
                 measureFontSp,
                 lineHeightMult,
                 readerPrefs.fontId,
-                measureBoldText,
+                measureFontWeight,
                 justifyText,
                 translationViewMode,
                 translationEpoch,
@@ -601,6 +645,7 @@ fun DocumentViewerScreen(
                 spreadBlockGapPx,
                 perBlockExtraHeightPx,
                 bilingualGapPx,
+                activeMaxImageHeightPx,
                 bodyLargeStyle
             ) {
                 paginateBlocksMeasured(
@@ -610,14 +655,15 @@ fun DocumentViewerScreen(
                     viewportHeightPx = viewportHeightPx,
                     fontSizeSp = measureFontSp,
                     lineHeightMult = lineHeightMult,
-                    fontFamily = readerFontFamily,
-                    boldText = measureBoldText,
+                    resolvedFont = resolvedReaderFont,
+                    fontWeight = measureFontWeight,
                     justifyText = justifyText,
                     baseBodyStyle = bodyLargeStyle,
                     translationMode = translationViewMode,
                     blockGapPx = spreadBlockGapPx,
                     perBlockExtraHeightPx = perBlockExtraHeightPx,
-                    bilingualGapPx = bilingualGapPx
+                    bilingualGapPx = bilingualGapPx,
+                    maxImageHeightPx = activeMaxImageHeightPx
                 )
             }
             val spreadCount = remember(pages.size, isDoublePage) {
@@ -626,6 +672,8 @@ fun DocumentViewerScreen(
             val pagerState = rememberPagerState(initialPage = 0, pageCount = { spreadCount })
             var anchorParagraphIndex by remember(progressKey) { mutableIntStateOf(0) }
             var anchorCharOffset by remember(progressKey) { mutableIntStateOf(0) }
+            var anchorBlockIndex by remember(progressKey) { mutableIntStateOf(0) }
+            var lastAnchoredPages by remember(progressKey) { mutableStateOf<List<ReaderPage>?>(null) }
 
             // 从 v3 数据库恢复上次阅读页码/滚动位置
             LaunchedEffect(progressKey, pages.size, restoredProgress, isDoublePage) {
@@ -639,6 +687,7 @@ fun DocumentViewerScreen(
                         val firstTb = pages[logicalPage].blocks.filterIsInstance<RenderBlock.TextBlock>().firstOrNull()
                         anchorParagraphIndex = firstTb?.paragraphIndex ?: pages[logicalPage].firstParagraphIndex
                         anchorCharOffset = firstTb?.sliceStartOffset ?: 0
+                        anchorBlockIndex = pages[logicalPage].firstBlockIndex
                         if (saved.scrollIndex > 0) {
                             activeParagraphIndex = saved.scrollIndex
                             runCatching { listState.scrollToItem(saved.scrollIndex.coerceAtMost(renderBlocks.lastIndex.coerceAtLeast(0))) }
@@ -647,14 +696,21 @@ fun DocumentViewerScreen(
                         runCatching { pagerState.scrollToPage(0) }
                         anchorParagraphIndex = 0
                         anchorCharOffset = 0
+                        anchorBlockIndex = 0
                     }
+                    lastAnchoredPages = pages
                 }
             }
 
-            // 重新分页（如双页显隐控制栏/调字号/切换单双页/译文就绪）后保持当前阅读段落不漂移，并持续跟踪锚点
+            // 仅在真正重排（调字号/字重/页边距/切换单双页/译文就绪）后重锚到当前段落，避免页数缩减夹紧误改锚点
             LaunchedEffect(pages, isDoublePage, hasAppliedRestoredProgress) {
                 if (!hasAppliedRestoredProgress || pages.isEmpty()) return@LaunchedEffect
-                val anchoredPage = findAnchorPageIndex(pages, anchorParagraphIndex, anchorCharOffset)
+                val anchoredPage = findAnchorPageIndex(
+                    pages = pages,
+                    anchorParagraphIndex = anchorParagraphIndex,
+                    anchorCharOffset = anchorCharOffset,
+                    anchorBlockIndex = anchorBlockIndex
+                )
                 val targetPagerIdx = if (isDoublePage) {
                     (anchoredPage / 2).coerceIn(0, spreadCount - 1)
                 } else {
@@ -663,17 +719,30 @@ fun DocumentViewerScreen(
                 if (pagerState.currentPage != targetPagerIdx) {
                     runCatching { pagerState.scrollToPage(targetPagerIdx) }
                 }
+                lastAnchoredPages = pages
+            }
+
+            // 仅当当前分页版本已完成重锚后，用户手动翻页才更新阅读锚点
+            val latestPages by rememberUpdatedState(pages)
+            val latestIsDouble by rememberUpdatedState(isDoublePage)
+            LaunchedEffect(pagerState, progressKey) {
                 snapshotFlow { pagerState.currentPage }
                     .distinctUntilChanged()
                     .collect { curPager ->
-                        val logicalPg = if (isDoublePage) {
-                            (curPager * 2).coerceIn(0, pages.lastIndex)
-                        } else {
-                            curPager.coerceIn(0, pages.lastIndex)
+                        val activePages = latestPages
+                        if (!hasAppliedRestoredProgress || activePages.isEmpty() || lastAnchoredPages !== activePages) {
+                            return@collect
                         }
-                        val firstTb = pages[logicalPg].blocks.filterIsInstance<RenderBlock.TextBlock>().firstOrNull()
-                        anchorParagraphIndex = firstTb?.paragraphIndex ?: pages[logicalPg].firstParagraphIndex
+                        val logicalPg = if (latestIsDouble) {
+                            (curPager * 2).coerceIn(0, activePages.lastIndex)
+                        } else {
+                            curPager.coerceIn(0, activePages.lastIndex)
+                        }
+                        val page = activePages[logicalPg]
+                        val firstTb = page.blocks.filterIsInstance<RenderBlock.TextBlock>().firstOrNull()
+                        anchorParagraphIndex = firstTb?.paragraphIndex ?: page.firstParagraphIndex
                         anchorCharOffset = firstTb?.sliceStartOffset ?: 0
+                        anchorBlockIndex = page.firstBlockIndex
                         activeParagraphIndex = anchorParagraphIndex
                     }
             }
@@ -752,229 +821,9 @@ fun DocumentViewerScreen(
                 else -> null
             }
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                // ── Apple Books 极简悬浮顶栏 ──
-                AnimatedVisibility(
-                    visible = controlsVisible,
-                    enter = expandVertically(animationSpec = tween(240)) + fadeIn(tween(220)),
-                    exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(tween(180))
-                ) {
-                    Column(modifier = Modifier.background(animatedSurface)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onSizeChanged { if (it.height > 0) topHeaderRowHeightPx = it.height }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                        ) {
-                            IconButton(onClick = onClose) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = stringResource(R.string.action_back),
-                                    tint = readerTheme.text
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = decodedTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = readerTheme.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (chapterSubtitle != null) {
-                                    Text(
-                                        text = chapterSubtitle,
-                                        fontSize = 11.sp,
-                                        color = readerTheme.secondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (onRefreshSeries != null) {
-                                IconButton(
-                                    onClick = onRefreshSeries,
-                                    enabled = !isResolvingSeries
-                                ) {
-                                    if (isResolvingSeries) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = readerTheme.accent
-                                        )
-                                    } else {
-                                        Icon(
-                                            Icons.Default.Refresh,
-                                            contentDescription = stringResource(R.string.comic_reader_refresh),
-                                            tint = readerTheme.text
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(onClick = { findOpen = !findOpen }) {
-                                Icon(
-                                    Icons.Default.FindInPage,
-                                    contentDescription = stringResource(R.string.cd_document_find),
-                                    tint = if (findOpen) readerTheme.accent else readerTheme.text
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val copyLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
-                                    clipboard.setText(AnnotatedString(copyLines.joinToString("\n\n")))
-                                    android.widget.Toast.makeText(context, allCopiedToast, android.widget.Toast.LENGTH_SHORT).show()
-                                },
-                                enabled = paragraphs.isNotEmpty()
-                            ) {
-                                Icon(
-                                    Icons.Default.ContentCopy,
-                                    contentDescription = stringResource(R.string.cd_document_copy_all),
-                                    tint = if (paragraphs.isEmpty()) readerTheme.secondary.copy(alpha = 0.4f) else readerTheme.text
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val exportLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
-                                        val saved = exportTextToDownloads(context, title, exportLines)
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            if (saved != null) String.format(txtSavedTemplate, saved) else txtFailedText,
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                enabled = paragraphs.isNotEmpty()
-                            ) {
-                                Icon(
-                                    Icons.Default.Download,
-                                    contentDescription = stringResource(R.string.cd_document_save_txt),
-                                    tint = if (paragraphs.isEmpty()) readerTheme.secondary.copy(alpha = 0.4f) else readerTheme.text
-                                )
-                            }
-                            IconButton(onClick = { showTranslationSettings = true }) {
-                                Icon(
-                                    Icons.Default.Translate,
-                                    contentDescription = stringResource(R.string.document_translation_service),
-                                    tint = if (docOverride) readerTheme.accent else readerTheme.text
-                                )
-                            }
-                        }
-
-                        // 查找条
-                        AnimatedVisibility(
-                            visible = findOpen,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onSizeChanged { if (it.height > 0) findBarHeightPx = it.height }
-                                    .padding(horizontal = 12.dp)
-                                    .padding(bottom = 8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = findQuery,
-                                    onValueChange = {
-                                        findQuery = it
-                                        matchCursor = 0
-                                    },
-                                    singleLine = true,
-                                    placeholder = { Text(stringResource(R.string.document_find_hint), fontSize = 13.sp, color = MutedText) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = if (findQuery.isBlank()) "" else "${if (matchRenderIndices.isEmpty()) 0 else matchCursor + 1}/${matchRenderIndices.size}",
-                                    fontSize = 12.sp,
-                                    color = readerTheme.secondary,
-                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                )
-                                IconButton(onClick = { scrollToMatch(matchCursor - 1) }, enabled = matchRenderIndices.isNotEmpty()) {
-                                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = stringResource(R.string.document_find_prev), tint = readerTheme.text)
-                                }
-                                IconButton(onClick = { scrollToMatch(matchCursor + 1) }, enabled = matchRenderIndices.isNotEmpty()) {
-                                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.document_find_next), tint = readerTheme.text)
-                                }
-                            }
-                        }
-
-                        // 翻译快捷栏（含 译文显示 一键切：原文 / 双语 / 仅译文 + 整篇翻译按钮）
-                        if (showTopTranslationBar) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onSizeChanged { if (it.height > 0) topTranslationBarHeightPx = it.height }
-                                    .padding(horizontal = 12.dp)
-                                    .padding(bottom = 4.dp)
-                            ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    StoryReaderHeader(
-                                        entries = allEntries,
-                                        paragraphCount = paragraphs.size,
-                                        prefs = prefs,
-                                        settings = settings,
-                                        scope = scope,
-                                        blockEntries = blockEntriesList,
-                                        visibleRangeProvider = {
-                                            when (layoutMode) {
-                                                ReaderLayoutMode.PAGED -> {
-                                                    val curPage = pages.getOrNull(pagerState.currentPage)
-                                                    val indices = curPage?.blocks?.filterIsInstance<RenderBlock.TextBlock>()?.map { it.paragraphIndex }.orEmpty()
-                                                    if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
-                                                }
-                                                ReaderLayoutMode.DOUBLE_PAGE -> {
-                                                    val leftIdx = pagerState.currentPage * 2
-                                                    val p1 = pages.getOrNull(leftIdx)?.blocks.orEmpty()
-                                                    val p2 = pages.getOrNull(leftIdx + 1)?.blocks.orEmpty()
-                                                    val indices = (p1 + p2).filterIsInstance<RenderBlock.TextBlock>().map { it.paragraphIndex }
-                                                    if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
-                                                }
-                                                ReaderLayoutMode.PARAGRAPH, ReaderLayoutMode.LINE_GUIDE ->
-                                                    activeParagraphIndex..activeParagraphIndex
-                                                else -> {
-                                                    val vis = listState.layoutInfo.visibleItemsInfo
-                                                    if (vis.isEmpty()) 0..0 else vis.first().index..vis.last().index
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                                // 1-tap Original / Bilingual / Translation-Only pill
-                                Surface(
-                                    onClick = {
-                                        val nextMode = when (translationViewMode) {
-                                            ReaderTranslationViewMode.BILINGUAL -> ReaderTranslationViewMode.TRANSLATION_ONLY
-                                            ReaderTranslationViewMode.TRANSLATION_ONLY -> ReaderTranslationViewMode.ORIGINAL
-                                            ReaderTranslationViewMode.ORIGINAL -> ReaderTranslationViewMode.BILINGUAL
-                                        }
-                                        updateReaderPrefs(readerPrefs.copy(translationViewMode = nextMode.name))
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = readerTheme.accent.copy(alpha = 0.14f),
-                                    border = BorderStroke(0.75.dp, readerTheme.accent.copy(alpha = 0.4f))
-                                ) {
-                                    Text(
-                                        text = stringResource(translationViewMode.labelRes),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = readerTheme.accent,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                        HorizontalDivider(color = readerTheme.divider, thickness = 0.75.dp)
-                    }
-                }
-
-                // ── 主阅读区 ──
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // ── 主阅读区（始终占满全屏，菜单采用悬浮覆层，彻底消除显隐菜单导致的重排与页码跳转） ──
+                Box(modifier = Modifier.fillMaxSize()) {
                     when {
                         loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = readerTheme.accent)
@@ -1136,20 +985,29 @@ fun DocumentViewerScreen(
                                                         theme = readerTheme,
                                                         fontSizeSp = effectivePageFontSp,
                                                         lineHeightMult = lineHeightMult,
-                                                        fontFamily = readerFontFamily,
-                                                        boldText = boldText,
+                                                        resolvedFont = resolvedReaderFont,
+                                                        fontWeight = fontWeight,
                                                         justifyText = justifyText,
-                                                        outerMarginDp = effectiveDoubleOuter,
+                                                        marginTopDp = effectiveDoubleTop,
+                                                        marginBottomDp = effectiveDoubleBottom,
+                                                        marginLeftDp = effectiveDoubleLeft,
+                                                        marginRightDp = effectiveDoubleRight,
+                                                        totalMediaCount = documentMedia.size,
                                                         maxImageHeightDp = spreadMaxImageHeightDp,
-                                                        onTapText = { controlsVisible = !controlsVisible },
-                                                        onTapImage = { previewImageBlock = it }
+                                                        onTapText = null,
+                                                        onTapImage = openMediaPreview
                                                     )
                                                 } else {
                                                     val page = pages.getOrNull(pagerIdx)
                                                     Column(
                                                         modifier = Modifier
                                                             .fillMaxSize()
-                                                            .padding(horizontal = horizontalMarginDp, vertical = 12.dp)
+                                                            .padding(
+                                                                start = marginLeftDp,
+                                                                end = marginRightDp,
+                                                                top = marginTopDp,
+                                                                bottom = marginBottomDp
+                                                            )
                                                     ) {
                                                         // Apple Books centered subtle running header
                                                         Text(
@@ -1167,7 +1025,7 @@ fun DocumentViewerScreen(
                                                             modifier = Modifier
                                                                 .weight(1f)
                                                                 .fillMaxWidth()
-                                                                .verticalScroll(rememberScrollState()),
+                                                                .clipToBounds(),
                                                             verticalArrangement = Arrangement.spacedBy(12.dp)
                                                         ) {
                                                             page?.blocks?.forEach { block ->
@@ -1179,11 +1037,13 @@ fun DocumentViewerScreen(
                                                                     theme = readerTheme,
                                                                     fontSizeSp = fontSizeSp,
                                                                     lineHeightMult = lineHeightMult,
-                                                                    fontFamily = readerFontFamily,
-                                                                    boldText = boldText,
+                                                                    resolvedFont = resolvedReaderFont,
+                                                                    fontWeight = fontWeight,
                                                                     justifyText = justifyText,
-                                                                    onTapText = { controlsVisible = !controlsVisible },
-                                                                    onTapImage = { previewImageBlock = it }
+                                                                    onTapText = null,
+                                                                    onTapImage = openMediaPreview,
+                                                                    totalMediaCount = documentMedia.size,
+                                                                    maxImageHeightDp = singleMaxImageHeightDp
                                                                 )
                                                             }
                                                         }
@@ -1223,17 +1083,21 @@ fun DocumentViewerScreen(
                                             theme = readerTheme,
                                             fontSizeSp = fontSizeSp,
                                             lineHeightMult = lineHeightMult,
-                                            fontFamily = readerFontFamily,
-                                            boldText = boldText,
+                                            resolvedFont = resolvedReaderFont,
+                                            fontWeight = fontWeight,
                                             justifyText = justifyText,
-                                            horizontalMarginDp = horizontalMarginDp,
+                                            marginTopDp = marginTopDp,
+                                            marginBottomDp = marginBottomDp,
+                                            marginLeftDp = marginLeftDp,
+                                            marginRightDp = marginRightDp,
                                             onFocusedParagraphChanged = {
                                                 activeParagraphIndex = it
                                                 anchorParagraphIndex = it
                                                 anchorCharOffset = 0
                                             },
                                             onToggleControls = { controlsVisible = !controlsVisible },
-                                            onTapImage = { previewImageBlock = it },
+                                            onTapImage = openMediaPreview,
+                                            totalMediaCount = documentMedia.size,
                                             pages = pages,
                                             doublePageSpread = readerPrefs.assistDoublePage,
                                             onDoublePageSpreadChange = {
@@ -1241,7 +1105,6 @@ fun DocumentViewerScreen(
                                             },
                                             bookTitle = decodedTitle,
                                             chapterSubtitle = chapterSubtitle,
-                                            outerMarginDp = effectiveDoubleOuter,
                                             spreadFontSizeSp = effectivePageFontSp,
                                             maxImageHeightDp = spreadMaxImageHeightDp
                                         )
@@ -1255,10 +1118,13 @@ fun DocumentViewerScreen(
                                             theme = readerTheme,
                                             fontSizeSp = fontSizeSp,
                                             lineHeightMult = lineHeightMult,
-                                            fontFamily = readerFontFamily,
-                                            boldText = boldText,
+                                            resolvedFont = resolvedReaderFont,
+                                            fontWeight = fontWeight,
                                             justifyText = justifyText,
-                                            horizontalMarginDp = horizontalMarginDp,
+                                            marginTopDp = marginTopDp,
+                                            marginBottomDp = marginBottomDp,
+                                            marginLeftDp = marginLeftDp,
+                                            marginRightDp = marginRightDp,
                                             windowLines = readerPrefs.lineGuideWindowLines,
                                             stepMs = readerPrefs.lineGuideStepMs,
                                             highlightColorArgb = readerPrefs.fastReadHighlightColorArgb,
@@ -1273,7 +1139,8 @@ fun DocumentViewerScreen(
                                                 anchorCharOffset = 0
                                             },
                                             onToggleControls = { controlsVisible = !controlsVisible },
-                                            onTapImage = { previewImageBlock = it },
+                                            onTapImage = openMediaPreview,
+                                            totalMediaCount = documentMedia.size,
                                             pages = pages,
                                             doublePageSpread = readerPrefs.assistDoublePage,
                                             onDoublePageSpreadChange = {
@@ -1281,7 +1148,6 @@ fun DocumentViewerScreen(
                                             },
                                             bookTitle = decodedTitle,
                                             chapterSubtitle = chapterSubtitle,
-                                            outerMarginDp = effectiveDoubleOuter,
                                             spreadFontSizeSp = effectivePageFontSp,
                                             maxImageHeightDp = spreadMaxImageHeightDp
                                         )
@@ -1294,8 +1160,8 @@ fun DocumentViewerScreen(
                                             theme = readerTheme,
                                             fontSizeSp = fontSizeSp,
                                             lineHeightMult = lineHeightMult,
-                                            fontFamily = readerFontFamily,
-                                            boldText = boldText,
+                                            resolvedFont = resolvedReaderFont,
+                                            fontWeight = fontWeight,
                                             wpm = readerPrefs.fastReadWpm,
                                             subStyle = fastReadStyle,
                                             highlightColorArgb = readerPrefs.fastReadHighlightColorArgb,
@@ -1317,17 +1183,29 @@ fun DocumentViewerScreen(
                                             },
                                             bookTitle = decodedTitle,
                                             chapterSubtitle = chapterSubtitle,
-                                            outerMarginDp = effectiveDoubleOuter,
+                                            marginTopDp = marginTopDp,
+                                            marginBottomDp = marginBottomDp,
+                                            marginLeftDp = marginLeftDp,
+                                            marginRightDp = marginRightDp,
                                             spreadFontSizeSp = effectivePageFontSp,
                                             onChromeHeightMeasured = { if (it > 0) fastReadChromeHeightPx = it }
                                         )
                                     }
                                     ReaderLayoutMode.SCROLL -> {
-                                        // 连续滚动模式（图文混排）
+                                        // 连续滚动模式（图文混排，支持四向页边距）
                                         LazyColumn(
                                             state = listState,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(horizontal = horizontalMarginDp, vertical = 16.dp),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .pointerInput(Unit) {
+                                                    detectTapGestures { controlsVisible = !controlsVisible }
+                                                },
+                                            contentPadding = PaddingValues(
+                                                start = marginLeftDp,
+                                                end = marginRightDp,
+                                                top = marginTopDp,
+                                                bottom = marginBottomDp
+                                            ),
                                             verticalArrangement = Arrangement.spacedBy(14.dp)
                                         ) {
                                             items(count = renderBlocks.size, key = { idx -> "rb$idx" }) { index ->
@@ -1340,11 +1218,12 @@ fun DocumentViewerScreen(
                                                     theme = readerTheme,
                                                     fontSizeSp = fontSizeSp,
                                                     lineHeightMult = lineHeightMult,
-                                                    fontFamily = readerFontFamily,
-                                                    boldText = boldText,
+                                                    resolvedFont = resolvedReaderFont,
+                                                    fontWeight = fontWeight,
                                                     justifyText = justifyText,
                                                     onTapText = { controlsVisible = !controlsVisible },
-                                                    onTapImage = { previewImageBlock = it }
+                                                    onTapImage = openMediaPreview,
+                                                    totalMediaCount = documentMedia.size
                                                 )
                                             }
                                         }
@@ -1355,18 +1234,255 @@ fun DocumentViewerScreen(
                     }
                 }
 
-                // ── Apple Books 风格底部浮动控制区 ──
+                // ── Apple Books 悬浮顶栏覆层（不改变阅读区尺寸） ──
                 AnimatedVisibility(
-                    visible = controlsVisible && showBottomBar,
-                    enter = expandVertically(animationSpec = tween(240)) + fadeIn(tween(220)),
-                    exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(tween(180))
+                    visible = controlsVisible,
+                    enter = slideInVertically(animationSpec = tween(220)) { -it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(animationSpec = tween(180)) { -it } + fadeOut(tween(150)),
+                    modifier = Modifier.align(Alignment.TopCenter)
                 ) {
-                    Column(
+                    Surface(
+                        color = animatedSurface.copy(alpha = 0.96f),
+                        shadowElevation = 6.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(animatedSurface)
-                            .onSizeChanged { if (it.height > 0) bottomBarHeightPx = it.height }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
                     ) {
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                IconButton(onClick = onClose) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = stringResource(R.string.action_back),
+                                        tint = readerTheme.text
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = decodedTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = readerTheme.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (chapterSubtitle != null) {
+                                        Text(
+                                            text = chapterSubtitle,
+                                            fontSize = 11.sp,
+                                            color = readerTheme.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (onRefreshSeries != null) {
+                                    IconButton(
+                                        onClick = onRefreshSeries,
+                                        enabled = !isResolvingSeries
+                                    ) {
+                                        if (isResolvingSeries) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = readerTheme.accent
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = stringResource(R.string.comic_reader_refresh),
+                                                tint = readerTheme.text
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(onClick = { findOpen = !findOpen }) {
+                                    Icon(
+                                        Icons.Default.FindInPage,
+                                        contentDescription = stringResource(R.string.cd_document_find),
+                                        tint = if (findOpen) readerTheme.accent else readerTheme.text
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val copyLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
+                                        clipboard.setText(AnnotatedString(copyLines.joinToString("\n\n")))
+                                        android.widget.Toast.makeText(context, allCopiedToast, android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    enabled = paragraphs.isNotEmpty()
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = stringResource(R.string.cd_document_copy_all),
+                                        tint = if (paragraphs.isEmpty()) readerTheme.secondary.copy(alpha = 0.4f) else readerTheme.text
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val exportLines = textBlocks.map { resolveEffectiveParagraphText(it, translationViewMode) }
+                                            val saved = exportTextToDownloads(context, title, exportLines)
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                if (saved != null) String.format(txtSavedTemplate, saved) else txtFailedText,
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    enabled = paragraphs.isNotEmpty()
+                                ) {
+                                    Icon(
+                                        Icons.Default.Download,
+                                        contentDescription = stringResource(R.string.cd_document_save_txt),
+                                        tint = if (paragraphs.isEmpty()) readerTheme.secondary.copy(alpha = 0.4f) else readerTheme.text
+                                    )
+                                }
+                                IconButton(onClick = { showTranslationSettings = true }) {
+                                    Icon(
+                                        Icons.Default.Translate,
+                                        contentDescription = stringResource(R.string.document_translation_service),
+                                        tint = if (docOverride) readerTheme.accent else readerTheme.text
+                                    )
+                                }
+                            }
+
+                            // 查找条
+                            AnimatedVisibility(
+                                visible = findOpen,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = findQuery,
+                                        onValueChange = {
+                                            findQuery = it
+                                            matchCursor = 0
+                                        },
+                                        singleLine = true,
+                                        placeholder = { Text(stringResource(R.string.document_find_hint), fontSize = 13.sp, color = MutedText) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (findQuery.isBlank()) "" else "${if (matchRenderIndices.isEmpty()) 0 else matchCursor + 1}/${matchRenderIndices.size}",
+                                        fontSize = 12.sp,
+                                        color = readerTheme.secondary,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    )
+                                    IconButton(onClick = { scrollToMatch(matchCursor - 1) }, enabled = matchRenderIndices.isNotEmpty()) {
+                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = stringResource(R.string.document_find_prev), tint = readerTheme.text)
+                                    }
+                                    IconButton(onClick = { scrollToMatch(matchCursor + 1) }, enabled = matchRenderIndices.isNotEmpty()) {
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.document_find_next), tint = readerTheme.text)
+                                    }
+                                }
+                            }
+
+                            // 翻译快捷栏（含 译文显示 一键切：原文 / 双语 / 仅译文 + 整篇翻译按钮）
+                            if (showTopTranslationBar) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 4.dp)
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        StoryReaderHeader(
+                                            entries = allEntries,
+                                            paragraphCount = paragraphs.size,
+                                            prefs = prefs,
+                                            settings = settings,
+                                            scope = scope,
+                                            blockEntries = blockEntriesList,
+                                            visibleRangeProvider = {
+                                                when (layoutMode) {
+                                                    ReaderLayoutMode.PAGED -> {
+                                                        val curPage = pages.getOrNull(pagerState.currentPage)
+                                                        val indices = curPage?.blocks?.filterIsInstance<RenderBlock.TextBlock>()?.map { it.paragraphIndex }.orEmpty()
+                                                        if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
+                                                    }
+                                                    ReaderLayoutMode.DOUBLE_PAGE -> {
+                                                        val leftIdx = pagerState.currentPage * 2
+                                                        val p1 = pages.getOrNull(leftIdx)?.blocks.orEmpty()
+                                                        val p2 = pages.getOrNull(leftIdx + 1)?.blocks.orEmpty()
+                                                        val indices = (p1 + p2).filterIsInstance<RenderBlock.TextBlock>().map { it.paragraphIndex }
+                                                        if (indices.isEmpty()) 0..0 else indices.first()..indices.last()
+                                                    }
+                                                    ReaderLayoutMode.PARAGRAPH, ReaderLayoutMode.LINE_GUIDE ->
+                                                        activeParagraphIndex..activeParagraphIndex
+                                                    else -> {
+                                                        val vis = listState.layoutInfo.visibleItemsInfo
+                                                        if (vis.isEmpty()) 0..0 else vis.first().index..vis.last().index
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    // 1-tap Original / Bilingual / Translation-Only pill
+                                    Surface(
+                                        onClick = {
+                                            val nextMode = when (translationViewMode) {
+                                                ReaderTranslationViewMode.BILINGUAL -> ReaderTranslationViewMode.TRANSLATION_ONLY
+                                                ReaderTranslationViewMode.TRANSLATION_ONLY -> ReaderTranslationViewMode.ORIGINAL
+                                                ReaderTranslationViewMode.ORIGINAL -> ReaderTranslationViewMode.BILINGUAL
+                                            }
+                                            updateReaderPrefs(readerPrefs.copy(translationViewMode = nextMode.name))
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = readerTheme.accent.copy(alpha = 0.14f),
+                                        border = BorderStroke(0.75.dp, readerTheme.accent.copy(alpha = 0.4f))
+                                    ) {
+                                        Text(
+                                            text = stringResource(translationViewMode.labelRes),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = readerTheme.accent,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = readerTheme.divider, thickness = 0.75.dp)
+                        }
+                    }
+                }
+
+                // ── Apple Books 风格底部悬浮控制区覆层（不改变阅读区尺寸） ──
+                AnimatedVisibility(
+                    visible = controlsVisible && showBottomBar,
+                    enter = slideInVertically(animationSpec = tween(220)) { it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(animationSpec = tween(180)) { it } + fadeOut(tween(150)),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Surface(
+                        color = animatedSurface.copy(alpha = 0.96f),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = readerTheme.divider, thickness = 0.75.dp)
 
                         // 页码进度滑块（单页/双页翻页模式）
@@ -1599,6 +1715,7 @@ fun DocumentViewerScreen(
                         }
                     }
                 }
+                }
             }
 
             // ── Apple Books `Aa` 主题、字体、双页/段落/快读、译文显示设置面板 ──
@@ -1732,63 +1849,33 @@ fun DocumentViewerScreen(
         }
     }
 
-    // 内嵌图片点击全屏缩放预览（支持双击放大与双指捏合拖动）
-    previewImageBlock?.let { imgBlock ->
-        Dialog(
-            onDismissRequest = { previewImageBlock = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            var scale by remember { mutableFloatStateOf(1f) }
-            var offset by remember { mutableStateOf(Offset.Zero) }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.96f))
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { if (scale <= 1.05f) previewImageBlock = null },
-                            onDoubleTap = {
-                                if (scale > 1.2f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                }
-                            }
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                            scale = nextScale
-                            offset = if (nextScale <= 1.01f) Offset.Zero else offset + pan
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(imgBlock.bytes ?: imgBlock.url)
-                        .build(),
-                    imageLoader = ImageLoaderFactory.getInstance(context),
-                    contentDescription = imgBlock.caption.ifBlank { null },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        }
-                )
-            }
+    // 内嵌图片点击全屏画廊预览（支持双指缩放、一键保存与底部文档全部媒体可左右滑动缩略图条）
+    previewMediaIndex?.let { startIdx ->
+        if (documentMedia.isNotEmpty()) {
+            DocumentMediaViewerDialog(
+                mediaItems = documentMedia,
+                initialIndex = startIdx,
+                documentTitle = decodedTitle,
+                accentColor = readerTheme.accent,
+                onDismiss = { previewMediaIndex = null }
+            )
         }
     }
 
     if (showTranslationSettings) {
         DocumentTranslationSettingsDialog(onDismiss = { showTranslationSettings = false })
     }
+}
+
+private fun decodeImageBounds(bytes: ByteArray): Pair<Int, Int> {
+    if (bytes.isEmpty()) return 0 to 0
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val w = opts.outWidth.coerceAtLeast(0)
+        val h = opts.outHeight.coerceAtLeast(0)
+        w to h
+    }.getOrDefault(0 to 0)
 }
 
 @Composable
@@ -1848,16 +1935,29 @@ internal fun RenderDocumentBlockItem(
     theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
-    onTapText: () -> Unit,
+    onTapText: (() -> Unit)?,
     onTapImage: (RenderBlock.ImageBlock) -> Unit,
+    totalMediaCount: Int = 0,
     maxImageHeightDp: Dp = 460.dp
 ) {
     val context = LocalContext.current
     when (block) {
         is RenderBlock.ImageBlock -> {
+            val aspectModifier = if (block.intrinsicWidth > 0 && block.intrinsicHeight > 0) {
+                val ratio = (block.intrinsicWidth.toFloat() / block.intrinsicHeight.toFloat())
+                    .coerceIn(0.45f, 2.8f)
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxImageHeightDp)
+                    .aspectRatio(ratio, matchHeightConstraintsFirst = false)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 96.dp, max = maxImageHeightDp)
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = theme.surface,
@@ -1867,22 +1967,42 @@ internal fun RenderDocumentBlockItem(
                     .clickable { onTapImage(block) }
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(block.bytes ?: block.url)
-                            .build(),
-                        imageLoader = ImageLoaderFactory.getInstance(context),
-                        contentDescription = block.caption.ifBlank { null },
-                        contentScale = if (maxImageHeightDp < 460.dp) ContentScale.Fit else ContentScale.FillWidth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = maxImageHeightDp)
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(block.bytes ?: block.url)
+                                .build(),
+                            imageLoader = ImageLoaderFactory.getInstance(context),
+                            contentDescription = block.caption.ifBlank { null },
+                            contentScale = ContentScale.Fit,
+                            modifier = aspectModifier
+                        )
+                        if (totalMediaCount > 1) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${block.mediaIndex + 1}/$totalMediaCount",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                     if (block.caption.isNotBlank()) {
                         Text(
                             text = block.caption,
                             fontSize = 12.sp,
-                            fontFamily = fontFamily,
+                            fontFamily = resolvedFont.fontFamily,
                             color = theme.secondary,
                             maxLines = if (maxImageHeightDp < 460.dp) 2 else Int.MAX_VALUE,
                             overflow = TextOverflow.Ellipsis,
@@ -1905,8 +2025,8 @@ internal fun RenderDocumentBlockItem(
                 theme = theme,
                 fontSizeSp = fontSizeSp,
                 lineHeightMult = lineHeightMult,
-                fontFamily = fontFamily,
-                boldText = boldText,
+                resolvedFont = resolvedFont,
+                fontWeight = fontWeight,
                 justifyText = justifyText,
                 onTap = onTapText
             )
@@ -1917,7 +2037,8 @@ internal fun RenderDocumentBlockItem(
 internal fun findAnchorPageIndex(
     pages: List<ReaderPage>,
     anchorParagraphIndex: Int,
-    anchorCharOffset: Int
+    anchorCharOffset: Int,
+    anchorBlockIndex: Int = -1
 ): Int {
     if (pages.isEmpty()) return 0
     var bestIdx = -1
@@ -1933,6 +2054,10 @@ internal fun findAnchorPageIndex(
         }
     }
     if (bestIdx >= 0) return bestIdx
+    if (anchorBlockIndex >= 0) {
+        val byBlock = pages.indexOfLast { it.firstBlockIndex <= anchorBlockIndex }
+        if (byBlock >= 0) return byBlock
+    }
     val nextIdx = pages.indexOfFirst { it.firstParagraphIndex >= anchorParagraphIndex }
     return when {
         nextIdx < 0 -> pages.lastIndex
@@ -1943,8 +2068,9 @@ internal fun findAnchorPageIndex(
 
 /**
  * 真像素级排版分页器：
- * 在真实视口/双页单栏宽度、字号、字体族、粗体、行距、对齐与译文模式下测量每段高度，
- * 当超长段落（含双语/仅译文）装不下当前页剩余空间时按精确行边界切分到下一页，做到双页不可滚动时零截断。
+ * 在真实视口/双页单栏宽度、字号、字体族、自定义字重、行距、四向页边距、对齐与译文模式下测量每段高度，
+ * 当超长段落（含双语/仅译文）装不下当前页剩余空间时按精确行边界切分到下一页，做到零截断；
+ * 同时为纯图页继承上一有效段落号并记录首块序号，保证重排时不跳回第一页。
  */
 private fun paginateBlocksMeasured(
     blocks: List<RenderBlock>,
@@ -1953,17 +2079,25 @@ private fun paginateBlocksMeasured(
     viewportHeightPx: Int,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
     baseBodyStyle: TextStyle,
     translationMode: ReaderTranslationViewMode,
     blockGapPx: Int,
     perBlockExtraHeightPx: Int = 0,
-    bilingualGapPx: Int = 0
+    bilingualGapPx: Int = 0,
+    maxImageHeightPx: Int = (viewportHeightPx * 0.56f).roundToInt()
 ): List<ReaderPage> {
     if (blocks.isEmpty()) return emptyList()
-    val safeW = viewportWidthPx.coerceAtLeast(110)
+    val strokeRatio = if (resolvedFont.isStaticFileFont) {
+        ReaderFontManager.computeStaticFontStrokeRatio(fontWeight, resolvedFont.nativeWeight)
+    } else {
+        0f
+    }
+    // Thick synthetic strokes expand glyph edges slightly; reserve tiny horizontal margin to avoid overflow
+    val widthSafetyFactor = if (strokeRatio > 0.02f) 0.985f else 1f
+    val safeW = (viewportWidthPx * widthSafetyFactor).roundToInt().coerceAtLeast(110)
     val safeH = viewportHeightPx.coerceAtLeast(120)
     val constraints = Constraints(maxWidth = safeW)
 
@@ -1971,17 +2105,28 @@ private fun paginateBlocksMeasured(
     var curBlocks = ArrayList<RenderBlock>()
     var usedHeightPx = 0
     var firstParaIdx = -1
+    var firstBlockIdx = -1
+    var lastSeenParaIdx = 0
 
     fun flushPage() {
         if (curBlocks.isNotEmpty()) {
-            pages.add(ReaderPage(curBlocks, firstParaIdx.coerceAtLeast(0)))
+            val resolvedPara = if (firstParaIdx >= 0) firstParaIdx else lastSeenParaIdx
+            pages.add(
+                ReaderPage(
+                    blocks = curBlocks,
+                    firstParagraphIndex = resolvedPara.coerceAtLeast(0),
+                    firstBlockIndex = firstBlockIdx.coerceAtLeast(0)
+                )
+            )
             curBlocks = ArrayList()
             usedHeightPx = 0
             firstParaIdx = -1
+            firstBlockIdx = -1
         }
     }
 
     fun appendSplitSlices(
+        blockIdx: Int,
         sourceBlock: RenderBlock.TextBlock,
         fullText: String,
         style: TextStyle,
@@ -2003,6 +2148,7 @@ private fun paginateBlocksMeasured(
             val gap = if (curBlocks.isEmpty()) 0 else blockGapPx
             if (usedHeightPx + gap + totalH <= safeH) {
                 if (firstParaIdx < 0) firstParaIdx = sourceBlock.paragraphIndex
+                if (firstBlockIdx < 0) firstBlockIdx = blockIdx
                 val sliceBlock = when {
                     isTranslationSlice -> sourceBlock.copy(
                         text = "",
@@ -2047,6 +2193,7 @@ private fun paginateBlocksMeasured(
                 val trimmedLead = rawTail.length - tail.length
                 if (head.isNotEmpty()) {
                     if (firstParaIdx < 0) firstParaIdx = sourceBlock.paragraphIndex
+                    if (firstBlockIdx < 0) firstBlockIdx = blockIdx
                     val sliceBlock = if (isTranslationSlice) {
                         sourceBlock.copy(
                             text = "",
@@ -2072,22 +2219,41 @@ private fun paginateBlocksMeasured(
         }
     }
 
-    for (block in blocks) {
+    val clampedMaxImgH = maxImageHeightPx.coerceIn(96, (safeH * 0.72f).roundToInt().coerceAtLeast(96))
+
+    blocks.forEachIndexed { blockIdx, block ->
         when (block) {
             is RenderBlock.ImageBlock -> {
-                val imgHeightPx = (safeH * 0.56f).roundToInt().coerceAtLeast(100)
+                val baseImgH = if (block.intrinsicWidth > 0 && block.intrinsicHeight > 0) {
+                    val ratio = (block.intrinsicWidth.toFloat() / block.intrinsicHeight.toFloat())
+                        .coerceIn(0.45f, 2.8f)
+                    (safeW.toFloat() / ratio).roundToInt().coerceIn(84, clampedMaxImgH)
+                } else {
+                    (safeH * 0.46f).roundToInt().coerceIn(100, clampedMaxImgH)
+                }
+                val captionH = if (block.caption.isNotBlank()) {
+                    val capLayout = textMeasurer.measure(
+                        text = AnnotatedString(block.caption),
+                        style = baseBodyStyle.copy(fontSize = 12.sp, fontFamily = resolvedFont.fontFamily),
+                        constraints = Constraints(maxWidth = (safeW - 24).coerceAtLeast(80))
+                    )
+                    capLayout.size.height.coerceAtMost(84) + 16
+                } else 0
+                val imgHeightPx = (baseImgH + captionH + 8).coerceAtMost(safeH)
                 val gap = if (curBlocks.isEmpty()) 0 else blockGapPx
                 if (curBlocks.isNotEmpty() && usedHeightPx + gap + imgHeightPx > safeH) {
                     flushPage()
                 }
                 val placedGap = if (curBlocks.isEmpty()) 0 else blockGapPx
+                if (firstBlockIdx < 0) firstBlockIdx = blockIdx
                 curBlocks.add(block)
                 usedHeightPx += placedGap + imgHeightPx
-                if (usedHeightPx >= (safeH * 0.85f).roundToInt()) {
+                if (usedHeightPx >= (safeH * 0.88f).roundToInt()) {
                     flushPage()
                 }
             }
             is RenderBlock.TextBlock -> {
+                lastSeenParaIdx = block.paragraphIndex
                 val effSp = if (block.isHeading) {
                     fontSizeSp + when (block.headingLevel) {
                         1 -> 5f
@@ -2095,15 +2261,22 @@ private fun paginateBlocksMeasured(
                         else -> 1.5f
                     }
                 } else fontSizeSp
+                val effWeight = if (block.isHeading) {
+                    (fontWeight + 150).coerceIn(
+                        ReaderPreferences.MIN_FONT_WEIGHT,
+                        ReaderPreferences.MAX_FONT_WEIGHT
+                    )
+                } else {
+                    fontWeight.coerceIn(
+                        ReaderPreferences.MIN_FONT_WEIGHT,
+                        ReaderPreferences.MAX_FONT_WEIGHT
+                    )
+                }
                 val style = baseBodyStyle.copy(
                     fontSize = effSp.sp,
                     lineHeight = (effSp * lineHeightMult).sp,
-                    fontWeight = when {
-                        block.isHeading -> FontWeight.Bold
-                        boldText -> FontWeight.SemiBold
-                        else -> FontWeight.Normal
-                    },
-                    fontFamily = fontFamily,
+                    fontWeight = FontWeight(effWeight),
+                    fontFamily = resolvedFont.fontFamily,
                     textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start
                 )
                 val readyTranslation = if (translationMode == ReaderTranslationViewMode.ORIGINAL || block.entries.isEmpty()) {
@@ -2132,10 +2305,12 @@ private fun paginateBlocksMeasured(
                             }
                             val placedGap = if (curBlocks.isEmpty()) 0 else blockGapPx
                             if (firstParaIdx < 0) firstParaIdx = block.paragraphIndex
+                            if (firstBlockIdx < 0) firstBlockIdx = blockIdx
                             curBlocks.add(block)
                             usedHeightPx += placedGap + totalH
                         } else {
                             appendSplitSlices(
+                                blockIdx = blockIdx,
                                 sourceBlock = block,
                                 fullText = readyTranslation,
                                 style = style,
@@ -2164,11 +2339,13 @@ private fun paginateBlocksMeasured(
                             }
                             val placedGap = if (curBlocks.isEmpty()) 0 else blockGapPx
                             if (firstParaIdx < 0) firstParaIdx = block.paragraphIndex
+                            if (firstBlockIdx < 0) firstBlockIdx = blockIdx
                             curBlocks.add(block)
                             usedHeightPx += placedGap + totalH
                         } else {
                             // Oversized bilingual paragraph: split original then translation cleanly so non-scrollable spread pages never clip
                             appendSplitSlices(
+                                blockIdx = blockIdx,
                                 sourceBlock = block,
                                 fullText = block.text,
                                 style = style,
@@ -2178,6 +2355,7 @@ private fun paginateBlocksMeasured(
                                 baseOffset = 0
                             )
                             appendSplitSlices(
+                                blockIdx = blockIdx,
                                 sourceBlock = block,
                                 fullText = readyTranslation,
                                 style = style,
@@ -2190,6 +2368,7 @@ private fun paginateBlocksMeasured(
                     }
                     else -> {
                         appendSplitSlices(
+                            blockIdx = blockIdx,
                             sourceBlock = block,
                             fullText = block.text,
                             style = style,
@@ -2236,10 +2415,10 @@ private fun DocumentParagraph(
     theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
-    onTap: () -> Unit
+    onTap: (() -> Unit)?
 ) {
     val highlightBg = theme.accent.copy(alpha = 0.36f)
     val annotated = remember(paragraph, highlightQuery, highlightBg) {
@@ -2272,19 +2451,25 @@ private fun DocumentParagraph(
         fontSizeSp.sp
     }
     val effectiveLineHeight = (effectiveSize.value * lineHeightMult).sp
-    val effectiveWeight = when {
-        isHeading -> FontWeight.Bold
-        boldText -> FontWeight.SemiBold
-        else -> FontWeight.Normal
+    val effectiveWeightValue = if (isHeading) {
+        (fontWeight + 150).coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+    } else {
+        fontWeight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
     }
     val textAlign = if (justifyText && !isHeading) TextAlign.Justify else TextAlign.Start
 
-    // 统一排版样式：原文与译文完全共享字号、字体族（含霞鹜文楷与自定义 TTF）、行距、粗体与对齐设置
+    // 统一排版样式：原文与译文完全共享字号、字体族（含霞鹜文楷与自定义 TTF）、自定义字重、行距与对齐设置
     val primaryStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = effectiveSize,
         lineHeight = effectiveLineHeight,
-        fontFamily = fontFamily,
-        fontWeight = effectiveWeight,
+        fontFamily = resolvedFont.fontFamily,
+        fontWeight = FontWeight(effectiveWeightValue),
         textAlign = textAlign,
         color = theme.text
     )
@@ -2297,21 +2482,27 @@ private fun DocumentParagraph(
     val hideOriginalForTranslationOnly = (translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY &&
         translatedText.isNotEmpty()) || paragraph.isEmpty()
 
-    Column(
-        modifier = Modifier
+    val containerModifier = if (onTap != null) {
+        Modifier
             .fillMaxWidth()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onTap
             )
-    ) {
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    Column(modifier = containerModifier) {
         SelectionContainer {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (!hideOriginalForTranslationOnly) {
-                    Text(
+                    WeightedReaderText(
                         text = annotated,
                         style = primaryStyle,
+                        resolvedFont = resolvedFont,
+                        targetWeight = effectiveWeightValue,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -2328,9 +2519,11 @@ private fun DocumentParagraph(
                             if (!hideOriginalForTranslationOnly) {
                                 Spacer(Modifier.height(6.dp))
                             }
-                            Text(
+                            WeightedReaderText(
                                 text = annotatedTranslated,
                                 style = if (translationMode == ReaderTranslationViewMode.TRANSLATION_ONLY) primaryStyle else bilingualTranslationStyle,
+                                resolvedFont = resolvedFont,
+                                targetWeight = effectiveWeightValue,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -2339,7 +2532,7 @@ private fun DocumentParagraph(
                             Text(
                                 text = com.furay.app.translate.ui.translationErrorText(failure),
                                 fontSize = 11.sp,
-                                fontFamily = fontFamily,
+                                fontFamily = resolvedFont.fontFamily,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }

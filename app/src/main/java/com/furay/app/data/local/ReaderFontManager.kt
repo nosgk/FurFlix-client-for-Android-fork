@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,15 +33,30 @@ data class ReaderFontItem(
     val fileName: String? = null
 )
 
-/** Persisted reader-wide typography, layout, translation display, line-guide, and speed-reading preferences. */
+/**
+ * Resolved typeface + OpenType weight capability metadata so custom font weight (100..900)
+ * renders genuinely on system fonts, variable `.ttf`/`.otf` fonts, AND static single-weight
+ * `.ttf`/`.otf` fonts (including bundled `LXGWWenKai-Medium.ttf`).
+ */
+data class ResolvedReaderFont(
+    val fontFamily: FontFamily,
+    val isStaticFileFont: Boolean = false,
+    val nativeWeight: Int = ReaderPreferences.DEFAULT_FONT_WEIGHT,
+    val isVariableFont: Boolean = false
+)
+
+/** Persisted reader-wide typography, 4-side margins, layout, translation, line-guide, and speed-reading preferences. */
 data class ReaderPreferences(
     val themeName: String = "FOCUS",
     val layoutModeName: String = "PAGED",
     val fontId: String = ReaderFontManager.FONT_LXGW_WENKAI,
     val fontSizeSp: Float = 18f,
+    val fontWeight: Int = DEFAULT_FONT_WEIGHT,
     val lineHeightMult: Float = 1.65f,
-    val horizontalMarginDp: Float = 22f,
-    val boldText: Boolean = false,
+    val marginTopDp: Float = DEFAULT_MARGIN_VERTICAL_DP,
+    val marginBottomDp: Float = DEFAULT_MARGIN_VERTICAL_DP,
+    val marginLeftDp: Float = DEFAULT_MARGIN_HORIZONTAL_DP,
+    val marginRightDp: Float = DEFAULT_MARGIN_HORIZONTAL_DP,
     val justifyText: Boolean = false,
     val translationViewMode: String = "BILINGUAL",
     val fastReadWpm: Int = 320,
@@ -53,6 +69,14 @@ data class ReaderPreferences(
 ) {
     companion object {
         const val DEFAULT_HIGHLIGHT_COLOR_ARGB: Long = 0xFF0A84FFL
+        const val MIN_FONT_WEIGHT: Int = 100
+        const val MAX_FONT_WEIGHT: Int = 900
+        const val DEFAULT_FONT_WEIGHT: Int = 400
+        const val MIN_MARGIN_VERTICAL_DP: Float = 0f
+        const val MIN_MARGIN_HORIZONTAL_DP: Float = 4f
+        const val MAX_MARGIN_DP: Float = 64f
+        const val DEFAULT_MARGIN_VERTICAL_DP: Float = 14f
+        const val DEFAULT_MARGIN_HORIZONTAL_DP: Float = 22f
     }
 }
 
@@ -78,8 +102,13 @@ object ReaderFontManager {
     private val KEY_LAYOUT = stringPreferencesKey("doc_reader_layout_v2")
     private val KEY_FONT_ID = stringPreferencesKey("doc_reader_font_id_v2")
     private val KEY_FONT_SIZE = floatPreferencesKey("doc_reader_font_size_v2")
+    private val KEY_FONT_WEIGHT = intPreferencesKey("doc_reader_font_weight_v3")
     private val KEY_LINE_HEIGHT = floatPreferencesKey("doc_reader_line_height_v2")
     private val KEY_MARGIN_DP = floatPreferencesKey("doc_reader_margin_dp_v2")
+    private val KEY_MARGIN_TOP_DP = floatPreferencesKey("doc_reader_margin_top_dp_v3")
+    private val KEY_MARGIN_BOTTOM_DP = floatPreferencesKey("doc_reader_margin_bottom_dp_v3")
+    private val KEY_MARGIN_LEFT_DP = floatPreferencesKey("doc_reader_margin_left_dp_v3")
+    private val KEY_MARGIN_RIGHT_DP = floatPreferencesKey("doc_reader_margin_right_dp_v3")
     private val KEY_BOLD = booleanPreferencesKey("doc_reader_bold_v2")
     private val KEY_JUSTIFY = booleanPreferencesKey("doc_reader_justify_v2")
     private val KEY_TRANS_MODE = stringPreferencesKey("doc_reader_trans_mode_v2")
@@ -91,19 +120,72 @@ object ReaderFontManager {
     private val KEY_LINE_GUIDE_STEP_MS = intPreferencesKey("doc_reader_line_guide_step_ms_v2")
     private val KEY_ASSIST_DOUBLE_PAGE = booleanPreferencesKey("doc_reader_assist_double_page_v1")
 
+    internal data class FontFileMetrics(
+        val isVariableWeight: Boolean,
+        val nativeWeight: Int
+    )
+
     private val familyCache = ConcurrentHashMap<String, FontFamily>()
+    private val metricsCache = ConcurrentHashMap<String, FontFileMetrics>()
     private val bundledFontLock = Any()
+
+    /**
+     * Computes the vector stroke width ratio (relative to font size in px) used to smoothly embolden
+     * single-weight static `.ttf`/`.otf` fonts when [targetWeight] exceeds [nativeWeight].
+     */
+    fun computeStaticFontStrokeRatio(targetWeight: Int, nativeWeight: Int): Float {
+        val clampedTarget = targetWeight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+        val clampedNative = nativeWeight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+        val delta = clampedTarget - clampedNative
+        if (delta <= 0) return 0f
+        return ((delta.toFloat() / 400f).coerceIn(0f, 1.25f)) * 0.062f
+    }
+
+    /**
+     * Computes a gentle optical ink lightness multiplier when [targetWeight] is lighter than a static
+     * font's [nativeWeight], giving clear visual differentiation down to Thin (100) while keeping text crisp.
+     */
+    fun computeStaticFontInkAlpha(targetWeight: Int, nativeWeight: Int): Float {
+        val clampedTarget = targetWeight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+        val clampedNative = nativeWeight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+        val delta = clampedNative - clampedTarget
+        if (delta <= 0) return 1f
+        return 1f - ((delta.toFloat() / 400f).coerceIn(0f, 1f)) * 0.22f
+    }
 
     fun preferencesFlow(context: Context): Flow<ReaderPreferences> =
         context.applicationContext.dataStore.data.map { p ->
+            val legacyHorizontal = (p[KEY_MARGIN_DP] ?: ReaderPreferences.DEFAULT_MARGIN_HORIZONTAL_DP)
+                .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP)
+            val resolvedWeight = (p[KEY_FONT_WEIGHT] ?: if (p[KEY_BOLD] == true) 700 else ReaderPreferences.DEFAULT_FONT_WEIGHT)
+                .coerceIn(ReaderPreferences.MIN_FONT_WEIGHT, ReaderPreferences.MAX_FONT_WEIGHT)
             ReaderPreferences(
                 themeName = p[KEY_THEME] ?: "FOCUS",
                 layoutModeName = p[KEY_LAYOUT] ?: "PAGED",
                 fontId = p[KEY_FONT_ID] ?: FONT_LXGW_WENKAI,
                 fontSizeSp = (p[KEY_FONT_SIZE] ?: 18f).coerceIn(13f, 30f),
+                fontWeight = resolvedWeight,
                 lineHeightMult = (p[KEY_LINE_HEIGHT] ?: 1.65f).coerceIn(1.25f, 2.2f),
-                horizontalMarginDp = (p[KEY_MARGIN_DP] ?: 22f).coerceIn(12f, 44f),
-                boldText = p[KEY_BOLD] ?: false,
+                marginTopDp = (p[KEY_MARGIN_TOP_DP] ?: ReaderPreferences.DEFAULT_MARGIN_VERTICAL_DP)
+                    .coerceIn(ReaderPreferences.MIN_MARGIN_VERTICAL_DP, ReaderPreferences.MAX_MARGIN_DP),
+                marginBottomDp = (p[KEY_MARGIN_BOTTOM_DP] ?: ReaderPreferences.DEFAULT_MARGIN_VERTICAL_DP)
+                    .coerceIn(ReaderPreferences.MIN_MARGIN_VERTICAL_DP, ReaderPreferences.MAX_MARGIN_DP),
+                marginLeftDp = (p[KEY_MARGIN_LEFT_DP] ?: legacyHorizontal)
+                    .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP),
+                marginRightDp = (p[KEY_MARGIN_RIGHT_DP] ?: legacyHorizontal)
+                    .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP),
                 justifyText = p[KEY_JUSTIFY] ?: false,
                 translationViewMode = p[KEY_TRANS_MODE] ?: "BILINGUAL",
                 fastReadWpm = (p[KEY_FAST_WPM] ?: 320).coerceIn(120, 800),
@@ -118,14 +200,40 @@ object ReaderFontManager {
         }.distinctUntilChanged()
 
     suspend fun savePreferences(context: Context, prefs: ReaderPreferences) {
+        val clampedWeight = prefs.fontWeight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+        val clampedTop = prefs.marginTopDp.coerceIn(
+            ReaderPreferences.MIN_MARGIN_VERTICAL_DP,
+            ReaderPreferences.MAX_MARGIN_DP
+        )
+        val clampedBottom = prefs.marginBottomDp.coerceIn(
+            ReaderPreferences.MIN_MARGIN_VERTICAL_DP,
+            ReaderPreferences.MAX_MARGIN_DP
+        )
+        val clampedLeft = prefs.marginLeftDp.coerceIn(
+            ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP,
+            ReaderPreferences.MAX_MARGIN_DP
+        )
+        val clampedRight = prefs.marginRightDp.coerceIn(
+            ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP,
+            ReaderPreferences.MAX_MARGIN_DP
+        )
         context.applicationContext.dataStore.edit { p ->
             p[KEY_THEME] = prefs.themeName
             p[KEY_LAYOUT] = prefs.layoutModeName
             p[KEY_FONT_ID] = prefs.fontId
             p[KEY_FONT_SIZE] = prefs.fontSizeSp.coerceIn(13f, 30f)
+            p[KEY_FONT_WEIGHT] = clampedWeight
+            p[KEY_BOLD] = clampedWeight >= 600
             p[KEY_LINE_HEIGHT] = prefs.lineHeightMult.coerceIn(1.25f, 2.2f)
-            p[KEY_MARGIN_DP] = prefs.horizontalMarginDp.coerceIn(12f, 44f)
-            p[KEY_BOLD] = prefs.boldText
+            p[KEY_MARGIN_TOP_DP] = clampedTop
+            p[KEY_MARGIN_BOTTOM_DP] = clampedBottom
+            p[KEY_MARGIN_LEFT_DP] = clampedLeft
+            p[KEY_MARGIN_RIGHT_DP] = clampedRight
+            p[KEY_MARGIN_DP] = ((clampedLeft + clampedRight) / 2f)
+                .coerceIn(ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP, ReaderPreferences.MAX_MARGIN_DP)
             p[KEY_JUSTIFY] = prefs.justifyText
             p[KEY_TRANS_MODE] = prefs.translationViewMode
             p[KEY_FAST_WPM] = prefs.fastReadWpm.coerceIn(120, 800)
@@ -164,31 +272,182 @@ object ReaderFontManager {
         }
     }
 
-    /** Resolves a [fontId] into a Compose [FontFamily] with in-memory caching and safe fallback. */
-    fun resolveFontFamily(context: Context, fontId: String): FontFamily {
-        familyCache[fontId]?.let { return it }
-        val resolved = when {
-            fontId == FONT_LXGW_WENKAI -> loadBundledLxgw(context) ?: FontFamily.Serif
-            fontId == FONT_SERIF -> FontFamily.Serif
-            fontId == FONT_SANS -> FontFamily.SansSerif
-            fontId == FONT_MONO -> FontFamily.Monospace
+    /** Resolves a [fontId] into a Compose [FontFamily] (preview/default weight). */
+    fun resolveFontFamily(context: Context, fontId: String): FontFamily =
+        resolveFont(context, fontId, ReaderPreferences.DEFAULT_FONT_WEIGHT).fontFamily
+
+    /**
+     * Resolves a [fontId] + custom [weight] (100..900) into a [ResolvedReaderFont]:
+     * - Variable `.ttf`/`.otf` fonts (containing OpenType `fvar` `wght` axis) build a true native
+     *   variable [Typeface] via [Typeface.Builder.setFontVariationSettings];
+     * - Static `.ttf`/`.otf` fonts (including bundled `LXGWWenKai-Medium.ttf`) expose their parsed
+     *   OS/2 `usWeightClass` so the reader applies smooth continuous vector weight reinforcement;
+     * - System families delegate natively to Compose/Android `FontWeight(weight)`.
+     */
+    fun resolveFont(
+        context: Context,
+        fontId: String,
+        weight: Int = ReaderPreferences.DEFAULT_FONT_WEIGHT
+    ): ResolvedReaderFont {
+        val clampedWeight = weight.coerceIn(
+            ReaderPreferences.MIN_FONT_WEIGHT,
+            ReaderPreferences.MAX_FONT_WEIGHT
+        )
+        return when {
+            fontId == FONT_SERIF -> ResolvedReaderFont(FontFamily.Serif)
+            fontId == FONT_SANS -> ResolvedReaderFont(FontFamily.SansSerif)
+            fontId == FONT_MONO -> ResolvedReaderFont(FontFamily.Monospace)
+            fontId == FONT_LXGW_WENKAI -> {
+                val file = ensureBundledLxgwExtracted(context)
+                if (file != null) {
+                    resolveFileFont(fontId, file, clampedWeight)
+                } else {
+                    ResolvedReaderFont(FontFamily.Serif)
+                }
+            }
             fontId.startsWith(CUSTOM_PREFIX) -> {
                 val name = fontId.removePrefix(CUSTOM_PREFIX)
                 val file = File(customFontsDir(context), name)
                 if (file.isFile && file.length() > 1024) {
-                    runCatching { FontFamily(Typeface.createFromFile(file)) }.getOrNull()
+                    resolveFileFont(fontId, file, clampedWeight)
                 } else {
-                    null
+                    val fallbackFile = ensureBundledLxgwExtracted(context)
+                    if (fallbackFile != null) {
+                        resolveFileFont(FONT_LXGW_WENKAI, fallbackFile, clampedWeight)
+                    } else {
+                        ResolvedReaderFont(FontFamily.SansSerif)
+                    }
                 }
             }
-            else -> null
-        } ?: (loadBundledLxgw(context) ?: FontFamily.SansSerif)
-
-        if (fontId == FONT_LXGW_WENKAI || fontId.startsWith(CUSTOM_PREFIX)) {
-            familyCache[fontId] = resolved
+            else -> {
+                val fallbackFile = ensureBundledLxgwExtracted(context)
+                if (fallbackFile != null) {
+                    resolveFileFont(FONT_LXGW_WENKAI, fallbackFile, clampedWeight)
+                } else {
+                    ResolvedReaderFont(FontFamily.SansSerif)
+                }
+            }
         }
-        return resolved
     }
+
+    private fun resolveFileFont(
+        fontId: String,
+        file: File,
+        clampedWeight: Int
+    ): ResolvedReaderFont {
+        val metrics = metricsCache.getOrPut(file.absolutePath) { inspectFontMetrics(file) }
+        if (metrics.isVariableWeight) {
+            val cacheKey = "$fontId:var:$clampedWeight"
+            val family = familyCache.getOrPut(cacheKey) {
+                runCatching {
+                    val tf = Typeface.Builder(file)
+                        .setFontVariationSettings("'wght' $clampedWeight")
+                        .build()
+                    FontFamily(tf)
+                }.getOrElse {
+                    runCatching { FontFamily(Typeface.createFromFile(file)) }
+                        .getOrDefault(FontFamily.SansSerif)
+                }
+            }
+            return ResolvedReaderFont(
+                fontFamily = family,
+                isStaticFileFont = false,
+                nativeWeight = clampedWeight,
+                isVariableFont = true
+            )
+        }
+
+        val family = familyCache.getOrPut(fontId) {
+            runCatching { FontFamily(Typeface.createFromFile(file)) }
+                .getOrDefault(FontFamily.SansSerif)
+        }
+        return ResolvedReaderFont(
+            fontFamily = family,
+            isStaticFileFont = true,
+            nativeWeight = metrics.nativeWeight,
+            isVariableFont = false
+        )
+    }
+
+    /**
+     * Reads the OpenType/TrueType SFNT table directory (zero native allocations) to detect:
+     * 1) Whether an `fvar` table containing a `wght` axis exists (true variable font);
+     * 2) The font's native OS/2 `usWeightClass` (e.g. 500 for `LXGWWenKai-Medium.ttf`, 400 default).
+     */
+    internal fun inspectFontMetrics(file: File): FontFileMetrics = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            if (raf.length() < 12L) return@runCatching FontFileMetrics(false, 400)
+            val sfntTag = raf.readInt()
+            // TTC font collection ('ttcf'): follow first font offset
+            val tableStartOffset = if (sfntTag == 0x74746366) {
+                if (raf.length() < 16L) return@runCatching FontFileMetrics(false, 400)
+                raf.seek(12L)
+                raf.readInt().toLong() and 0xFFFFFFFFL
+            } else {
+                0L
+            }
+            raf.seek(tableStartOffset)
+            if (tableStartOffset + 12L > raf.length()) return@runCatching FontFileMetrics(false, 400)
+            raf.readInt() // sfntVersion
+            val numTables = raf.readUnsignedShort()
+            raf.skipBytes(6) // searchRange, entrySelector, rangeShift
+
+            var os2Offset = -1L
+            var os2Length = 0L
+            var fvarOffset = -1L
+            var fvarLength = 0L
+            val tagBuf = ByteArray(4)
+            for (i in 0 until numTables.coerceAtMost(128)) {
+                if (raf.filePointer + 16L > raf.length()) break
+                raf.readFully(tagBuf)
+                val tag = String(tagBuf, Charsets.US_ASCII)
+                raf.skipBytes(4) // checksum
+                val offset = raf.readInt().toLong() and 0xFFFFFFFFL
+                val length = raf.readInt().toLong() and 0xFFFFFFFFL
+                when (tag) {
+                    "OS/2" -> {
+                        os2Offset = offset
+                        os2Length = length
+                    }
+                    "fvar" -> {
+                        fvarOffset = offset
+                        fvarLength = length
+                    }
+                }
+            }
+
+            var nativeWeight = 400
+            if (os2Offset >= 0 && os2Length >= 6 && os2Offset + 6L <= raf.length()) {
+                raf.seek(os2Offset + 4L)
+                val rawWeight = raf.readUnsignedShort()
+                if (rawWeight in 100..900) {
+                    nativeWeight = rawWeight
+                }
+            }
+
+            var isVarWght = false
+            if (fvarOffset >= 0 && fvarLength >= 16 && fvarOffset + 16L <= raf.length()) {
+                raf.seek(fvarOffset + 4L)
+                val axesArrayOffset = raf.readUnsignedShort()
+                raf.skipBytes(2) // reserved
+                val axisCount = raf.readUnsignedShort()
+                val axisSize = raf.readUnsignedShort().coerceAtLeast(20)
+                val axesStart = fvarOffset + axesArrayOffset
+                for (a in 0 until axisCount.coerceAtMost(32)) {
+                    val pos = axesStart + a.toLong() * axisSize
+                    if (pos + 4L > raf.length()) break
+                    raf.seek(pos)
+                    raf.readFully(tagBuf)
+                    if (String(tagBuf, Charsets.US_ASCII) == "wght") {
+                        isVarWght = true
+                        break
+                    }
+                }
+            }
+
+            FontFileMetrics(isVariableWeight = isVarWght, nativeWeight = nativeWeight)
+        }
+    }.getOrDefault(FontFileMetrics(false, 400))
 
     private fun ensureBundledLxgwExtracted(context: Context): File? {
         val target = File(customFontsDir(context), BUNDLED_LXGW_EXTRACTED_NAME)
@@ -230,14 +489,6 @@ object ReaderFontManager {
             }
         }
     }
-
-    private fun loadBundledLxgw(context: Context): FontFamily? = runCatching {
-        val file = ensureBundledLxgwExtracted(context) ?: return null
-        val tf = Typeface.createFromFile(file)
-        FontFamily(tf)
-    }.onFailure { e ->
-        AppLog.warning("ReaderFont", "Bundled LXGWWenKai load failed: ${e.message}")
-    }.getOrNull()
 
     /**
      * Copies a user-picked `.ttf`/`.otf`/`.ttc` document from SAF into private storage after
@@ -293,6 +544,8 @@ object ReaderFontManager {
                         tmpFile.delete()
                     }
                     val id = CUSTOM_PREFIX + destFile.name
+                    familyCache.keys.removeAll { it == id || it.startsWith("$id:") }
+                    metricsCache.remove(destFile.absolutePath)
                     familyCache[id] = FontFamily(tf)
                     ReaderFontItem(
                         id = id,
@@ -310,8 +563,9 @@ object ReaderFontManager {
         withContext(Dispatchers.IO) {
             if (!fontId.startsWith(CUSTOM_PREFIX)) return@withContext false
             val fileName = fontId.removePrefix(CUSTOM_PREFIX)
-            familyCache.remove(fontId)
+            familyCache.keys.removeAll { it == fontId || it.startsWith("$fontId:") }
             val file = File(customFontsDir(context), fileName)
+            metricsCache.remove(file.absolutePath)
             file.exists() && file.delete()
         }
 

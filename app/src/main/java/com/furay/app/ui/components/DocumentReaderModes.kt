@@ -57,7 +57,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FormatAlignJustify
-import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -127,6 +126,7 @@ import com.furay.app.R
 import com.furay.app.data.local.ReaderFontItem
 import com.furay.app.data.local.ReaderFontManager
 import com.furay.app.data.local.ReaderPreferences
+import com.furay.app.data.local.ResolvedReaderFont
 import com.furay.app.translate.data.TranslationUiPrefs
 import com.furay.app.translate.ui.TranslationEntry
 import com.furay.app.translate.ui.TranslationUiState
@@ -307,13 +307,17 @@ internal sealed class RenderBlock {
     data class ImageBlock(
         val bytes: ByteArray? = null,
         val url: String? = null,
-        val caption: String = ""
+        val caption: String = "",
+        val intrinsicWidth: Int = 0,
+        val intrinsicHeight: Int = 0,
+        val mediaIndex: Int = 0
     ) : RenderBlock()
 }
 
 internal data class ReaderPage(
     val blocks: List<RenderBlock>,
-    val firstParagraphIndex: Int
+    val firstParagraphIndex: Int,
+    val firstBlockIndex: Int = 0
 )
 
 /**
@@ -426,15 +430,21 @@ private fun AssistSpreadBookFrame(
     leftFooter: String,
     rightFooter: String,
     theme: AppleBooksTheme,
-    outerMarginDp: Dp,
-    bottomPaddingDp: Dp = 10.dp,
+    marginTopDp: Dp,
+    marginBottomDp: Dp,
+    marginLeftDp: Dp,
+    marginRightDp: Dp,
     modifier: Modifier = Modifier,
+    bottomExtraInsetDp: Dp = 0.dp,
     leftContent: @Composable () -> Unit,
     rightContent: @Composable () -> Unit
 ) {
     val spineDark = if (theme.isDark) Color.Black.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.11f)
     val spineMid = if (theme.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.35f)
-    val effectiveOuter = outerMarginDp.coerceIn(8.dp, 22.dp)
+    val effectiveLeft = marginLeftDp.coerceIn(4.dp, 40.dp)
+    val effectiveRight = marginRightDp.coerceIn(4.dp, 40.dp)
+    val effectiveTop = marginTopDp.coerceIn(0.dp, 48.dp)
+    val effectiveBottom = marginBottomDp.coerceIn(0.dp, 48.dp) + bottomExtraInsetDp
     val innerGutter = 10.dp
 
     Row(modifier = modifier.fillMaxSize()) {
@@ -443,7 +453,7 @@ private fun AssistSpreadBookFrame(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = effectiveOuter, end = innerGutter, top = 8.dp, bottom = bottomPaddingDp)
+                .padding(start = effectiveLeft, end = innerGutter, top = effectiveTop, bottom = effectiveBottom)
         ) {
             Text(
                 text = leftHeader,
@@ -492,7 +502,7 @@ private fun AssistSpreadBookFrame(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = innerGutter, end = effectiveOuter, top = 8.dp, bottom = bottomPaddingDp)
+                .padding(start = innerGutter, end = effectiveRight, top = effectiveTop, bottom = effectiveBottom)
         ) {
             Text(
                 text = rightHeader,
@@ -551,17 +561,24 @@ internal fun DoublePageSpreadView(
     theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
-    outerMarginDp: Dp,
+    marginTopDp: Dp,
+    marginBottomDp: Dp,
+    marginLeftDp: Dp,
+    marginRightDp: Dp,
+    totalMediaCount: Int = 0,
     maxImageHeightDp: Dp = 460.dp,
-    onTapText: () -> Unit,
+    onTapText: (() -> Unit)? = null,
     onTapImage: (RenderBlock.ImageBlock) -> Unit
 ) {
     val spineDark = if (theme.isDark) Color.Black.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.11f)
     val spineMid = if (theme.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.35f)
-    val effectiveOuter = outerMarginDp.coerceIn(10.dp, 26.dp)
+    val effectiveLeft = marginLeftDp.coerceIn(4.dp, 48.dp)
+    val effectiveRight = marginRightDp.coerceIn(4.dp, 48.dp)
+    val effectiveTop = marginTopDp.coerceIn(0.dp, 64.dp)
+    val effectiveBottom = marginBottomDp.coerceIn(0.dp, 64.dp)
     val innerGutter = 12.dp
 
     Row(modifier = Modifier.fillMaxSize()) {
@@ -570,7 +587,7 @@ internal fun DoublePageSpreadView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = effectiveOuter, end = innerGutter, top = 10.dp, bottom = 10.dp)
+                .padding(start = effectiveLeft, end = innerGutter, top = effectiveTop, bottom = effectiveBottom)
         ) {
             Text(
                 text = bookTitle,
@@ -596,11 +613,12 @@ internal fun DoublePageSpreadView(
                         theme = theme,
                         fontSizeSp = fontSizeSp,
                         lineHeightMult = lineHeightMult,
-                        fontFamily = fontFamily,
-                        boldText = boldText,
+                        resolvedFont = resolvedFont,
+                        fontWeight = fontWeight,
                         justifyText = justifyText,
                         onTapText = onTapText,
                         onTapImage = onTapImage,
+                        totalMediaCount = totalMediaCount,
                         maxImageHeightDp = maxImageHeightDp
                     )
                 }
@@ -634,7 +652,7 @@ internal fun DoublePageSpreadView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = innerGutter, end = effectiveOuter, top = 10.dp, bottom = 10.dp)
+                .padding(start = innerGutter, end = effectiveRight, top = effectiveTop, bottom = effectiveBottom)
         ) {
             Text(
                 text = chapterSubtitle.orEmpty().ifBlank { bookTitle },
@@ -663,11 +681,12 @@ internal fun DoublePageSpreadView(
                         theme = theme,
                         fontSizeSp = fontSizeSp,
                         lineHeightMult = lineHeightMult,
-                        fontFamily = fontFamily,
-                        boldText = boldText,
+                        resolvedFont = resolvedFont,
+                        fontWeight = fontWeight,
                         justifyText = justifyText,
                         onTapText = onTapText,
                         onTapImage = onTapImage,
+                        totalMediaCount = totalMediaCount,
                         maxImageHeightDp = maxImageHeightDp
                     )
                 }
@@ -707,19 +726,22 @@ internal fun AppleBooksParagraphModeView(
     theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
-    horizontalMarginDp: Dp,
+    marginTopDp: Dp,
+    marginBottomDp: Dp,
+    marginLeftDp: Dp,
+    marginRightDp: Dp,
     onFocusedParagraphChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
     onTapImage: (RenderBlock.ImageBlock) -> Unit,
+    totalMediaCount: Int = 0,
     pages: List<ReaderPage> = emptyList(),
     doublePageSpread: Boolean = false,
     onDoublePageSpreadChange: ((Boolean) -> Unit)? = null,
     bookTitle: String = "",
     chapterSubtitle: String? = null,
-    outerMarginDp: Dp = 14.dp,
     spreadFontSizeSp: Float = fontSizeSp,
     maxImageHeightDp: Dp = 460.dp
 ) {
@@ -879,8 +901,8 @@ internal fun AppleBooksParagraphModeView(
                                         theme = theme,
                                         fontSizeSp = if (isFocused) spreadFontSizeSp + 0.3f else spreadFontSizeSp,
                                         lineHeightMult = lineHeightMult,
-                                        fontFamily = fontFamily,
-                                        boldText = boldText,
+                                        resolvedFont = resolvedFont,
+                                        fontWeight = fontWeight,
                                         justifyText = justifyText,
                                         onTapText = {
                                             if (slot != null && slot.flatIdx != safeSpreadPos) {
@@ -890,6 +912,7 @@ internal fun AppleBooksParagraphModeView(
                                             }
                                         },
                                         onTapImage = onTapImage,
+                                        totalMediaCount = totalMediaCount,
                                         maxImageHeightDp = maxImageHeightDp
                                     )
                                 }
@@ -904,8 +927,11 @@ internal fun AppleBooksParagraphModeView(
                     leftFooter = "${lIdx + 1}",
                     rightFooter = rightFooter,
                     theme = theme,
-                    outerMarginDp = outerMarginDp,
-                    bottomPaddingDp = 76.dp,
+                    marginTopDp = marginTopDp,
+                    marginBottomDp = marginBottomDp,
+                    marginLeftDp = marginLeftDp,
+                    marginRightDp = marginRightDp,
+                    bottomExtraInsetDp = 66.dp,
                     leftContent = { SpreadPageBlocks(lIdx, leftPage) },
                     rightContent = { SpreadPageBlocks(rIdx, rightPage) }
                 )
@@ -915,10 +941,10 @@ internal fun AppleBooksParagraphModeView(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = horizontalMarginDp,
-                    end = horizontalMarginDp,
-                    top = 36.dp,
-                    bottom = 116.dp
+                    start = marginLeftDp,
+                    end = marginRightDp,
+                    top = marginTopDp + 22.dp,
+                    bottom = marginBottomDp + 102.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
@@ -990,8 +1016,8 @@ internal fun AppleBooksParagraphModeView(
                                 theme = theme,
                                 fontSizeSp = if (isFocused) fontSizeSp + 0.5f else fontSizeSp,
                                 lineHeightMult = lineHeightMult,
-                                fontFamily = fontFamily,
-                                boldText = boldText,
+                                resolvedFont = resolvedFont,
+                                fontWeight = fontWeight,
                                 justifyText = justifyText,
                                 onTapText = {
                                     if (textPos >= 0 && textPos != safeFocusedPos) {
@@ -1000,7 +1026,8 @@ internal fun AppleBooksParagraphModeView(
                                         onToggleControls()
                                     }
                                 },
-                                onTapImage = onTapImage
+                                onTapImage = onTapImage,
+                                totalMediaCount = totalMediaCount
                             )
                         }
                     }
@@ -1125,10 +1152,13 @@ internal fun AppleBooksLineGuideView(
     theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
-    horizontalMarginDp: Dp,
+    marginTopDp: Dp,
+    marginBottomDp: Dp,
+    marginLeftDp: Dp,
+    marginRightDp: Dp,
     windowLines: Int,
     stepMs: Int,
     highlightColorArgb: Long,
@@ -1140,12 +1170,12 @@ internal fun AppleBooksLineGuideView(
     onFocusedParagraphChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
     onTapImage: (RenderBlock.ImageBlock) -> Unit,
+    totalMediaCount: Int = 0,
     pages: List<ReaderPage> = emptyList(),
     doublePageSpread: Boolean = false,
     onDoublePageSpreadChange: ((Boolean) -> Unit)? = null,
     bookTitle: String = "",
     chapterSubtitle: String? = null,
-    outerMarginDp: Dp = 14.dp,
     spreadFontSizeSp: Float = fontSizeSp,
     maxImageHeightDp: Dp = 460.dp
 ) {
@@ -1195,16 +1225,16 @@ internal fun AppleBooksLineGuideView(
         }
     }
 
-    val lineCounts = remember(renderBlocks, fontSizeSp, lineHeightMult, fontFamily, translationMode, translationEpoch) {
+    val lineCounts = remember(renderBlocks, fontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
         mutableStateMapOf<Int, Int>()
     }
-    val layouts = remember(renderBlocks, fontSizeSp, lineHeightMult, fontFamily, translationMode, translationEpoch) {
+    val layouts = remember(renderBlocks, fontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
         mutableStateMapOf<Int, TextLayoutResult>()
     }
-    val spreadLineCounts = remember(pages, spreadFontSizeSp, lineHeightMult, fontFamily, translationMode, translationEpoch) {
+    val spreadLineCounts = remember(pages, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
         mutableStateMapOf<Int, Int>()
     }
-    val spreadLayouts = remember(pages, spreadFontSizeSp, lineHeightMult, fontFamily, translationMode, translationEpoch) {
+    val spreadLayouts = remember(pages, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, translationMode, translationEpoch) {
         mutableStateMapOf<Int, TextLayoutResult>()
     }
 
@@ -1359,11 +1389,12 @@ internal fun AppleBooksLineGuideView(
                                         theme = theme,
                                         fontSizeSp = spreadFontSizeSp,
                                         lineHeightMult = lineHeightMult,
-                                        fontFamily = fontFamily,
-                                        boldText = boldText,
+                                        resolvedFont = resolvedFont,
+                                        fontWeight = fontWeight,
                                         justifyText = justifyText,
                                         onTapText = onToggleControls,
                                         onTapImage = onTapImage,
+                                        totalMediaCount = totalMediaCount,
                                         maxImageHeightDp = maxImageHeightDp
                                     )
                                 }
@@ -1384,8 +1415,8 @@ internal fun AppleBooksLineGuideView(
                                     blurSurrounding = blurSurrounding,
                                     fontSizeSp = spreadFontSizeSp,
                                     lineHeightMult = lineHeightMult,
-                                    fontFamily = fontFamily,
-                                    boldText = boldText,
+                                    resolvedFont = resolvedFont,
+                                    fontWeight = fontWeight,
                                     justifyText = justifyText,
                                     compactInset = true,
                                     onTextLayout = { result ->
@@ -1420,8 +1451,11 @@ internal fun AppleBooksLineGuideView(
                     leftFooter = "${lIdx + 1}",
                     rightFooter = rightFooter,
                     theme = theme,
-                    outerMarginDp = outerMarginDp,
-                    bottomPaddingDp = 120.dp,
+                    marginTopDp = marginTopDp,
+                    marginBottomDp = marginBottomDp,
+                    marginLeftDp = marginLeftDp,
+                    marginRightDp = marginRightDp,
+                    bottomExtraInsetDp = 110.dp,
                     leftContent = { SpreadLineGuidePage(lIdx, leftPage) },
                     rightContent = { SpreadLineGuidePage(rIdx, rightPage) }
                 )
@@ -1431,10 +1465,10 @@ internal fun AppleBooksLineGuideView(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = horizontalMarginDp,
-                    end = horizontalMarginDp,
-                    top = 28.dp,
-                    bottom = 160.dp
+                    start = marginLeftDp,
+                    end = marginRightDp,
+                    top = marginTopDp + 14.dp,
+                    bottom = marginBottomDp + 146.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -1455,11 +1489,12 @@ internal fun AppleBooksLineGuideView(
                                 theme = theme,
                                 fontSizeSp = fontSizeSp,
                                 lineHeightMult = lineHeightMult,
-                                fontFamily = fontFamily,
-                                boldText = boldText,
+                                resolvedFont = resolvedFont,
+                                fontWeight = fontWeight,
                                 justifyText = justifyText,
                                 onTapText = onToggleControls,
-                                onTapImage = onTapImage
+                                onTapImage = onTapImage,
+                                totalMediaCount = totalMediaCount
                             )
                         }
                     } else if (block is RenderBlock.TextBlock) {
@@ -1478,8 +1513,8 @@ internal fun AppleBooksLineGuideView(
                             blurSurrounding = blurSurrounding,
                             fontSizeSp = fontSizeSp,
                             lineHeightMult = lineHeightMult,
-                            fontFamily = fontFamily,
-                            boldText = boldText,
+                            resolvedFont = resolvedFont,
+                            fontWeight = fontWeight,
                             justifyText = justifyText,
                             compactInset = false,
                             onTextLayout = { result ->
@@ -1741,8 +1776,8 @@ private fun LineGuideParagraphBlock(
     blurSurrounding: Boolean,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     justifyText: Boolean,
     compactInset: Boolean,
     onTextLayout: (TextLayoutResult) -> Unit,
@@ -1804,7 +1839,7 @@ private fun LineGuideParagraphBlock(
         theme.text,
         blurSurrounding,
         highlightColor,
-        boldText,
+        fontWeight,
         block.isHeading
     ) {
         if (!isFocusedPara || paraLayout == null || paraLayout.lineCount == 0) {
@@ -1813,6 +1848,10 @@ private fun LineGuideParagraphBlock(
             val sChar = paraLayout.getLineStart(startLine).coerceIn(0, displayText.length)
             val eChar = paraLayout.getLineEnd(endLine, visibleEnd = true).coerceIn(sChar, displayText.length)
             val dimAlpha = if (blurSurrounding) 0.27f else 0.62f
+            val activeSpanWeight = FontWeight(
+                (if (block.isHeading) fontWeight + 150 else fontWeight + 100)
+                    .coerceIn(ReaderPreferences.MIN_FONT_WEIGHT, ReaderPreferences.MAX_FONT_WEIGHT)
+            )
             buildAnnotatedString {
                 if (sChar > 0) {
                     pushStyle(SpanStyle(color = theme.text.copy(alpha = dimAlpha)))
@@ -1822,7 +1861,7 @@ private fun LineGuideParagraphBlock(
                 pushStyle(
                     SpanStyle(
                         color = theme.text,
-                        fontWeight = if (boldText || block.isHeading) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = activeSpanWeight
                     )
                 )
                 append(displayText.substring(sChar, eChar))
@@ -1890,18 +1929,21 @@ private fun LineGuideParagraphBlock(
                 )
             }
     ) {
-        Text(
+        val effWeight = if (block.isHeading) {
+            (fontWeight + 150).coerceIn(ReaderPreferences.MIN_FONT_WEIGHT, ReaderPreferences.MAX_FONT_WEIGHT)
+        } else {
+            fontWeight
+        }
+        WeightedReaderText(
             text = annotatedText,
-            fontSize = effFontSize.sp,
-            lineHeight = (effFontSize * lineHeightMult).sp,
-            fontFamily = fontFamily,
-            fontWeight = when {
-                block.isHeading -> FontWeight.Bold
-                boldText -> FontWeight.SemiBold
-                else -> FontWeight.Normal
-            },
-            color = theme.text,
-            textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start,
+            style = TextStyle(
+                fontSize = effFontSize.sp,
+                lineHeight = (effFontSize * lineHeightMult).sp,
+                color = theme.text,
+                textAlign = if (justifyText && !block.isHeading) TextAlign.Justify else TextAlign.Start
+            ),
+            resolvedFont = resolvedFont,
+            targetWeight = effWeight,
             onTextLayout = onTextLayout,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1924,8 +1966,8 @@ internal fun AppleBooksFastReadModeView(
     theme: AppleBooksTheme,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
-    boldText: Boolean,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     wpm: Int,
     subStyle: FastReadSubStyle,
     highlightColorArgb: Long,
@@ -1941,7 +1983,10 @@ internal fun AppleBooksFastReadModeView(
     onDoublePageSpreadChange: ((Boolean) -> Unit)? = null,
     bookTitle: String = "",
     chapterSubtitle: String? = null,
-    outerMarginDp: Dp = 14.dp,
+    marginTopDp: Dp = 14.dp,
+    marginBottomDp: Dp = 14.dp,
+    marginLeftDp: Dp = 22.dp,
+    marginRightDp: Dp = 22.dp,
     spreadFontSizeSp: Float = fontSizeSp,
     onChromeHeightMeasured: ((Int) -> Unit)? = null
 ) {
@@ -2031,7 +2076,7 @@ internal fun AppleBooksFastReadModeView(
     }
     val progress = if (tokens.size <= 1) 1f else safeIndex.toFloat() / tokens.lastIndex.toFloat()
     val guidedListState = rememberLazyListState()
-    val guidedLayouts = remember(effectiveParagraphs, fontSizeSp, spreadFontSizeSp, lineHeightMult, fontFamily, useSpread) {
+    val guidedLayouts = remember(effectiveParagraphs, fontSizeSp, spreadFontSizeSp, lineHeightMult, resolvedFont, fontWeight, useSpread) {
         mutableStateMapOf<Int, TextLayoutResult>()
     }
 
@@ -2054,7 +2099,12 @@ internal fun AppleBooksFastReadModeView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = if (useSpread) 8.dp else 18.dp, vertical = 10.dp),
+            .padding(
+                start = if (useSpread) 8.dp else marginLeftDp.coerceIn(4.dp, 48.dp),
+                end = if (useSpread) 8.dp else marginRightDp.coerceIn(4.dp, 48.dp),
+                top = marginTopDp.coerceIn(0.dp, 40.dp),
+                bottom = marginBottomDp.coerceIn(0.dp, 40.dp)
+            ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -2206,7 +2256,7 @@ internal fun AppleBooksFastReadModeView(
                         text = "—",
                         color = theme.secondary,
                         fontSize = 24.sp,
-                        fontFamily = fontFamily
+                        fontFamily = resolvedFont.fontFamily
                     )
                 }
             } else if (activeSubStyle == FastReadSubStyle.RSVP && spreadActive) {
@@ -2223,8 +2273,10 @@ internal fun AppleBooksFastReadModeView(
                     leftFooter = "$wpm WPM",
                     rightFooter = "${activePageIdx + 1}/$totalPages · $pct%",
                     theme = theme,
-                    outerMarginDp = outerMarginDp,
-                    bottomPaddingDp = 6.dp,
+                    marginTopDp = marginTopDp.coerceAtMost(24.dp),
+                    marginBottomDp = 6.dp,
+                    marginLeftDp = marginLeftDp,
+                    marginRightDp = marginRightDp,
                     leftContent = {
                         Box(
                             modifier = Modifier
@@ -2271,16 +2323,20 @@ internal fun AppleBooksFastReadModeView(
                                         if (pivot + 1 < word.length) append(word.substring(pivot + 1))
                                     }
                                 }
-                                Text(
+                                WeightedReaderText(
                                     text = annotatedWord,
-                                    fontSize = (spreadFontSizeSp * 1.75f).coerceIn(22f, 40f).sp,
-                                    fontFamily = fontFamily,
-                                    fontWeight = if (boldText || theme.defaultBoldBoost) FontWeight.Bold else FontWeight.Medium,
-                                    color = theme.text,
-                                    textAlign = TextAlign.Center,
+                                    style = TextStyle(
+                                        fontSize = (spreadFontSizeSp * 1.75f).coerceIn(22f, 40f).sp,
+                                        color = theme.text,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    resolvedFont = resolvedFont,
+                                    targetWeight = maxOf(fontWeight, 500),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
                                 )
 
                                 Spacer(Modifier.height(20.dp))
@@ -2328,7 +2384,8 @@ internal fun AppleBooksFastReadModeView(
                                         blurSurrounding = blurSurrounding,
                                         fontSizeSp = spreadFontSizeSp,
                                         lineHeightMult = lineHeightMult,
-                                        fontFamily = fontFamily,
+                                        resolvedFont = resolvedFont,
+                                        fontWeight = fontWeight,
                                         compactInset = true,
                                         onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
                                         onJumpOrTogglePlay = { targetTok ->
@@ -2393,16 +2450,20 @@ internal fun AppleBooksFastReadModeView(
                                 if (pivot + 1 < word.length) append(word.substring(pivot + 1))
                             }
                         }
-                        Text(
+                        WeightedReaderText(
                             text = annotatedWord,
-                            fontSize = (fontSizeSp * 1.95f).coerceIn(28f, 52f).sp,
-                            fontFamily = fontFamily,
-                            fontWeight = if (boldText || theme.defaultBoldBoost) FontWeight.Bold else FontWeight.Medium,
-                            color = theme.text,
-                            textAlign = TextAlign.Center,
+                            style = TextStyle(
+                                fontSize = (fontSizeSp * 1.95f).coerceIn(28f, 52f).sp,
+                                color = theme.text,
+                                textAlign = TextAlign.Center
+                            ),
+                            resolvedFont = resolvedFont,
+                            targetWeight = maxOf(fontWeight, 500),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
                         )
 
                         Spacer(Modifier.height(26.dp))
@@ -2469,7 +2530,7 @@ internal fun AppleBooksFastReadModeView(
                                     text = contextAnnotated,
                                     fontSize = (fontSizeSp * 0.82f).coerceIn(13f, 18f).sp,
                                     lineHeight = (fontSizeSp * 0.82f * 1.55f).sp,
-                                    fontFamily = fontFamily,
+                                    fontFamily = resolvedFont.fontFamily,
                                     maxLines = 4,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -2526,7 +2587,8 @@ internal fun AppleBooksFastReadModeView(
                                         blurSurrounding = blurSurrounding,
                                         fontSizeSp = spreadFontSizeSp,
                                         lineHeightMult = lineHeightMult,
-                                        fontFamily = fontFamily,
+                                        resolvedFont = resolvedFont,
+                                        fontWeight = fontWeight,
                                         compactInset = true,
                                         onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
                                         onJumpOrTogglePlay = { targetTok ->
@@ -2549,8 +2611,10 @@ internal fun AppleBooksFastReadModeView(
                         leftFooter = "${lIdx + 1}",
                         rightFooter = rightFooter,
                         theme = theme,
-                        outerMarginDp = outerMarginDp,
-                        bottomPaddingDp = 6.dp,
+                        marginTopDp = marginTopDp.coerceAtMost(24.dp),
+                        marginBottomDp = 6.dp,
+                        marginLeftDp = marginLeftDp,
+                        marginRightDp = marginRightDp,
                         leftContent = { SpreadBionicPage(lIdx, leftPage) },
                         rightContent = { SpreadBionicPage(rIdx, rightPage) }
                     )
@@ -2577,7 +2641,8 @@ internal fun AppleBooksFastReadModeView(
                             blurSurrounding = blurSurrounding,
                             fontSizeSp = fontSizeSp + 0.5f,
                             lineHeightMult = lineHeightMult,
-                            fontFamily = fontFamily,
+                            resolvedFont = resolvedFont,
+                            fontWeight = fontWeight,
                             compactInset = false,
                             onTextLayout = { lr -> guidedLayouts[pIdx] = lr },
                             onJumpOrTogglePlay = { targetTok ->
@@ -2776,7 +2841,8 @@ private fun FastReadGuidedParagraphRow(
     blurSurrounding: Boolean,
     fontSizeSp: Float,
     lineHeightMult: Float,
-    fontFamily: FontFamily,
+    resolvedFont: ResolvedReaderFont,
+    fontWeight: Int,
     compactInset: Boolean,
     onTextLayout: (TextLayoutResult) -> Unit,
     onJumpOrTogglePlay: (Int?) -> Unit,
@@ -2974,11 +3040,15 @@ private fun FastReadGuidedParagraphRow(
                     .background(highlightColor)
             )
         }
-        Text(
+        WeightedReaderText(
             text = bionicAnnotated,
-            fontSize = fontSizeSp.sp,
-            lineHeight = (fontSizeSp * lineHeightMult).sp,
-            fontFamily = fontFamily,
+            style = TextStyle(
+                fontSize = fontSizeSp.sp,
+                lineHeight = (fontSizeSp * lineHeightMult).sp,
+                color = theme.text
+            ),
+            resolvedFont = resolvedFont,
+            targetWeight = fontWeight,
             onTextLayout = onTextLayout,
             modifier = Modifier
                 .weight(1f)
@@ -3089,98 +3159,162 @@ internal fun AppleBooksAppearanceSheet(
                 }
             }
 
-            // 1) Apple Books Font Size A- / A+ Capsule + Bold Toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // 1) Apple Books Font Size A- / A+ Capsule + Custom Font Weight Control
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = theme.surface,
+                border = BorderStroke(0.75.dp, theme.divider),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = theme.surface,
-                    border = BorderStroke(0.75.dp, theme.divider),
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable {
+                                onUpdatePrefs(
+                                    readerPrefs.copy(fontSizeSp = (readerPrefs.fontSizeSp - 1f).coerceAtLeast(13f))
+                                )
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable {
-                                    onUpdatePrefs(
-                                        readerPrefs.copy(fontSizeSp = (readerPrefs.fontSizeSp - 1f).coerceAtLeast(13f))
-                                    )
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "A",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (readerPrefs.fontSizeSp > 13f) theme.text else theme.secondary.copy(alpha = 0.4f)
-                            )
-                        }
-                        Box(modifier = Modifier.width(1.dp).height(22.dp).background(theme.divider))
                         Text(
-                            text = "${readerPrefs.fontSizeSp.roundToInt()}",
-                            fontSize = 13.sp,
+                            text = "A-",
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = theme.secondary,
-                            modifier = Modifier.padding(horizontal = 14.dp)
+                            color = if (readerPrefs.fontSizeSp > 13f) theme.text else theme.secondary.copy(alpha = 0.4f)
                         )
-                        Box(modifier = Modifier.width(1.dp).height(22.dp).background(theme.divider))
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable {
-                                    onUpdatePrefs(
-                                        readerPrefs.copy(fontSizeSp = (readerPrefs.fontSizeSp + 1f).coerceAtMost(30f))
-                                    )
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "A",
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (readerPrefs.fontSizeSp < 30f) theme.text else theme.secondary.copy(alpha = 0.4f)
-                            )
-                        }
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(22.dp).background(theme.divider))
+                    Text(
+                        text = "${readerPrefs.fontSizeSp.roundToInt()} sp",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.secondary,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    Box(modifier = Modifier.width(1.dp).height(22.dp).background(theme.divider))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable {
+                                onUpdatePrefs(
+                                    readerPrefs.copy(fontSizeSp = (readerPrefs.fontSizeSp + 1f).coerceAtMost(30f))
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "A+",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (readerPrefs.fontSizeSp < 30f) theme.text else theme.secondary.copy(alpha = 0.4f)
+                        )
                     }
                 }
+            }
 
-                // Bold Text toggle pill
-                Surface(
-                    onClick = { onUpdatePrefs(readerPrefs.copy(boldText = !readerPrefs.boldText)) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (readerPrefs.boldText) theme.accent.copy(alpha = 0.16f) else theme.surface,
-                    border = BorderStroke(
-                        width = if (readerPrefs.boldText) 1.5.dp else 0.75.dp,
-                        color = if (readerPrefs.boldText) theme.accent else theme.divider
-                    ),
-                    modifier = Modifier.height(46.dp)
+            // 1.5) Custom Font Weight (100–900 continuous steps + live font preview + quick presets)
+            val previewResolvedFont = remember(readerPrefs.fontId, readerPrefs.fontWeight, customFonts) {
+                ReaderFontManager.resolveFont(context, readerPrefs.fontId, readerPrefs.fontWeight)
+            }
+            val weightLabelRes = when {
+                readerPrefs.fontWeight <= 250 -> R.string.doc_weight_thin
+                readerPrefs.fontWeight <= 350 -> R.string.doc_weight_light
+                readerPrefs.fontWeight <= 450 -> R.string.doc_weight_regular
+                readerPrefs.fontWeight <= 550 -> R.string.doc_weight_medium
+                readerPrefs.fontWeight <= 650 -> R.string.doc_weight_semibold
+                readerPrefs.fontWeight <= 750 -> R.string.doc_weight_bold
+                else -> R.string.doc_weight_heavy
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = theme.surface,
+                border = BorderStroke(0.75.dp, theme.divider),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 14.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.FormatBold,
-                            contentDescription = stringResource(R.string.doc_bold_text),
-                            tint = if (readerPrefs.boldText) theme.accent else theme.text,
-                            modifier = Modifier.size(18.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.doc_font_weight),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.text
+                            )
+                            Text(
+                                text = "${stringResource(weightLabelRes)} · ${readerPrefs.fontWeight}",
+                                fontSize = 11.5.sp,
+                                color = theme.accent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        WeightedReaderText(
+                            text = AnnotatedString(stringResource(R.string.doc_font_weight_preview)),
+                            style = TextStyle(fontSize = 14.sp, color = theme.text),
+                            resolvedFont = previewResolvedFont,
+                            targetWeight = readerPrefs.fontWeight,
+                            matchWidth = false,
+                            maxLines = 1
                         )
-                        Text(
-                            text = stringResource(R.string.doc_bold_text),
-                            fontSize = 13.sp,
-                            fontWeight = if (readerPrefs.boldText) FontWeight.Bold else FontWeight.Medium,
-                            color = if (readerPrefs.boldText) theme.accent else theme.text
+                    }
+                    Slider(
+                        value = readerPrefs.fontWeight.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 50f).roundToInt() * 50)
+                                .coerceIn(ReaderPreferences.MIN_FONT_WEIGHT, ReaderPreferences.MAX_FONT_WEIGHT)
+                            if (snapped != readerPrefs.fontWeight) {
+                                onUpdatePrefs(readerPrefs.copy(fontWeight = snapped))
+                            }
+                        },
+                        valueRange = ReaderPreferences.MIN_FONT_WEIGHT.toFloat()..ReaderPreferences.MAX_FONT_WEIGHT.toFloat(),
+                        steps = 15,
+                        colors = SliderDefaults.colors(
+                            thumbColor = theme.accent,
+                            activeTrackColor = theme.accent,
+                            inactiveTrackColor = theme.divider
                         )
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(300, 400, 500, 600, 700, 900).forEach { presetWeight ->
+                            val selected = readerPrefs.fontWeight == presetWeight
+                            Surface(
+                                onClick = { onUpdatePrefs(readerPrefs.copy(fontWeight = presetWeight)) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) theme.accent.copy(alpha = 0.16f) else theme.bg.copy(alpha = 0.5f),
+                                border = BorderStroke(
+                                    width = if (selected) 1.25.dp else 0.75.dp,
+                                    color = if (selected) theme.accent else theme.divider
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "$presetWeight",
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) theme.accent else theme.secondary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3622,28 +3756,87 @@ internal fun AppleBooksAppearanceSheet(
                     )
                 }
 
-                Column {
+                // 4-Side Independent Page Margins (Top / Bottom / Left / Right)
+                val marginsCustomized =
+                    readerPrefs.marginTopDp.roundToInt() != ReaderPreferences.DEFAULT_MARGIN_VERTICAL_DP.roundToInt() ||
+                        readerPrefs.marginBottomDp.roundToInt() != ReaderPreferences.DEFAULT_MARGIN_VERTICAL_DP.roundToInt() ||
+                        readerPrefs.marginLeftDp.roundToInt() != ReaderPreferences.DEFAULT_MARGIN_HORIZONTAL_DP.roundToInt() ||
+                        readerPrefs.marginRightDp.roundToInt() != ReaderPreferences.DEFAULT_MARGIN_HORIZONTAL_DP.roundToInt()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(stringResource(R.string.doc_margins), fontSize = 13.sp, color = theme.text)
                         Text(
-                            "${readerPrefs.horizontalMarginDp.roundToInt()} dp",
-                            fontSize = 12.sp,
-                            color = theme.secondary
+                            text = stringResource(R.string.doc_margins),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.text
                         )
+                        if (marginsCustomized) {
+                            Text(
+                                text = stringResource(R.string.doc_margins_reset),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = theme.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onUpdatePrefs(
+                                            readerPrefs.copy(
+                                                marginTopDp = ReaderPreferences.DEFAULT_MARGIN_VERTICAL_DP,
+                                                marginBottomDp = ReaderPreferences.DEFAULT_MARGIN_VERTICAL_DP,
+                                                marginLeftDp = ReaderPreferences.DEFAULT_MARGIN_HORIZONTAL_DP,
+                                                marginRightDp = ReaderPreferences.DEFAULT_MARGIN_HORIZONTAL_DP
+                                            )
+                                        )
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
-                    Slider(
-                        value = readerPrefs.horizontalMarginDp,
-                        onValueChange = { onUpdatePrefs(readerPrefs.copy(horizontalMarginDp = it)) },
-                        valueRange = 12f..44f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = theme.accent,
-                            activeTrackColor = theme.accent,
-                            inactiveTrackColor = theme.divider
-                        )
-                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = theme.surface,
+                        border = BorderStroke(0.75.dp, theme.divider),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            MarginSliderRow(
+                                label = stringResource(R.string.doc_margin_top),
+                                valueDp = readerPrefs.marginTopDp,
+                                range = ReaderPreferences.MIN_MARGIN_VERTICAL_DP..ReaderPreferences.MAX_MARGIN_DP,
+                                theme = theme,
+                                onValueChange = { onUpdatePrefs(readerPrefs.copy(marginTopDp = it.roundToInt().toFloat())) }
+                            )
+                            MarginSliderRow(
+                                label = stringResource(R.string.doc_margin_bottom),
+                                valueDp = readerPrefs.marginBottomDp,
+                                range = ReaderPreferences.MIN_MARGIN_VERTICAL_DP..ReaderPreferences.MAX_MARGIN_DP,
+                                theme = theme,
+                                onValueChange = { onUpdatePrefs(readerPrefs.copy(marginBottomDp = it.roundToInt().toFloat())) }
+                            )
+                            MarginSliderRow(
+                                label = stringResource(R.string.doc_margin_left),
+                                valueDp = readerPrefs.marginLeftDp,
+                                range = ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP..ReaderPreferences.MAX_MARGIN_DP,
+                                theme = theme,
+                                onValueChange = { onUpdatePrefs(readerPrefs.copy(marginLeftDp = it.roundToInt().toFloat())) }
+                            )
+                            MarginSliderRow(
+                                label = stringResource(R.string.doc_margin_right),
+                                valueDp = readerPrefs.marginRightDp,
+                                range = ReaderPreferences.MIN_MARGIN_HORIZONTAL_DP..ReaderPreferences.MAX_MARGIN_DP,
+                                theme = theme,
+                                onValueChange = { onUpdatePrefs(readerPrefs.copy(marginRightDp = it.roundToInt().toFloat())) }
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -3697,5 +3890,48 @@ internal fun AppleBooksAppearanceSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MarginSliderRow(
+    label: String,
+    valueDp: Float,
+    range: ClosedFloatingPointRange<Float>,
+    theme: AppleBooksTheme,
+    onValueChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = theme.secondary,
+            modifier = Modifier.width(34.dp),
+            maxLines = 1
+        )
+        Slider(
+            value = valueDp.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = theme.accent,
+                activeTrackColor = theme.accent,
+                inactiveTrackColor = theme.divider
+            ),
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "${valueDp.roundToInt()}dp",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = theme.text,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(36.dp),
+            maxLines = 1
+        )
     }
 }
